@@ -25,6 +25,15 @@
 # by weight, the way bench/std_siblings.sh deals its shards: every gate, heaviest
 # first, goes to the shard with the least weight so far (the first such shard on a
 # tie, and gates of one weight by name), so the same gates land together everywhere.
+# It is two rounds of that. The large gates go first, each to the shard with the
+# least weight of large gates so far, and then the rest by all the weight so far.
+# A large gate is one whose largest process, by bench/selfhost_gates.memory, is
+# over half the lanes' memory limit: two of them never run at one moment, so
+# with lanes a shard takes at least as long as its large gates one after another,
+# and the deal gives every shard its share of them. By weight alone one Windows
+# shard of eight held six of them, 100 minutes one after another while its
+# other lane was done in 8 (run 46396609552 of jwaldrip/iyi), and another shard
+# held none.
 # The weights are in bench/selfhost_gates.weights, with where each number came from.
 # A gate with no weight is dealt at DEFAULT_WEIGHT and printed as unweighted, so a
 # run measures it. A weight for a gate that does not exist is ignored.
@@ -100,8 +109,11 @@ if [ "$LANES" -lt 1 ]; then
   exit 2
 fi
 # What the runs of one moment may hold together, in MB by
-# bench/selfhost_gates.memory. 0 is no limit.
-LANE_MEMORY="${SELFHOST_LANE_MEMORY_MB:-12500}"
+# bench/selfhost_gates.memory. 0 is no limit. The shards are dealt by the
+# default whatever SELFHOST_LANE_MEMORY_MB says, so that every step of a job
+# and every host sees one deal.
+DEFAULT_LANE_MEMORY=12500
+LANE_MEMORY="${SELFHOST_LANE_MEMORY_MB:-$DEFAULT_LANE_MEMORY}"
 case "$LANE_MEMORY" in
   "" | *[!0-9]*) echo "bench/selfhost_gates.sh: SELFHOST_LANE_MEMORY_MB=$LANE_MEMORY: want a whole number of MB, or 0 for no limit" >&2; exit 2 ;;
 esac
@@ -154,10 +166,17 @@ gate_line() { # gate_line <run>: "gate: NAME.sh", and its slice when it is one
 }
 
 # "NAME WEIGHT [unweighted]" for every run, heaviest first, by name on a tie.
-# Then "SHARD WEIGHT NAME [unweighted]", each run to the lightest shard so far.
+# Then "SHARD WEIGHT NAME [unweighted]" in that order: the large runs first,
+# each to the shard with the least weight of large runs so far, then the rest,
+# each to the lightest shard so far. A run is large when two of its largest
+# process, by bench/selfhost_gates.memory, are over DEFAULT_LANE_MEMORY, and
+# one with no row there is taken at the largest row. With no memory file no
+# run is large.
 deal() {
-  local table
+  local table memory
   table="$(awk '$1 ~ /^(selfhost|native)_/ && $2 ~ /^[0-9]+$/ { printf "%s %s ", $1, $2 }' "$WEIGHTS")"
+  memory=""
+  [ -f "$MEMORY" ] && memory="$(awk '$1 ~ /^(selfhost|native)_/ && $2 ~ /^[0-9]+$/ { printf "%s %s ", $1, $2 }' "$MEMORY")"
   printf '%s\n' "${units[@]}" | awk -v table="$table" -v dflt="$DEFAULT_WEIGHT" '
     BEGIN { n = split(table, t, " "); for (i = 1; i < n; i += 2) w[t[i]] = t[i + 1] }
     {
@@ -168,20 +187,37 @@ deal() {
       print $1, dflt, "unweighted"
     }' |
     LC_ALL=C sort -k2,2nr -k1,1 |
-    awk -v n="$shards" '{
-      k = 1
-      for (i = 2; i <= n; i++) if (load[i] < load[k]) k = i
-      load[k] += $2
-      if ($3 != "") print k, $2, $1, $3; else print k, $2, $1 }'
+    awk -v n="$shards" -v memory="$memory" -v limit="$DEFAULT_LANE_MEMORY" '
+      BEGIN { m = split(memory, t, " "); for (i = 1; i < m; i += 2) { mb[t[i]] = t[i + 1] + 0; if (mb[t[i]] > most) most = mb[t[i]] } }
+      {
+        name[NR] = $1; weight[NR] = $2; note[NR] = $3
+        gate = $1; sub(/:.*$/, "", gate)
+        large[NR] = 2 * ((gate in mb) ? mb[gate] : most) > limit
+      }
+      END {
+        for (i = 1; i <= NR; i++) if (large[i]) {
+          k = 1
+          for (j = 2; j <= n; j++) if (heavy[j] < heavy[k]) k = j
+          heavy[k] += weight[i]; load[k] += weight[i]; shard[i] = k
+        }
+        for (i = 1; i <= NR; i++) if (!large[i]) {
+          k = 1
+          for (j = 2; j <= n; j++) if (load[j] < load[k]) k = j
+          load[k] += weight[i]; shard[i] = k
+        }
+        for (i = 1; i <= NR; i++) if (note[i] != "") print shard[i], weight[i], name[i], note[i]; else print shard[i], weight[i], name[i]
+      }'
 }
 
 # "LANE MB NAME [unmeasured]" for each run of the lines it is given ("SHARD
 # WEIGHT NAME", heaviest first): its lane, and its largest process by
 # bench/selfhost_gates.memory, where a slice has its gate's row and a gate
-# with no row the largest row there is. A run goes to the lightest lane so
-# far, unless the largest run of these and one of its own size in every other
-# lane are over SELFHOST_LANE_MEMORY_MB together: then it goes to lane 1. So
-# whichever runs meet, what the lanes hold at one moment is within that.
+# with no row the largest row there is. A run goes to lane 1 when the largest
+# run of these and one of its own size in every other lane are over
+# SELFHOST_LANE_MEMORY_MB together. So whichever runs meet, what the lanes
+# hold at one moment is within that. Those runs are placed first, and then
+# every other run goes to the lightest lane so far, lane 1 with what it must
+# hold counted.
 lanes_deal() { # lanes_deal <lanes>
   local table
   table="$(awk '$1 ~ /^(selfhost|native)_/ && $2 ~ /^[0-9]+$/ { printf "%s %s ", $1, $2 }' "$MEMORY")"
@@ -195,12 +231,15 @@ lanes_deal() { # lanes_deal <lanes>
     }
     END {
       for (i = 1; i <= r; i++) {
-        lane = 1
-        if (budget == 0 || top + (n - 1) * peak[i] <= budget)
-          for (j = 2; j <= n; j++) if (load[j] < load[lane]) lane = j
-        load[lane] += sec[i]
-        printf "%d %d %s%s\n", lane, peak[i], run[i], note[i]
+        alone[i] = !(budget == 0 || top + (n - 1) * peak[i] <= budget)
+        if (alone[i]) { lane[i] = 1; load[1] += sec[i] }
       }
+      for (i = 1; i <= r; i++) if (!alone[i]) {
+        lane[i] = 1
+        for (j = 2; j <= n; j++) if (load[j] < load[lane[i]]) lane[i] = j
+        load[lane[i]] += sec[i]
+      }
+      for (i = 1; i <= r; i++) printf "%d %d %s%s\n", lane[i], peak[i], run[i], note[i]
     }'
 }
 
@@ -231,8 +270,16 @@ if [ "$mode" = list ]; then
   printf '%s\n' "$dealt" | LC_ALL=C sort -s -k1,1n
   what=gates
   [ "${#units[@]}" -eq "${#gates[@]}" ] || what="runs, a sliced gate being one run per slice"
-  printf '%s\n' "$dealt" | awk -v n="$shards" -v what="$what" '{ c[$1]++; s[$1] += $2 }
-    END { for (k = 1; k <= n; k++) printf "# shard %d of %d: %d of %d %s, %d s by the weights\n", k, n, c[k], NR, what, s[k] }'
+  large_rows=""
+  [ -f "$MEMORY" ] && large_rows="$(awk '$1 ~ /^(selfhost|native)_/ && $2 ~ /^[0-9]+$/ { printf "%s %s ", $1, $2 }' "$MEMORY")"
+  printf '%s\n' "$dealt" | awk -v n="$shards" -v what="$what" -v memory="$large_rows" -v limit="$DEFAULT_LANE_MEMORY" '
+    BEGIN { m = split(memory, t, " "); for (i = 1; i < m; i += 2) { mb[t[i]] = t[i + 1] + 0; if (mb[t[i]] > most) most = mb[t[i]] } }
+    {
+      c[$1]++; s[$1] += $2
+      gate = $3; sub(/:.*$/, "", gate)
+      if (2 * ((gate in mb) ? mb[gate] : most) > limit) large[$1] += $2
+    }
+    END { for (k = 1; k <= n; k++) printf "# shard %d of %d: %d of %d %s, %d s by the weights, %d s of it large gates\n", k, n, c[k], NR, what, s[k], large[k] }'
   if [ "$LANES" -gt 1 ]; then
     [ -f "$MEMORY" ] || { echo "FAIL: the memory file $MEMORY is missing"; exit 1; }
     limit="$LANE_MEMORY MB"

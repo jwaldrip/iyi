@@ -568,6 +568,7 @@ def runs_for(host):
     return runs
 
 
+deals = {}
 for host in HOSTS:
     listing = subprocess.run(["bash", str(driver), "--list", str(shards)], cwd=ROOT,
                              capture_output=True, text=True, encoding="utf-8",
@@ -582,6 +583,7 @@ for host in HOSTS:
         else:
             unexpected.append(line)
     expected = runs_for(host)
+    deals[host] = rows
     problems = deal_problems(rows, expected, shards) + [f"unexpected line: {line}" for line in unexpected]
     check(f"{host}: the deal puts each of the {len(on_disk)} gates, a sliced one once per slice, in exactly one of {shards} shards",
           listing.returncode == 0 and bool(rows) and not problems,
@@ -607,8 +609,70 @@ check("bench/selfhost_gates.memory gives gates on disk a whole number of MB, one
       "\n".join(" ".join(row) for row in memory_rows if len(row) != 2 or row[0] not in on_disk
                 or not re.fullmatch(r"[1-9]\d*", row[1])) or f"{len(memory_rows)} rows, {len(memory)} gates")
 largest_row = max(memory.values(), default=0)
-limit_line = re.search(r'^LANE_MEMORY="\$\{SELFHOST_LANE_MEMORY_MB:-(\d+)\}"$', driver.read_text(encoding="utf-8"), re.M)
+limit_line = re.search(r"^DEFAULT_LANE_MEMORY=(\d+)$", driver.read_text(encoding="utf-8"), re.M)
 lane_limit = int(limit_line.group(1)) if limit_line else 0
+check("the lanes' memory limit is DEFAULT_LANE_MEMORY unless SELFHOST_LANE_MEMORY_MB sets one",
+      lane_limit > 0 and 'LANE_MEMORY="${SELFHOST_LANE_MEMORY_MB:-$DEFAULT_LANE_MEMORY}"' in driver.read_text(encoding="utf-8"),
+      "bench/selfhost_gates.sh does not set LANE_MEMORY that way")
+
+
+def is_large(run, peaks, unmeasured, limit):
+    """Whether two of *run*'s largest process are over *limit*: the runs the deal spreads first."""
+    return 2 * peaks.get(run.split(":")[0], unmeasured) > limit
+
+
+def deal_uneven(rows, shards, peaks, unmeasured, limit):
+    """What is uneven in a deal, as *rows* of (shard, weight, run) say it. The large runs are dealt first,
+    each to the shard with the least weight of them so far, so no two shards differ in that weight by more
+    than the heaviest large run. The rest then go by all the weight so far, so no two shards differ in
+    weight by more than the heaviest run."""
+    uneven = []
+    for what, chosen in (("large runs", [row for row in rows if is_large(row[2], peaks, unmeasured, limit)]),
+                         ("runs", rows)):
+        load = [sum(weight for shard, weight, _ in chosen if shard == k) for k in range(1, shards + 1)]
+        heaviest = max((weight for _, weight, _ in chosen), default=0)
+        if max(load) - min(load) > heaviest:
+            uneven.append(f"the {what}: shard {load.index(max(load)) + 1} holds {max(load)} s and shard "
+                          f"{load.index(min(load)) + 1} holds {min(load)} s, more than the heaviest of them apart ({heaviest} s)")
+    return uneven
+
+
+check("the deal's evenness check sees every large run in one shard, and passes them spread",
+      bool(deal_uneven([(1, 9, "a"), (1, 9, "b"), (2, 9, "c"), (2, 9, "d")], 2, {"a": 7, "b": 7, "c": 1, "d": 1}, 7, 10))
+      and not deal_uneven([(1, 9, "a"), (2, 9, "b"), (1, 9, "c"), (2, 9, "d")], 2, {"a": 7, "b": 7, "c": 1, "d": 1}, 7, 10)
+      and bool(deal_uneven([(1, 9, "a"), (1, 9, "c"), (1, 9, "d"), (2, 9, "b")], 2, {"a": 7, "b": 7, "c": 1, "d": 1}, 7, 10)),
+      "the check that holds the deal to its two rounds does not tell those apart")
+for host in HOSTS:
+    uneven = deal_uneven(deals[host], shards, memory, largest_row, lane_limit)
+    large_runs = [run for _, _, run in deals[host] if is_large(run, memory, largest_row, lane_limit)]
+    check(f"{host}: the deal spreads its {len(large_runs)} large runs over the shards first, and then the rest by weight",
+          bool(large_runs) and not uneven, "\n".join(uneven) or "no run is large by bench/selfhost_gates.memory")
+
+
+def lanes_uneven(rows, weights, lanes, limit, peaks, unmeasured):
+    """The shards of *rows*, (shard, lane, run), whose heaviest lane holds more than the lane deal allows.
+    The runs that must be in lane 1 are placed first and every other run then goes to the lightest lane,
+    so the heaviest lane holds at most what lane 1 must, or an even share of the shard and the heaviest
+    free run's place in it."""
+    uneven = []
+    for shard in sorted({row[0] for row in rows}):
+        runs = [(lane, run) for s, lane, run in rows if s == shard]
+        top = max(peaks.get(run.split(":")[0], unmeasured) for _, run in runs)
+        must = [run for _, run in runs if top + (lanes - 1) * peaks.get(run.split(":")[0], unmeasured) > limit]
+        free = [run for _, run in runs if run not in must]
+        held = sum(weights[run] for run in must)
+        allowed = max(held, (sum(weights[run] for _, run in runs)
+                             + (lanes - 1) * max((weights[run] for run in free), default=0)) / lanes)
+        heaviest = max(sum(weights[run] for lane, run in runs if lane == k) for k in range(1, lanes + 1))
+        if heaviest > allowed:
+            uneven.append(f"shard {shard}: its heaviest lane holds {heaviest} s, and the deal allows {allowed:.0f}")
+    return uneven
+
+
+check("the lanes' evenness check sees a free run piled on the lane that holds the large ones, and passes it beside them",
+      bool(lanes_uneven([(1, 1, "a"), (1, 1, "b"), (1, 2, "c")], {"a": 9, "b": 9, "c": 1}, 2, 10, {"a": 7, "b": 1, "c": 1}, 7))
+      and not lanes_uneven([(1, 1, "a"), (1, 2, "b"), (1, 2, "c")], {"a": 9, "b": 9, "c": 1}, 2, 10, {"a": 7, "b": 1, "c": 1}, 7),
+      "the check that holds the lane deal to its order does not tell those apart")
 
 
 def over_limit(rows, lanes, limit, peaks, unmeasured):
@@ -649,6 +713,7 @@ for host in HOSTS:
         problems += [f"{run}: listed at {mb} MB, and its row says {memory.get(run.split(':')[0], largest_row)}"
                      for run, mb in stated if mb != memory.get(run.split(":")[0], largest_row)]
         problems += over_limit(rows, lanes, lane_limit, memory, largest_row)
+        problems += lanes_uneven(rows, {run: weight for _, weight, run in deals[host]}, lanes, lane_limit, memory, largest_row)
         check(f"{host}: with {lanes} lanes every run is in one lane, and a shard's lanes hold at most {lane_limit} MB at one moment",
               listing.returncode == 0 and lane_limit > 0 and bool(rows) and not problems,
               "\n".join(problems[:8]) or f"exit {listing.returncode}: {listing.stderr.strip()}")
