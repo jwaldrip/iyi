@@ -571,7 +571,7 @@ def runs_for(host):
 for host in HOSTS:
     listing = subprocess.run(["bash", str(driver), "--list", str(shards)], cwd=ROOT,
                              capture_output=True, text=True, encoding="utf-8",
-                             env={**os.environ, "SELFHOST_HOST": host})
+                             env={**{k: v for k, v in os.environ.items() if k != "SELFHOST_LANES"}, "SELFHOST_HOST": host})
     rows, unexpected = [], []
     for line in listing.stdout.splitlines():
         if not line or line.startswith("#"):
@@ -595,6 +595,63 @@ for host in HOSTS:
         check(f"{host}: a deal that drops one slice of a sliced gate is refused",
               bool(slice_rows) and bool(deal_problems([row for row in rows if row != slice_rows[0]], expected, shards)),
               "the check accepted a deal with a slice dropped")
+
+# The lanes hold a memory limit. bench/selfhost_gates.memory is each gate's largest process, and what a shard's
+# lanes can hold at one moment, the largest run of each lane, is within SELFHOST_LANE_MEMORY_MB on every host.
+memory_file = ROOT / "bench" / "selfhost_gates.memory"
+memory_rows = [line.split() for line in memory_file.read_text(encoding="utf-8").splitlines()
+               if line.split() and not line.startswith("#")] if memory_file.is_file() else []
+memory = {row[0]: int(row[1]) for row in memory_rows if len(row) == 2 and re.fullmatch(r"[1-9]\d*", row[1])}
+check("bench/selfhost_gates.memory gives gates on disk a whole number of MB, one row a gate",
+      bool(memory_rows) and len(memory) == len(memory_rows) and all(gate in on_disk for gate in memory),
+      "\n".join(" ".join(row) for row in memory_rows if len(row) != 2 or row[0] not in on_disk
+                or not re.fullmatch(r"[1-9]\d*", row[1])) or f"{len(memory_rows)} rows, {len(memory)} gates")
+largest_row = max(memory.values(), default=0)
+limit_line = re.search(r'^LANE_MEMORY="\$\{SELFHOST_LANE_MEMORY_MB:-(\d+)\}"$', driver.read_text(encoding="utf-8"), re.M)
+lane_limit = int(limit_line.group(1)) if limit_line else 0
+
+
+def over_limit(rows, lanes, limit, peaks, unmeasured):
+    """The shards of *rows*, (shard, lane, run), whose lanes can hold more than *limit* MB at one moment by
+    *peaks*: the largest run of each lane together. A run with no peak counts as *unmeasured*."""
+    over = []
+    for shard in sorted({row[0] for row in rows}):
+        tops = [max((peaks.get(run.split(":")[0], unmeasured) for s, lane, run in rows if s == shard and lane == k),
+                    default=0) for k in range(1, lanes + 1)]
+        if sum(tops) > limit:
+            over.append(f"shard {shard}: {' + '.join(map(str, tops))} = {sum(tops)} MB, over {limit}")
+    return over
+
+
+check("the limit's check sees two runs that do not fit in two lanes of one shard, and passes two that do",
+      bool(over_limit([(1, 1, "a"), (1, 2, "b")], 2, 10, {"a": 6, "b": 5}, 9))
+      and not over_limit([(1, 1, "a"), (1, 2, "b")], 2, 10, {"a": 5, "b": 5}, 9)
+      and bool(over_limit([(1, 1, "a"), (1, 2, "b")], 2, 10, {"a": 2}, 9))
+      and not over_limit([(1, 1, "a"), (2, 2, "b")], 2, 10, {"a": 6, "b": 5}, 9),
+      "the check that holds the lanes to the limit does not tell those apart")
+for host in HOSTS:
+    for lanes in (2, 3):
+        listing = subprocess.run(["bash", str(driver), "--list", str(shards)], cwd=ROOT,
+                                 capture_output=True, text=True, encoding="utf-8",
+                                 env={**{k: v for k, v in os.environ.items() if k != "SELFHOST_LANE_MEMORY_MB"},
+                                      "SELFHOST_HOST": host, "SELFHOST_LANES": str(lanes)})
+        rows, stated = [], []
+        for line in listing.stdout.splitlines():
+            found = re.fullmatch(r"(\d+)/(\d+) (\d+) (\S+)( unmeasured)?", line)
+            if found:
+                rows.append((int(found.group(1)), int(found.group(2)), found.group(4)))
+                stated.append((found.group(4), int(found.group(3))))
+        expected = runs_for(host)
+        named = Counter(row[2] for row in rows)
+        problems = [f"{run} is in {named[run]} lanes, not one" for run in expected if named[run] != 1]
+        problems += [f"{run} is not a run of this host's deal" for run in named if run not in expected]
+        problems += [f"{run} is in lane {lane}, not 1 to {lanes}" for _, lane, run in rows if not 1 <= lane <= lanes]
+        problems += [f"{run}: listed at {mb} MB, and its row says {memory.get(run.split(':')[0], largest_row)}"
+                     for run, mb in stated if mb != memory.get(run.split(":")[0], largest_row)]
+        problems += over_limit(rows, lanes, lane_limit, memory, largest_row)
+        check(f"{host}: with {lanes} lanes every run is in one lane, and a shard's lanes hold at most {lane_limit} MB at one moment",
+              listing.returncode == 0 and lane_limit > 0 and bool(rows) and not problems,
+              "\n".join(problems[:8]) or f"exit {listing.returncode}: {listing.stderr.strip()}")
 for args, named in [(["--shard", "5/4"], "--shard 5/4"), (["--shard", "x"], "--shard x"), (["--frob"], "'--frob'")]:
     refused = subprocess.run(["bash", str(driver), *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     check(f"bash bench/selfhost_gates.sh {' '.join(args)} is refused by name, with exit 2",
@@ -604,6 +661,11 @@ for value in ("0", "x", "1.5"):
                              encoding="utf-8", env={**os.environ, "SELFHOST_LANES": value})
     check(f"SELFHOST_LANES={value} is refused by name, with exit 2",
           refused.returncode == 2 and f"SELFHOST_LANES={value}" in refused.stderr, refused.stdout + refused.stderr)
+for value in ("x", "1.5", "-1"):
+    refused = subprocess.run(["bash", str(driver), "--list"], cwd=ROOT, capture_output=True, text=True,
+                             encoding="utf-8", env={**os.environ, "SELFHOST_LANE_MEMORY_MB": value})
+    check(f"SELFHOST_LANE_MEMORY_MB={value} is refused by name, with exit 2",
+          refused.returncode == 2 and f"SELFHOST_LANE_MEMORY_MB={value}" in refused.stderr, refused.stdout + refused.stderr)
 for value in ("0/2", "3/2", "x"):
     refused = subprocess.run(["bash", "-c", '. "$1"', "bash", str(mutation_lib)], capture_output=True, text=True,
                              encoding="utf-8", env={**os.environ, "MUTATION_SLICE": value})

@@ -10,6 +10,9 @@
 # A gate uses one core: on a Mac selfhost_semantic_types_exercise took 271 s of
 # wall time and 252 s of CPU, and selfhost_lower_closure_exercise 380 s and
 # 402 s.
+# With lanes, the runs of one moment fit SELFHOST_LANE_MEMORY_MB by
+# bench/selfhost_gates.memory, each gate's largest process: a run that would
+# not fit beside its shard's largest goes to lane 1 with it.
 #
 #   bash bench/selfhost_gates.sh               # every gate, in one run
 #   bash bench/selfhost_gates.sh --shard 2/4   # the second of four shards
@@ -42,6 +45,7 @@ set -u
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 WEIGHTS="$REPO/bench/selfhost_gates.weights"
 SLICES="$REPO/bench/selfhost_gates.slices"
+MEMORY="$REPO/bench/selfhost_gates.memory"
 DEFAULT_SHARDS=8
 DEFAULT_WEIGHT=300
 
@@ -93,6 +97,13 @@ if [ "$LANES" -lt 1 ]; then
   echo "bench/selfhost_gates.sh: SELFHOST_LANES=$LANES: want a whole number, 1 or more" >&2
   exit 2
 fi
+# What the runs of one moment may hold together, in MB by
+# bench/selfhost_gates.memory. 0 is no limit.
+LANE_MEMORY="${SELFHOST_LANE_MEMORY_MB:-12500}"
+case "$LANE_MEMORY" in
+  "" | *[!0-9]*) echo "bench/selfhost_gates.sh: SELFHOST_LANE_MEMORY_MB=$LANE_MEMORY: want a whole number of MB, or 0 for no limit" >&2; exit 2 ;;
+esac
+LANE_MEMORY=$((10#$LANE_MEMORY))
 # The deal says which run is a slice. A value from the caller would slice
 # every gate that reads it.
 unset MUTATION_SLICE
@@ -162,6 +173,42 @@ deal() {
       if ($3 != "") print k, $2, $1, $3; else print k, $2, $1 }'
 }
 
+# "LANE MB NAME [unmeasured]" for each run of the lines it is given ("SHARD
+# WEIGHT NAME", heaviest first): its lane, and its largest process by
+# bench/selfhost_gates.memory, where a slice has its gate's row and a gate
+# with no row the largest row there is. A run goes to the lightest lane so
+# far, unless the largest run of these and one of its own size in every other
+# lane are over SELFHOST_LANE_MEMORY_MB together: then it goes to lane 1. So
+# whichever runs meet, what the lanes hold at one moment is within that.
+lanes_deal() { # lanes_deal <lanes>
+  local table
+  table="$(awk '$1 ~ /^(selfhost|native)_/ && $2 ~ /^[0-9]+$/ { printf "%s %s ", $1, $2 }' "$MEMORY")"
+  awk -v n="$1" -v table="$table" -v budget="$LANE_MEMORY" '
+    BEGIN { m = split(table, t, " "); for (i = 1; i < m; i += 2) { mb[t[i]] = t[i + 1] + 0; if (mb[t[i]] > most) most = mb[t[i]] } }
+    NF >= 3 {
+      r++; sec[r] = $2; run[r] = $3
+      gate = $3; sub(/:.*$/, "", gate)
+      if (gate in mb) { peak[r] = mb[gate]; note[r] = "" } else { peak[r] = most + 0; note[r] = " unmeasured" }
+      if (peak[r] > top) top = peak[r]
+    }
+    END {
+      for (i = 1; i <= r; i++) {
+        lane = 1
+        if (budget == 0 || top + (n - 1) * peak[i] <= budget)
+          for (j = 2; j <= n; j++) if (load[j] < load[lane]) lane = j
+        load[lane] += sec[i]
+        printf "%d %d %s%s\n", lane, peak[i], run[i], note[i]
+      }
+    }'
+}
+
+# What a lane deal can hold at one moment, "A + B = T" in MB: the largest
+# run of each lane.
+lanes_at_once() { # lanes_at_once <lanes>, the lane deal on stdin
+  awk -v n="$1" '{ if ($2 + 0 > top[$1] + 0) top[$1] = $2 + 0 }
+    END { for (k = 1; k <= n; k++) { sum += top[k]; text = text (k > 1 ? " + " : "") (top[k] + 0) } print text " = " (sum + 0) }'
+}
+
 dealt=""
 if [ "$mode" != all ]; then
   [ -f "$WEIGHTS" ] || { echo "FAIL: the weights file $WEIGHTS is missing"; exit 1; }
@@ -184,6 +231,21 @@ if [ "$mode" = list ]; then
   [ "${#units[@]}" -eq "${#gates[@]}" ] || what="runs, a sliced gate being one run per slice"
   printf '%s\n' "$dealt" | awk -v n="$shards" -v what="$what" '{ c[$1]++; s[$1] += $2 }
     END { for (k = 1; k <= n; k++) printf "# shard %d of %d: %d of %d %s, %d s by the weights\n", k, n, c[k], NR, what, s[k] }'
+  if [ "$LANES" -gt 1 ]; then
+    [ -f "$MEMORY" ] || { echo "FAIL: the memory file $MEMORY is missing"; exit 1; }
+    limit="$LANE_MEMORY MB"
+    [ "$LANE_MEMORY" -eq 0 ] && limit="no limit"
+    echo "# each shard's lanes with SELFHOST_LANES=$LANES and $limit for the runs of one moment (SHARD/LANE MB NAME; MB by $(basename "$MEMORY"))"
+    k=1
+    while [ "$k" -le "$shards" ]; do
+      listed="$(printf '%s\n' "$dealt" | awk -v k="$k" 'NF >= 3 && $1 == k' | lanes_deal "$LANES")"
+      if [ -n "$listed" ]; then
+        printf '%s\n' "$listed" | awk -v k="$k" '{ printf "%d/%s\n", k, $0 }'
+        echo "# shard $k of $shards: at one moment at most $(printf '%s\n' "$listed" | lanes_at_once "$LANES") MB"
+      fi
+      k=$((k + 1))
+    done
+  fi
   exit 0
 fi
 
@@ -248,9 +310,13 @@ failed=()
 known=()
 ran=0
 if [ -f "$KNOWN" ]; then
+  # A row's script is spelled apart from `bench/`: scripts/ci_plan.py reads a variable after `bench/` as any name there,
+  # and with it this check made every bench script a file the driver runs, so a pull request that changed any of them
+  # selected the self-host jobs (bench/ci_plan_exercise.py holds the plan to that).
   for name in $(awk -v host="$HOST_ID" '$0 !~ /^#/ && $1 == host { print $2 }' "$KNOWN"); do
-    if [ ! -f "$REPO/bench/$name.sh" ]; then
-      echo "STALE ROW: bench/selfhost_gates.known lists $name for $HOST_ID, and there is no bench/$name.sh"
+    script="$name.sh"
+    if [ ! -f "$REPO/bench/$script" ]; then
+      printf 'STALE ROW: bench/selfhost_gates.known lists %s for %s, and there is no bench/%s\n' "$name" "$HOST_ID" "$script"
       status=1
     fi
   done
@@ -281,20 +347,44 @@ ran=${#names[@]}
 STATE="$(mktemp -d)"
 : > "$STATE/verdicts"
 
+# measured <command...>, in run_gate: the command, and with
+# SELFHOST_GATE_PEAKS=1 its largest process recorded as it ends, the largest
+# resident size among its children (bench/lib/host.sh's python reads it: KB
+# on Linux, bytes on darwin). bench/selfhost_gates.memory holds what that
+# measured. Where python has no resource module, as on Windows, the command
+# runs unmeasured and the run says so.
+PEAKS=0
+if [ "${SELFHOST_GATE_PEAKS:-}" = 1 ] && [ -n "${PY:-}" ] && "$PY" -c 'import resource' > /dev/null 2>&1; then PEAKS=1; fi
+measured() {
+  if [ "$PEAKS" != 1 ]; then
+    "$@"
+    return
+  fi
+  "$PY" -c 'import resource, subprocess, sys
+rc = subprocess.call(sys.argv[3:])
+peak = resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss
+peak //= 1024 * 1024 if sys.platform == "darwin" else 1024
+open(sys.argv[1], "a").write("%s %d\n" % (sys.argv[2], peak))
+sys.exit(rc)' "$STATE/peaks" "$name" "$@"
+}
+
 # run_gate <checkout> <run>: one gate, or one slice of a gate, in the checkout
 # it is given. Its verdict line and its log are printed when it ends, and
 # "<run> <exit status>" is recorded. With lanes, mkdir is the lock that keeps
 # one run's lines together.
 run_gate() {
-  local tree="$1" name="$2" gate slice log rc started elapsed limited
+  local tree="$1" name="$2" gate script slice log rc started elapsed limited
   gate="${name%%:*}"
+  # The script, named apart from `bench/` for scripts/ci_plan.py, as the known
+  # list's check above.
+  script="$gate.sh"
   slice=""
   [ "$gate" != "$name" ] && slice="${name#*:}"
   log="$LOGDIR/$gate.log"
   [ -n "$slice" ] && log="$LOGDIR/$gate.slice-${slice%%/*}-of-${slice#*/}.log"
   started=$SECONDS
   if [ -n "$slice" ]; then
-    MUTATION_SLICE="$slice" bash "$tree/bench/$gate.sh" > "$log" 2>&1
+    MUTATION_SLICE="$slice" measured bash "$tree/bench/$script" > "$log" 2>&1
     rc=$?
     # A sliced gate that never read its slice made every proof in this run and
     # in each of its other runs, which is not the work the deal weighed.
@@ -303,7 +393,7 @@ run_gate() {
       [ "$rc" -eq 0 ] && rc=1
     fi
   else
-    bash "$tree/bench/$gate.sh" > "$log" 2>&1
+    measured bash "$tree/bench/$script" > "$log" 2>&1
     rc=$?
   fi
   elapsed=$((SECONDS - started))
@@ -329,15 +419,10 @@ if [ "$ran" -gt 0 ] && [ "$LANES" -eq 1 ]; then
   done
 elif [ "$ran" -gt 0 ]; then
   [ -f "$WEIGHTS" ] || { echo "FAIL: the weights file $WEIGHTS is missing"; exit 1; }
+  [ -f "$MEMORY" ] || { echo "FAIL: the memory file $MEMORY is missing"; exit 1; }
   weighted="$dealt"
   [ "$mode" = all ] && weighted="$(shards=1; deal)"
-  lanes_dealt="$(printf '%s\n' "$weighted" | awk -v k="$shard" -v mode="$mode" -v n="$LANES" '
-    NF >= 3 && (mode == "all" || $1 == k) {
-      lane = 1
-      for (i = 2; i <= n; i++) if (load[i] < load[lane]) lane = i
-      load[lane] += $2
-      print lane, $3
-    }')"
+  lanes_dealt="$(printf '%s\n' "$weighted" | awk -v k="$shard" -v mode="$mode" 'NF >= 3 && (mode == "all" || $1 == k)' | lanes_deal "$LANES")"
   # The other lanes are git worktrees of this commit, so this checkout must be
   # at its commit: a change that is not committed would run in lane 1 alone.
   # git checks the tree out the way it did here. Copying it file by file fails
@@ -373,13 +458,36 @@ elif [ "$ran" -gt 0 ]; then
   done
   k=1
   while [ "$k" -le "$LANES" ]; do
-    echo "lane $k: $(printf '%s\n' "$lanes_dealt" | awk -v k="$k" '$1 == k { printf "%s ", $2 }')"
+    echo "lane $k: $(printf '%s\n' "$lanes_dealt" | awk -v k="$k" '$1 == k { printf "%s ", $3 }')"
     k=$((k + 1))
   done
+  allowed="of $LANE_MEMORY allowed"
+  [ "$LANE_MEMORY" -eq 0 ] && allowed="with no limit set"
+  echo "lanes: at one moment at most $(printf '%s\n' "$lanes_dealt" | lanes_at_once "$LANES") MB by bench/selfhost_gates.memory, $allowed"
+  unmeasured="$(printf '%s\n' "$lanes_dealt" | awk '$4 == "unmeasured" { printf "%s ", $3 }')"
+  [ -n "$unmeasured" ] && echo "unmeasured (taken at the largest row of bench/selfhost_gates.memory until a run with SELFHOST_GATE_PEAKS=1 measures them): $unmeasured"
+  # The least memory the host had available while the lanes ran, read every
+  # five seconds where /proc/meminfo is (Linux, and Git's bash on Windows).
+  memory_pid=""
+  if [ -r /proc/meminfo ]; then
+    (
+      least=""
+      while :; do
+        now="$(awk '/^MemAvailable:/ { a = $2 } /^MemFree:/ { f = $2 } /^MemTotal:/ { t = $2 } END { print (a != "" ? a : f), t }' /proc/meminfo)"
+        free="${now%% *}"
+        if [ -n "$free" ] && { [ -z "$least" ] || [ "$free" -lt "$least" ]; }; then
+          least=$free
+          echo "$now" > "$STATE/least-memory"
+        fi
+        sleep 5
+      done
+    ) 2> /dev/null &
+    memory_pid=$!
+  fi
   lane_pids=""
   k=1
   while [ "$k" -le "$LANES" ]; do
-    lane_names="$(printf '%s\n' "$lanes_dealt" | awk -v k="$k" '$1 == k { printf "%s ", $2 }')"
+    lane_names="$(printf '%s\n' "$lanes_dealt" | awk -v k="$k" '$1 == k { printf "%s ", $3 }')"
     if [ "$k" -eq 1 ]; then tree="$REPO"; else tree="$LANE_ROOT/$k/repo"; fi
     (
       cd "$tree" || exit 1
@@ -397,6 +505,11 @@ elif [ "$ran" -gt 0 ]; then
   for pid in $lane_pids; do
     wait "$pid"
   done
+  if [ -n "$memory_pid" ]; then
+    kill "$memory_pid" 2> /dev/null
+    wait "$memory_pid" 2> /dev/null
+    [ -s "$STATE/least-memory" ] && echo "lanes: the least memory available while they ran was $(awk 'NR == 1 { printf "%d MB of %d MB", $1 / 1024, $2 / 1024 }' "$STATE/least-memory")"
+  fi
   k=2
   while [ "$k" -le "$LANES" ]; do
     git -C "$REPO" worktree remove --force "$LANE_ROOT/$k/repo" > /dev/null 2>&1
@@ -424,6 +537,12 @@ if [ "$ran" -gt 0 ]; then
       failed+=("$name")
     fi
   done
+fi
+if [ -s "$STATE/peaks" ]; then
+  echo "peaks: each run's largest process, in MB (the rows of bench/selfhost_gates.memory are these)"
+  LC_ALL=C sort -k2,2nr -k1,1 "$STATE/peaks" | sed 's/^/  /'
+elif [ "${SELFHOST_GATE_PEAKS:-}" = 1 ] && [ "$PEAKS" != 1 ]; then
+  echo "peaks: not measured: SELFHOST_GATE_PEAKS=1 needs a python with the resource module, which this host does not have"
 fi
 rm -rf "$STATE"
 
