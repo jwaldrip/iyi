@@ -152,7 +152,10 @@ jobs:
         name: Plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci_plan.py
+        run: |
+          python3 scripts/ci_plan.py
+          # PROBE ONLY: the Linux and Windows self-host shards and what they need.
+          echo 'jobs=["build","selfhost","selfhost-ir-oracle","selfhost-windows"]' >> "$GITHUB_OUTPUT"
 
   # The gates that read only the tree, in a job of their own so that a
   # change to the docs answers in seconds and every tier runs them.
@@ -6044,9 +6047,18 @@ jobs:
           # to 1, runs them one after another again.
           SELFHOST_LANES: ${{ vars.SELFHOST_LANES || '2' }}
           SELFHOST_LANE_ROOT: ${{ runner.temp }}/selfhost-lanes
+          # PROBE ONLY: each run's largest process, and the least swap free.
+          SELFHOST_GATE_PEAKS: '1'
+          PROBE_SWAP: ${{ runner.temp }}/least-swap
         run: |
           bindir="$("$LLVM_CONFIG" --bindir)"
-          LLVM_MC="$bindir/llvm-mc" LLVM_OBJDUMP="$bindir/llvm-objdump" bash bench/selfhost_gates.sh --shard ${{ matrix.shard }}/9
+          ( least=""; while :; do s="$(awk '/^SwapFree:/ { f = $2 } /^SwapTotal:/ { t = $2 } END { print f, t }' /proc/meminfo)"; f="${s%% *}"; if [ -n "$f" ] && { [ -z "$least" ] || [ "$f" -lt "$least" ]; }; then least=$f; echo "$s" > "$PROBE_SWAP"; fi; sleep 5; done ) &
+          sampler=$!
+          rc=0
+          LLVM_MC="$bindir/llvm-mc" LLVM_OBJDUMP="$bindir/llvm-objdump" bash bench/selfhost_gates.sh --shard ${{ matrix.shard }}/9 || rc=$?
+          kill "$sampler" 2> /dev/null || true
+          if [ -s "$PROBE_SWAP" ]; then awk '{ printf "probe: swap: the least free was %d MB of %d MB\n", $1 / 1024, $2 / 1024 }' "$PROBE_SWAP"; fi
+          exit "$rc"
 
       - name: Locate the AArch64 ELF artifact shard
         id: elf_shard
@@ -6244,6 +6256,8 @@ jobs:
           # Two gates at a time, as on Linux, and SELFHOST_LANES turns it off.
           SELFHOST_LANES: ${{ vars.SELFHOST_LANES || '2' }}
           SELFHOST_LANE_ROOT: ${{ runner.temp }}/selfhost-lanes
+          # PROBE ONLY: Windows has no resource module, and the run must say so.
+          SELFHOST_GATE_PEAKS: '1'
         run: bash bench/selfhost_gates.sh --shard ${{ matrix.shard }}/9
 
       - name: Preserve complete compiler component logs
