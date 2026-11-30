@@ -1,9 +1,15 @@
 # The largest process each gate runs, in MB, which bench/selfhost_gates.sh
 # reads to keep its lanes within a host's memory. Each row is the gate name
 # without .sh, then the largest resident size of any one process the gate ran:
-# GitHub's ubuntu-24.04, run 46383941610 of jwaldrip/iyi, two lanes, at
-# c6fadfb92 with the lanes and the slices. A sliced gate's row is its largest
-# slice's.
+# the larger of two runs of jwaldrip/iyi on GitHub's ubuntu-24.04 with two
+# lanes, 46383941610 and 46396609552. The two agree within 25 MB for 73 of the
+# 83 gates. A sliced gate's row is its largest slice's.
+#
+# Three measurements are left out. Each is a gate that was the first in a
+# worktree lane to run make, when make there still rebuilt the compiler, a
+# 7.8 to 8.9 GB process that is not the gate's: selfhost_compile_exercise and
+# selfhost_prelude_whole_exercise in the first run, selfhost_prelude_exercise
+# in the second. Their rows are from the run where they did not rebuild.
 #
 # With SELFHOST_LANES of 2 or more, the runs that share a moment must fit
 # SELFHOST_LANE_MEMORY_MB by these rows (12500 unless set; 0 turns the rule
@@ -13,13 +19,11 @@
 # whatever cannot run beside it, one after another.
 #
 # Why: a 16 GB runner has 15.7 GB, and one of the runners measured had no swap.
-# 23 of the 84 runs have a process of 6 GB or more. Dealt by weight alone, one
-# shard had selfhost_typed_parity_exercise in one lane and
-# selfhost_prelude_whole_exercise in the other, 7.1 GB and 8.9 GB, with
-# nothing to keep them from the same moment. In run 46371685757 that shard ran
+# 21 of the 83 gates have a process of 6 GB or more, nineteen of them between
+# 7.0 and 7.2 GB. Dealt by weight alone, run 46371685757 ran
 # selfhost_typed_parity_exercise beside selfhost_typed_bodies_exercise and
-# then selfhost_normalizer_exercise, 7.1 GB each, and was down to 921 MB
-# available with 429 MB of swap in use.
+# then selfhost_normalizer_exercise in one shard, 7.1 GB each, and that shard
+# was down to 921 MB available with 429 MB of swap in use.
 #
 # A gate with no row is taken at the largest row here, and the run names it.
 # SELFHOST_GATE_PEAKS=1 makes the driver print each run's largest process when
@@ -28,74 +32,74 @@
 # bench/ci_plan_exercise.py holds every host's lanes to the rule.
 #
 # gate MB
-native_amd64_codegen_exercise 785
-native_asm_exercise 554
+native_amd64_codegen_exercise 835
+native_asm_exercise 556
 native_backend_select_exercise 2699
-native_codegen_exercise 746
+native_codegen_exercise 747
 native_coff_exercise 790
 native_copy_fill_exercise 744
-native_elf_exercise 796
+native_elf_exercise 798
 native_encode_exercise 761
-native_first_light_exercise 2077
+native_first_light_exercise 2078
 native_ir_exercise 805
-native_isel_fold_exercise 743
-native_link_exercise 770
-native_llvm_roundtrip_exercise 468
+native_isel_fold_exercise 744
+native_link_exercise 773
+native_llvm_roundtrip_exercise 470
 native_macro_exercise 2735
 native_mir_clean_exercise 744
-native_naked_source_exercise 2088
+native_naked_source_exercise 2090
 native_obj_exercise 773
 native_opt_exercise 745
-native_pe_exercise 789
+native_pe_exercise 790
 native_regalloc_exercise 694
-native_selfcompile_exercise 2701
+native_selfcompile_exercise 2859
 native_source_exercise 2818
-native_wasm_exercise 2699
+native_wasm_exercise 2701
 native_whole_program_exercise 6896
 native_x86_64_exercise 366
 selfhost_arg_arms_exercise 2702
 selfhost_ast_exercise 987
 selfhost_bodies_exercise 6307
-selfhost_call_cover_exercise 1009
+selfhost_call_cover_exercise 1010
 selfhost_closures_exercise 7132
 selfhost_codegen_exercise 5099
 selfhost_command_exercise 7047
-selfhost_compile_exercise 8901
-selfhost_daemon_exercise 5110
-selfhost_default_values_exercise 2694
-selfhost_diagnostic_total_exercise 1251
+selfhost_compile_exercise 2812
+selfhost_daemon_exercise 5117
+selfhost_default_values_exercise 2699
+selfhost_diagnostic_total_exercise 1253
 selfhost_enum_primitive_exercise 7131
 selfhost_external_address_exercise 7133
-selfhost_formatter_exercise 610
+selfhost_formatter_exercise 611
 selfhost_ir_valid_exercise 2120
 selfhost_iyimod_exercise 5106
 selfhost_lexer_exercise 885
-selfhost_linea_corpus_exercise 7126
-selfhost_llvm_exercise 267
+selfhost_linea_corpus_exercise 7137
+selfhost_llvm_exercise 269
 selfhost_lower_asm_exercise 2705
-selfhost_lower_calls_exercise 2693
+selfhost_lower_calls_exercise 2695
 selfhost_lower_cast_exercise 2700
-selfhost_lower_closure_exercise 2858
+selfhost_lower_closure_exercise 2859
 selfhost_lower_core_exercise 2694
-selfhost_lower_ensure_exercise 2696
+selfhost_lower_ensure_exercise 2701
 selfhost_lower_gc_barrier_exercise 2778
 selfhost_lower_gc_table_exercise 5116
-selfhost_lower_globals_exercise 2698
+selfhost_lower_globals_exercise 2699
 selfhost_lower_group_output_exercise 2778
 selfhost_lower_primitives_exercise 2699
-selfhost_lower_types_exercise 5111
+selfhost_lower_types_exercise 5112
 selfhost_lowering_census_exercise 2698
 selfhost_macros_exercise 7131
-selfhost_native_process_exercise 2750
+selfhost_native_process_exercise 2752
 selfhost_normalizer_exercise 7146
-selfhost_parser_exercise 1353
+selfhost_parser_exercise 1354
 selfhost_pipeline_exercise 2703
 selfhost_platform_exercise 5095
 selfhost_prelude_exercise 2808
-selfhost_prelude_whole_exercise 8898
+selfhost_prelude_whole_exercise 2798
 selfhost_proc_declaration_exercise 5110
-selfhost_samples_exercise 2833
-selfhost_semantic_calls_exercise 7108
+selfhost_samples_exercise 2837
+selfhost_semantic_calls_exercise 7109
 selfhost_semantic_declarations_exercise 7139
 selfhost_semantic_exercise 7138
 selfhost_semantic_inline_macros_exercise 7204
@@ -106,8 +110,8 @@ selfhost_semantic_types_exercise 7115
 selfhost_spawn_share_exercise 2114
 selfhost_stage_one_exercise 2755
 selfhost_streaming_refusals_exercise 2133
-selfhost_stub_refused_exercise 2088
+selfhost_stub_refused_exercise 2089
 selfhost_tuple_scalar_exercise 7132
 selfhost_typed_bodies_exercise 7139
 selfhost_typed_parity_exercise 7136
-selfhost_types_exercise 7125
+selfhost_types_exercise 7126

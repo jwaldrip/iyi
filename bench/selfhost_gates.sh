@@ -5,8 +5,10 @@
 # is the default. SELFHOST_LANES=N runs a run's gates N at a time: lane 1 in
 # this checkout and every other lane in a checkout of its own, a git worktree
 # of the same commit with this one's built compiler copied in, and with its
-# own compiler cache, where the daemon's socket lives. The gates are dealt to
-# the lanes as they are to the shards, heaviest first into the lightest lane.
+# own compiler cache, where the daemon's socket lives. The worktree's sources
+# take the time of this checkout's newest source, so make finds the copy as
+# fresh there as it is here. The gates are dealt to the lanes as they are to
+# the shards, heaviest first into the lightest lane.
 # A gate uses one core: on a Mac selfhost_semantic_types_exercise took 271 s of
 # wall time and 252 s of CPU, and selfhost_lower_closure_exercise 380 s and
 # 402 s.
@@ -442,15 +444,49 @@ elif [ "$ran" -gt 0 ]; then
   LANE_ROOT="$(mktemp -d "${lane_parent%/}/selfhost-lanes.XXXXXX")" || { echo "FAIL: lanes: no directory under $lane_parent"; exit 1; }
   LANE_ROOT="$(cd "$LANE_ROOT" && pwd -P)"
   echo "lanes: $LANES gates at a time, lane 1 in this checkout and the others in worktrees of its commit under $LANE_ROOT"
+  # git gives a worktree's files the time it writes them, which is later than
+  # the files built in this checkout. make in a lane then took the copied
+  # compiler for stale and rebuilt it for the first gate there that runs make:
+  # in run 46396609552 of jwaldrip/iyi selfhost_prelude_exercise paid that, 110
+  # s where it takes 30 and a 7.8 GB process where its largest is 2.8, beside a
+  # 7.1 GB gate. So a lane's sources take the time of this checkout's newest
+  # source, and make decides in the lane what it would decide here, a stale
+  # build included.
+  newest=""
+  while IFS= read -r -d '' file; do
+    [ -f "$REPO/$file" ] && [ ! -L "$REPO/$file" ] || continue
+    if [ -z "$newest" ] || [ "$REPO/$file" -nt "$REPO/$newest" ]; then newest="$file"; fi
+  done < <(git -C "$REPO" ls-files -z)
+  # lanes_gone: the other lanes' worktrees and their directory, removed, when
+  # the lanes end and when one cannot be set up.
+  lanes_gone() {
+    local lane=2
+    while [ "$lane" -le "$LANES" ]; do
+      git -C "$REPO" worktree remove --force "$LANE_ROOT/$lane/repo" > /dev/null 2>&1
+      lane=$((lane + 1))
+    done
+    git -C "$REPO" worktree prune > /dev/null 2>&1
+    rm -rf "$LANE_ROOT" 2> /dev/null || true
+  }
   k=2
   while [ "$k" -le "$LANES" ]; do
     mkdir "$LANE_ROOT/$k" && git -C "$REPO" worktree add --quiet --detach "$LANE_ROOT/$k/repo" HEAD || {
       echo "FAIL: lane $k: no worktree of this commit could be made at $LANE_ROOT/$k/repo"
+      lanes_gone
       exit 1
     }
+    if [ -n "$newest" ]; then
+      (cd "$LANE_ROOT/$k/repo" && git ls-files -z | xargs -0 touch -h -c -r "$REPO/$newest") > /dev/null 2>&1
+      if [ "$LANE_ROOT/$k/repo/$newest" -nt "$REPO/$newest" ]; then
+        echo "FAIL: lane $k: its sources could not be given this checkout's time, so make would rebuild the compiler there"
+        lanes_gone
+        exit 1
+      fi
+    fi
     if [ -d "$REPO/.build" ]; then
       cp -Rp "$REPO/.build" "$LANE_ROOT/$k/repo/.build" || {
         echo "FAIL: lane $k: the built compiler could not be copied to $LANE_ROOT/$k/repo/.build"
+        lanes_gone
         exit 1
       }
     fi
@@ -510,13 +546,7 @@ elif [ "$ran" -gt 0 ]; then
     wait "$memory_pid" 2> /dev/null
     [ -s "$STATE/least-memory" ] && echo "lanes: the least memory available while they ran was $(awk 'NR == 1 { printf "%d MB of %d MB", $1 / 1024, $2 / 1024 }' "$STATE/least-memory")"
   fi
-  k=2
-  while [ "$k" -le "$LANES" ]; do
-    git -C "$REPO" worktree remove --force "$LANE_ROOT/$k/repo" > /dev/null 2>&1
-    k=$((k + 1))
-  done
-  git -C "$REPO" worktree prune > /dev/null 2>&1
-  rm -rf "$LANE_ROOT" 2>/dev/null || true
+  lanes_gone
 fi
 
 # A gate with no recorded verdict did not run: its lane ended before it.
