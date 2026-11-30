@@ -455,6 +455,16 @@ for job in ["selfhost", "selfhost-darwin", "selfhost-windows"]:
     check(f"{job} runs shard K of N for each shard of its matrix, with N the driver's default",
           shards >= 1 and listed == list(range(1, shards + 1)) and run is not None and int(run.group(1)) == shards,
           f"matrix {listed}, run {run.group(0) if run else 'none'}, driver default {shards}")
+    # Lanes: the job says how many gates run at a time and where the other
+    # lanes' checkouts go, and a variable can set the count without a commit.
+    lanes = re.search(r"^          SELFHOST_LANES: \$\{\{ vars\.(SELFHOST_LANES(?:_DARWIN)?) \|\| '(\d+)' \}\}$", block, re.M)
+    check(f"{job} takes its lane count from a repository variable, with a default",
+          lanes is not None and int(lanes.group(2)) >= 1
+          and lanes.group(1) == ("SELFHOST_LANES_DARWIN" if job == "selfhost-darwin" else "SELFHOST_LANES"),
+          f"got {lanes.group(0).strip() if lanes else 'no SELFHOST_LANES line'}")
+    check(f"{job} puts the lanes' checkouts under the runner's temporary directory",
+          "          SELFHOST_LANE_ROOT: ${{ runner.temp }}/selfhost-lanes\n" in block + "\n",
+          "no SELFHOST_LANE_ROOT line under runner.temp")
 
 listing = subprocess.run(["bash", str(driver), "--list", str(shards)], cwd=ROOT,
                          capture_output=True, text=True, encoding="utf-8")
@@ -477,6 +487,11 @@ for args, named in [(["--shard", "5/4"], "--shard 5/4"), (["--shard", "x"], "--s
     refused = subprocess.run(["bash", str(driver), *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     check(f"bash bench/selfhost_gates.sh {' '.join(args)} is refused by name, with exit 2",
           refused.returncode == 2 and named in refused.stderr, refused.stdout + refused.stderr)
+for value in ("0", "x", "1.5"):
+    refused = subprocess.run(["bash", str(driver), "--shard", f"1/{shards}"], cwd=ROOT, capture_output=True, text=True,
+                             encoding="utf-8", env={**os.environ, "SELFHOST_LANES": value})
+    check(f"SELFHOST_LANES={value} is refused by name, with exit 2",
+          refused.returncode == 2 and f"SELFHOST_LANES={value}" in refused.stderr, refused.stdout + refused.stderr)
 
 print()
 if failures:
