@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
-# Runs every self-host and native compiler component gate, one after another, and
-# prints one verdict line per gate. The gates share the checkout (several mutate
-# sources and rebuild the compiler), so they never run in parallel, and a shard's
-# gates run one after another too.
+# Runs every self-host and native compiler component gate and prints one verdict
+# line per gate. Several gates mutate sources and rebuild the compiler, so two
+# gates never run in one checkout at a time. One after another in this checkout
+# is the default. SELFHOST_LANES=N runs a run's gates N at a time: lane 1 in
+# this checkout and every other lane in a checkout of its own, a git worktree
+# of the same commit with this one's built compiler copied in, and with its
+# own compiler cache, where the daemon's socket lives. The gates are dealt to
+# the lanes as they are to the shards, heaviest first into the lightest lane.
+# A gate uses one core: on a Mac selfhost_semantic_types_exercise took 271 s of
+# wall time and 252 s of CPU, and selfhost_lower_closure_exercise 380 s and
+# 402 s.
 #
 #   bash bench/selfhost_gates.sh               # every gate, in one run
 #   bash bench/selfhost_gates.sh --shard 2/4   # the second of four shards
@@ -66,6 +73,16 @@ if [ "$#" -gt 0 ]; then
       echo "bench/selfhost_gates.sh: unknown argument '$1' (usage: bash bench/selfhost_gates.sh [--shard K/N | --list [N]])" >&2
       exit 2 ;;
   esac
+fi
+
+LANES="${SELFHOST_LANES:-1}"
+case "$LANES" in
+  "" | *[!0-9]*) echo "bench/selfhost_gates.sh: SELFHOST_LANES=$LANES: want a whole number, 1 or more" >&2; exit 2 ;;
+esac
+LANES=$((10#$LANES))
+if [ "$LANES" -lt 1 ]; then
+  echo "bench/selfhost_gates.sh: SELFHOST_LANES=$LANES: want a whole number, 1 or more" >&2
+  exit 2
 fi
 
 gates=()
@@ -179,34 +196,151 @@ if [ -f "$KNOWN" ]; then
     fi
   done
 fi
+
+# The gates this run holds, in the order it runs them one at a time.
+names=()
 for gate in "${gates[@]}"; do
   name="$(basename "$gate" .sh)"
   if [ "$mode" = shard ]; then
     case "$mine" in *" $name "*) ;; *) continue ;; esac
   fi
-  ran=$((ran + 1))
+  names+=("$name")
+done
+ran=${#names[@]}
+[ "$LANES" -gt "$ran" ] && [ "$ran" -gt 0 ] && LANES=$ran
+
+STATE="$(mktemp -d)"
+: > "$STATE/verdicts"
+
+# run_gate <checkout> <gate>: one gate in the checkout it is given. Its verdict
+# line and its log are printed when it ends, and "<gate> <exit status>" is
+# recorded. With lanes, mkdir is the lock that keeps one gate's lines together.
+run_gate() {
+  local tree="$1" name="$2" log rc started elapsed limited
   log="$LOGDIR/$name.log"
   started=$SECONDS
-  bash "$gate" > "$log" 2>&1
+  bash "$tree/bench/$name.sh" > "$log" 2>&1
   rc=$?
   elapsed=$((SECONDS - started))
   limited="$(grep -c '^host-limited:' "$log" || true)"
+  if [ "$LANES" -gt 1 ]; then
+    until mkdir "$STATE/printing" 2>/dev/null; do sleep 1; done
+  fi
   printf '%-44s exit=%s host-limited=%s seconds=%s\n' "$name" "$rc" "$limited" "$elapsed"
   [ -n "${CI:-}" ] && printf '::group::%s (%s)\n' "$name" "$HOST_ID"
   cat "$log"
   [ -n "${CI:-}" ] && echo '::endgroup::'
-  gap="$(known_gap "$name")"
-  if [ -n "$gap" ] && [ "$rc" -ne 0 ]; then
-    known+=("$name: $gap")
-  elif [ -n "$gap" ]; then
+  if [ -n "$(known_gap "$name")" ] && [ "$rc" -eq 0 ]; then
     echo "REMOVE THE ROW: $name is listed for $HOST_ID in bench/selfhost_gates.known and now exits 0"
-    status=1
-    failed+=("$name (listed as known, now passes)")
-  elif [ "$rc" -ne 0 ]; then
-    status=1
-    failed+=("$name")
   fi
-done
+  printf '%s %s\n' "$name" "$rc" >> "$STATE/verdicts"
+  [ "$LANES" -gt 1 ] && rmdir "$STATE/printing"
+  return 0
+}
+
+if [ "$ran" -gt 0 ] && [ "$LANES" -eq 1 ]; then
+  for name in "${names[@]}"; do
+    run_gate "$REPO" "$name"
+  done
+elif [ "$ran" -gt 0 ]; then
+  [ -f "$WEIGHTS" ] || { echo "FAIL: the weights file $WEIGHTS is missing"; exit 1; }
+  weighted="$dealt"
+  [ "$mode" = all ] && weighted="$(shards=1; deal)"
+  lanes_dealt="$(printf '%s\n' "$weighted" | awk -v k="$shard" -v mode="$mode" -v n="$LANES" '
+    NF >= 3 && (mode == "all" || $1 == k) {
+      lane = 1
+      for (i = 2; i <= n; i++) if (load[i] < load[lane]) lane = i
+      load[lane] += $2
+      print lane, $3
+    }')"
+  # The other lanes are git worktrees of this commit, so this checkout must be
+  # at its commit: a change that is not committed would run in lane 1 alone.
+  # git checks the tree out the way it did here. Copying it file by file fails
+  # on Windows, where a symlink cannot be made before the file it names.
+  if ! git -C "$REPO" diff --quiet HEAD --; then
+    echo "FAIL: lanes: this checkout differs from its commit, and the other lanes are checked out from the commit."
+    echo "  Commit the change, or run with SELFHOST_LANES=1."
+    exit 1
+  fi
+  # They go under $SELFHOST_LANE_ROOT (default: the temporary directory), named
+  # by the path with every symlink resolved. A gate compares what the compiler
+  # prints for a file against the path it expects, and the compiler resolves
+  # symlinks: under darwin's /var/folders, which is a symlink into /private,
+  # selfhost_command_exercise failed in a second checkout on that difference.
+  lane_parent="${SELFHOST_LANE_ROOT:-${TMPDIR:-/tmp}}"
+  mkdir -p "$lane_parent" || { echo "FAIL: lanes: $lane_parent could not be made"; exit 1; }
+  LANE_ROOT="$(mktemp -d "${lane_parent%/}/selfhost-lanes.XXXXXX")" || { echo "FAIL: lanes: no directory under $lane_parent"; exit 1; }
+  LANE_ROOT="$(cd "$LANE_ROOT" && pwd -P)"
+  echo "lanes: $LANES gates at a time, lane 1 in this checkout and the others in worktrees of its commit under $LANE_ROOT"
+  k=2
+  while [ "$k" -le "$LANES" ]; do
+    mkdir "$LANE_ROOT/$k" && git -C "$REPO" worktree add --quiet --detach "$LANE_ROOT/$k/repo" HEAD || {
+      echo "FAIL: lane $k: no worktree of this commit could be made at $LANE_ROOT/$k/repo"
+      exit 1
+    }
+    if [ -d "$REPO/.build" ]; then
+      cp -Rp "$REPO/.build" "$LANE_ROOT/$k/repo/.build" || {
+        echo "FAIL: lane $k: the built compiler could not be copied to $LANE_ROOT/$k/repo/.build"
+        exit 1
+      }
+    fi
+    k=$((k + 1))
+  done
+  k=1
+  while [ "$k" -le "$LANES" ]; do
+    echo "lane $k: $(printf '%s\n' "$lanes_dealt" | awk -v k="$k" '$1 == k { printf "%s ", $2 }')"
+    k=$((k + 1))
+  done
+  lane_pids=""
+  k=1
+  while [ "$k" -le "$LANES" ]; do
+    lane_names="$(printf '%s\n' "$lanes_dealt" | awk -v k="$k" '$1 == k { printf "%s ", $2 }')"
+    if [ "$k" -eq 1 ]; then tree="$REPO"; else tree="$LANE_ROOT/$k/repo"; fi
+    (
+      cd "$tree" || exit 1
+      if [ "$k" -gt 1 ]; then
+        IYI_CACHE_DIR="$(native_path "$LANE_ROOT/$k/cache")"
+        export IYI_CACHE_DIR
+      fi
+      for name in $lane_names; do
+        run_gate "$tree" "$name"
+      done
+    ) &
+    lane_pids="$lane_pids $!"
+    k=$((k + 1))
+  done
+  for pid in $lane_pids; do
+    wait "$pid"
+  done
+  k=2
+  while [ "$k" -le "$LANES" ]; do
+    git -C "$REPO" worktree remove --force "$LANE_ROOT/$k/repo" > /dev/null 2>&1
+    k=$((k + 1))
+  done
+  git -C "$REPO" worktree prune > /dev/null 2>&1
+  rm -rf "$LANE_ROOT" 2>/dev/null || true
+fi
+
+# A gate with no recorded verdict did not run: its lane ended before it.
+if [ "$ran" -gt 0 ]; then
+  for name in "${names[@]}"; do
+    rc="$(awk -v g="$name" '$1 == g { print $2; exit }' "$STATE/verdicts")"
+    gap="$(known_gap "$name")"
+    if [ -z "$rc" ]; then
+      status=1
+      failed+=("$name (no verdict: its lane ended before it ran)")
+    elif [ -n "$gap" ] && [ "$rc" -ne 0 ]; then
+      known+=("$name: $gap")
+    elif [ -n "$gap" ]; then
+      status=1
+      failed+=("$name (listed as known, now passes)")
+    elif [ "$rc" -ne 0 ]; then
+      status=1
+      failed+=("$name")
+    fi
+  done
+fi
+rm -rf "$STATE"
 
 if [ "$mode" = shard ] && [ "$ran" -eq 0 ]; then
   if [ "$total" -ge "$shards" ]; then
