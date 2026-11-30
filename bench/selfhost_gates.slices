@@ -1,0 +1,19 @@
+# The gates bench/selfhost_gates.sh runs as slices, and into how many on each
+# host. Each row is the gate name without .sh, then the count for linux-x86_64,
+# windows-x86_64 and darwin-arm64. "-" or 1 leaves the gate whole on that host.
+#
+# A sliced gate is N runs of work in the deal, each the gate with
+# MUTATION_SLICE=K/N (bench/lib/mutation.sh): every run does all of the gate
+# that is not a proof, and each proof is made by one of the N runs. So slicing
+# shortens the longest run and adds work, because the part that is not a proof
+# is done N times. It pays where a host has runners to spare and one gate is
+# longer than a lane's share of the gates: the lanes cannot end before their
+# longest gate does.
+#
+# A gate listed here makes its proofs through prove_mutation in
+# bench/lib/mutation.sh, with labels that are literal text, and has no row in
+# bench/selfhost_gates.known for a host it is sliced on.
+# bench/ci_plan_exercise.py holds each row to that.
+#
+# gate linux-x86_64 windows-x86_64 darwin-arm64
+selfhost_bodies_exercise 2 3 -

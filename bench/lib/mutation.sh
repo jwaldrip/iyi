@@ -18,6 +18,17 @@
 #   - MUTATION_SKIP=1 in the environment -> no file is touched, prints
 #     "    NOT RUN (MUTATION_SKIP=1, ...): <label>", returns 1. A gate run that
 #     way shows its fixtures quickly and always ends red.
+#   - MUTATION_SLICE=K/N in the environment -> the gate's proofs are dealt to N
+#     runs of the gate, and this is run K. Each run does all of the gate that
+#     is not a proof. A proof belongs to one run, the one its label names: the
+#     label's cksum, modulo N, plus 1. That run makes it. Every other run
+#     touches no file, prints "    dealt to slice J of N: <label>", sets
+#     MUTATION_ELSEWHERE=1 and returns 0, so the N runs together make every
+#     proof once. A label is literal text for that reason: one that changed
+#     from run to run could be dealt to no run. A gate that checks what a
+#     proof left behind reads MUTATION_ELSEWHERE, which is 0 after a proof
+#     this run made. bench/selfhost_gates.sh starts the runs, for a gate
+#     bench/selfhost_gates.slices lists.
 #
 # The check runs as a background job in its own process group. The file is
 # restored, and the copy aside removed, through traps on EXIT, INT and TERM,
@@ -36,6 +47,40 @@ _PM_MONITOR=0
 _PM_SAVED_EXIT=""
 _PM_SAVED_INT=""
 _PM_SAVED_TERM=""
+_PM_SLICE_K=0
+_PM_SLICE_N=0
+MUTATION_ELSEWHERE=0
+if [ -n "${MUTATION_SLICE:-}" ]; then
+  _PM_SLICE_K="${MUTATION_SLICE%%/*}"
+  _PM_SLICE_N="${MUTATION_SLICE#*/}"
+  case "$MUTATION_SLICE" in */*) ;; *) _PM_SLICE_K="" ;; esac
+  case "$_PM_SLICE_K" in "" | *[!0-9]*) _PM_SLICE_K=0 ;; esac
+  case "$_PM_SLICE_N" in "" | *[!0-9]*) _PM_SLICE_N=0 ;; esac
+  _PM_SLICE_K=$((10#$_PM_SLICE_K))
+  _PM_SLICE_N=$((10#$_PM_SLICE_N))
+  if [ "$_PM_SLICE_K" -lt 1 ] || [ "$_PM_SLICE_K" -gt "$_PM_SLICE_N" ]; then
+    echo "bench/lib/mutation.sh: MUTATION_SLICE=$MUTATION_SLICE: want K/N with K from 1 to N, such as 2/3" >&2
+    exit 2
+  fi
+  # The driver looks for this line in the log of a gate it ran as a slice: a
+  # gate that never read its slice made every proof in each of its N runs.
+  echo "mutation slice $_PM_SLICE_K of $_PM_SLICE_N: this run makes the proofs dealt to slice $_PM_SLICE_K and names the slice of each other proof"
+fi
+
+# mutation_slice_of <label>: the run, 1 to N, that makes the proof with this label.
+mutation_slice_of() {
+  local sum
+  sum="$(printf '%s' "$1" | cksum)"
+  echo $(( ${sum%% *} % _PM_SLICE_N + 1 ))
+}
+
+# mutation_dealt_elsewhere <label>: true when MUTATION_SLICE deals this proof to
+# another run of the gate. A wrapper that runs a clean baseline before a proof
+# asks first, so that only the run that makes a proof pays for its baseline.
+mutation_dealt_elsewhere() {
+  [ "$_PM_SLICE_N" -gt 1 ] || return 1
+  [ "$(mutation_slice_of "$1")" -ne "$_PM_SLICE_K" ]
+}
 
 _prove_mutation_restore() {
   if [ -n "$_PM_CHILD" ]; then
@@ -101,6 +146,13 @@ _prove_mutation_run() {
     echo "    NOT RUN (MUTATION_SKIP=1, so this gate cannot pass): $label"
     return 1
   fi
+
+  if mutation_dealt_elsewhere "$label"; then
+    echo "    dealt to slice $(mutation_slice_of "$label") of $_PM_SLICE_N: $label"
+    MUTATION_ELSEWHERE=1
+    return 0
+  fi
+  MUTATION_ELSEWHERE=0
 
   # The edit is made by perl, on bytes, with index and substr: literal text, never a pattern. It was a bash
   # substitution on the whole file held in a variable, which had two defects under bash 3.2 (darwin's /bin/bash, the

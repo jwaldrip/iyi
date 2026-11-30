@@ -304,6 +304,12 @@ body_prove() {
     "$prover" "${original[@]}"
     return $?
   fi
+  # A proof MUTATION_SLICE deals to another run of this gate has its baseline
+  # there; the prover names that run and touches nothing.
+  if mutation_dealt_elsewhere "${original[0]}"; then
+    "$prover" "${original[@]}"
+    return $?
+  fi
   local prefix=()
   while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do prefix+=("$1"); shift; done
   [ "$#" -gt 1 ] || { echo "INVALID PROOF: missing callback" >&9; return 1; }
@@ -1255,7 +1261,8 @@ rm -f "$WORK/imported_generic_mutant_built" "$WORK/imported_generic_mutant_count
 body_prove prove_mutation "a generic with typed arguments is rebuilt" "$REPO/src/compiler/semantic/type_nodes.iyi" \
   "  resolved = generic_of_typed_args(visitor, node)" \
   "  resolved = nil" -- generic_rebuild_at_floor || status=1
-if [ "${MUTATION_SKIP:-0}" != 1 ] && [ ! -f "$WORK/imported_generic_mutant_built" ]; then
+# A run MUTATION_SLICE dealt that proof away from built no mutant; the run that makes it checks this.
+if [ "${MUTATION_SKIP:-0}" != 1 ] && [ "$MUTATION_ELSEWHERE" != 1 ] && [ ! -f "$WORK/imported_generic_mutant_built" ]; then
   echo "  FAIL: generic rebuild mutation did not build"
   status=1
 fi

@@ -24,6 +24,14 @@
 # A gate with no weight is dealt at DEFAULT_WEIGHT and printed as unweighted, so a
 # run measures it. A weight for a gate that does not exist is ignored.
 #
+# A gate too long for one lane is sliced. Where bench/selfhost_gates.slices
+# lists a gate for this host with N, the deal holds N runs of it, NAME:1/N to
+# NAME:N/N, in place of the one. Each is the gate run with MUTATION_SLICE=K/N,
+# which bench/lib/mutation.sh reads: every run does all of the gate that is
+# not a proof, and each proof is made by one of the N runs. A slice's seconds
+# are a row of its own in the weights. One with no row is dealt at its gate's
+# seconds over N.
+#
 # Each gate's full output goes to a log under $SELFHOST_GATE_LOGS (default: a fresh
 # temporary directory), is printed after the gate ends, and is retained by CI.
 # Exit status is 0 only when every gate it runs exits 0, or fails on a host that
@@ -33,6 +41,7 @@ set -u
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
 WEIGHTS="$REPO/bench/selfhost_gates.weights"
+SLICES="$REPO/bench/selfhost_gates.slices"
 DEFAULT_SHARDS=8
 DEFAULT_WEIGHT=300
 
@@ -84,6 +93,9 @@ if [ "$LANES" -lt 1 ]; then
   echo "bench/selfhost_gates.sh: SELFHOST_LANES=$LANES: want a whole number, 1 or more" >&2
   exit 2
 fi
+# The deal says which run is a slice. A value from the caller would slice
+# every gate that reads it.
+unset MUTATION_SLICE
 
 gates=()
 for gate in "$REPO"/bench/selfhost_*_exercise.sh; do
@@ -98,16 +110,50 @@ if [ "${#gates[@]}" -eq 0 ]; then
   exit 1
 fi
 
-# "NAME WEIGHT [unweighted]" for every gate, heaviest first, by name on a tie.
-# Then "SHARD WEIGHT NAME [unweighted]", each gate to the lightest shard so far.
+# The runs of work: a gate, or for a gate bench/selfhost_gates.slices lists for
+# this host with N of 2 or more, its N slices NAME:1/N to NAME:N/N. The host is
+# the one this run is on, or the one SELFHOST_HOST names, which is how --list
+# shows another host's deal.
+slice_host="${SELFHOST_HOST:-}"
+[ -n "$slice_host" ] || slice_host="$(. "$REPO/bench/lib/host.sh" > /dev/null 2>&1 && printf '%s' "$HOST_ID")"
+slice_counts=""
+if [ -f "$SLICES" ]; then
+  slice_counts="$(awk -v host="$slice_host" '
+    BEGIN {
+      col = 0
+      if (host == "linux-x86_64") col = 2
+      else if (host == "windows-x86_64") col = 3
+      else if (host == "darwin-arm64") col = 4
+    }
+    $1 ~ /^(selfhost|native)_/ && col > 0 && $col ~ /^[0-9]+$/ && $col + 0 >= 2 { printf "%s %d ", $1, $col }' "$SLICES")"
+fi
+units=()
+for unit in $(for gate in "${gates[@]}"; do basename "$gate" .sh; done | awk -v table="$slice_counts" '
+    BEGIN { n = split(table, t, " "); for (i = 1; i < n; i += 2) s[t[i]] = t[i + 1] }
+    { if ($1 in s) for (k = 1; k <= s[$1]; k++) printf "%s:%d/%d\n", $1, k, s[$1]; else print $1 }'); do
+  units+=("$unit")
+done
+gate_line() { # gate_line <run>: "gate: NAME.sh", and its slice when it is one
+  case "$1" in
+    *:*) echo "gate: ${1%%:*}.sh, slice ${1#*:}" ;;
+    *) echo "gate: $1.sh" ;;
+  esac
+}
+
+# "NAME WEIGHT [unweighted]" for every run, heaviest first, by name on a tie.
+# Then "SHARD WEIGHT NAME [unweighted]", each run to the lightest shard so far.
 deal() {
   local table
   table="$(awk '$1 ~ /^(selfhost|native)_/ && $2 ~ /^[0-9]+$/ { printf "%s %s ", $1, $2 }' "$WEIGHTS")"
-  for gate in "${gates[@]}"; do
-    basename "$gate" .sh
-  done | awk -v table="$table" -v dflt="$DEFAULT_WEIGHT" '
+  printf '%s\n' "${units[@]}" | awk -v table="$table" -v dflt="$DEFAULT_WEIGHT" '
     BEGIN { n = split(table, t, " "); for (i = 1; i < n; i += 2) w[t[i]] = t[i + 1] }
-    { if ($1 in w) print $1, w[$1]; else print $1, dflt, "unweighted" }' |
+    {
+      if ($1 in w) { print $1, w[$1]; next }
+      gate = $1; sub(/:.*$/, "", gate)
+      count = $1; sub(/^.*\//, "", count)
+      if (gate != $1 && (gate in w)) { print $1, int((w[gate] + count - 1) / count); next }
+      print $1, dflt, "unweighted"
+    }' |
     LC_ALL=C sort -k2,2nr -k1,1 |
     awk -v n="$shards" '{
       k = 1
@@ -120,12 +166,13 @@ dealt=""
 if [ "$mode" != all ]; then
   [ -f "$WEIGHTS" ] || { echo "FAIL: the weights file $WEIGHTS is missing"; exit 1; }
   dealt="$(deal)"
-  # A deal that does not hold every gate once is refused before anything runs: a
-  # gate dropped from every shard would pass by never running.
+  # A deal that does not hold every gate once, and every slice of a sliced gate
+  # once, is refused before anything runs: a gate or a slice dropped from every
+  # shard would pass by never running.
   dealt_lines=$(printf '%s\n' "$dealt" | awk -v n="$shards" 'NF >= 3 && $1 >= 1 && $1 <= n' | wc -l | tr -d ' ')
   dealt_names=$(printf '%s\n' "$dealt" | awk 'NF >= 3 { print $3 }' | LC_ALL=C sort -u | wc -l | tr -d ' ')
-  if [ "$dealt_lines" -ne "${#gates[@]}" ] || [ "$dealt_names" -ne "${#gates[@]}" ]; then
-    echo "FAIL: the deal holds $dealt_lines lines and $dealt_names gates, not each of the ${#gates[@]} once"
+  if [ "$dealt_lines" -ne "${#units[@]}" ] || [ "$dealt_names" -ne "${#units[@]}" ]; then
+    echo "FAIL: the deal holds $dealt_lines lines and $dealt_names names, not each of the ${#units[@]} once (${#gates[@]} gates, a sliced one once per slice)"
     exit 1
   fi
 fi
@@ -133,8 +180,10 @@ fi
 if [ "$mode" = list ]; then
   echo "# the self-host gates dealt into $shards shards by $(basename "$WEIGHTS") (SHARD WEIGHT NAME; seconds on Linux, GitHub's ubuntu-24.04)"
   printf '%s\n' "$dealt" | LC_ALL=C sort -s -k1,1n
-  printf '%s\n' "$dealt" | awk -v n="$shards" '{ c[$1]++; s[$1] += $2 }
-    END { for (k = 1; k <= n; k++) printf "# shard %d of %d: %d of %d gates, %d s by the weights\n", k, n, c[k], NR, s[k] }'
+  what=gates
+  [ "${#units[@]}" -eq "${#gates[@]}" ] || what="runs, a sliced gate being one run per slice"
+  printf '%s\n' "$dealt" | awk -v n="$shards" -v what="$what" '{ c[$1]++; s[$1] += $2 }
+    END { for (k = 1; k <= n; k++) printf "# shard %d of %d: %d of %d %s, %d s by the weights\n", k, n, c[k], NR, what, s[k] }'
   exit 0
 fi
 
@@ -160,20 +209,30 @@ fi
 
 
 total=${#gates[@]}
+runs=${#units[@]}
 mine=""
 if [ "$mode" = shard ]; then
   mine=" $(printf '%s\n' "$dealt" | awk -v k="$shard" '$1 == k { printf "%s ", $3 }')"
   size=$(printf '%s\n' "$dealt" | awk -v k="$shard" '$1 == k' | wc -l | tr -d ' ')
-  echo "== 1. Running shard $shard of $shards: $size of $total selfhost gates in order (logs: $LOGDIR)"
-  for gate in "${gates[@]}"; do
-    name="$(basename "$gate" .sh)"
-    case "$mine" in *" $name "*) echo "gate: $name.sh" ;; esac
+  if [ "$runs" -eq "$total" ]; then
+    echo "== 1. Running shard $shard of $shards: $size of $total selfhost gates in order (logs: $LOGDIR)"
+  else
+    echo "== 1. Running shard $shard of $shards: $size of the $runs runs of $total selfhost gates, a sliced gate being one run per slice (logs: $LOGDIR)"
+  fi
+  for unit in "${units[@]}"; do
+    case "$mine" in *" $unit "*) gate_line "$unit" ;; esac
   done
   unweighted="$(printf '%s\n' "$dealt" | awk -v k="$shard" '$1 == k && $4 == "unweighted" { printf "%s ", $3 }')"
   [ -n "$unweighted" ] && echo "unweighted (dealt at $DEFAULT_WEIGHT s until a run measures them): $unweighted"
 else
-  echo "== 1. Running ${#gates[@]} selfhost gates in order (logs: $LOGDIR)"
-  printf 'gate: %s\n' "${gates[@]##*/}"
+  if [ "$runs" -eq "$total" ]; then
+    echo "== 1. Running $total selfhost gates in order (logs: $LOGDIR)"
+  else
+    echo "== 1. Running the $runs runs of $total selfhost gates in order, a sliced gate being one run per slice (logs: $LOGDIR)"
+  fi
+  for unit in "${units[@]}"; do
+    gate_line "$unit"
+  done
 fi
 
 # Gates known to fail on a host: "<host> <gate> <the gap>" rows, an exact list. A listed gate that fails on its host is
@@ -197,14 +256,24 @@ if [ -f "$KNOWN" ]; then
   done
 fi
 
-# The gates this run holds, in the order it runs them one at a time.
+# The runs this run holds, in the order it makes them one at a time.
 names=()
-for gate in "${gates[@]}"; do
-  name="$(basename "$gate" .sh)"
+for unit in "${units[@]}"; do
   if [ "$mode" = shard ]; then
-    case "$mine" in *" $name "*) ;; *) continue ;; esac
+    case "$mine" in *" $unit "*) ;; *) continue ;; esac
   fi
-  names+=("$name")
+  names+=("$unit")
+done
+# A sliced gate has no row in the known list: a row says the whole gate fails
+# on a host, and one slice passing or failing says nothing of the whole gate.
+for unit in ${names[@]+"${names[@]}"}; do
+  case "$unit" in
+    *:*)
+      if [ -n "$(known_gap "${unit%%:*}")" ]; then
+        echo "FAIL: ${unit%%:*} is sliced for $HOST_ID in bench/selfhost_gates.slices and listed for it in bench/selfhost_gates.known. Remove one of the two rows."
+        exit 1
+      fi ;;
+  esac
 done
 ran=${#names[@]}
 [ "$LANES" -gt "$ran" ] && [ "$ran" -gt 0 ] && LANES=$ran
@@ -212,15 +281,31 @@ ran=${#names[@]}
 STATE="$(mktemp -d)"
 : > "$STATE/verdicts"
 
-# run_gate <checkout> <gate>: one gate in the checkout it is given. Its verdict
-# line and its log are printed when it ends, and "<gate> <exit status>" is
-# recorded. With lanes, mkdir is the lock that keeps one gate's lines together.
+# run_gate <checkout> <run>: one gate, or one slice of a gate, in the checkout
+# it is given. Its verdict line and its log are printed when it ends, and
+# "<run> <exit status>" is recorded. With lanes, mkdir is the lock that keeps
+# one run's lines together.
 run_gate() {
-  local tree="$1" name="$2" log rc started elapsed limited
-  log="$LOGDIR/$name.log"
+  local tree="$1" name="$2" gate slice log rc started elapsed limited
+  gate="${name%%:*}"
+  slice=""
+  [ "$gate" != "$name" ] && slice="${name#*:}"
+  log="$LOGDIR/$gate.log"
+  [ -n "$slice" ] && log="$LOGDIR/$gate.slice-${slice%%/*}-of-${slice#*/}.log"
   started=$SECONDS
-  bash "$tree/bench/$name.sh" > "$log" 2>&1
-  rc=$?
+  if [ -n "$slice" ]; then
+    MUTATION_SLICE="$slice" bash "$tree/bench/$gate.sh" > "$log" 2>&1
+    rc=$?
+    # A sliced gate that never read its slice made every proof in this run and
+    # in each of its other runs, which is not the work the deal weighed.
+    if ! grep -q "^mutation slice ${slice%%/*} of ${slice#*/}:" "$log"; then
+      echo "FAIL: $gate.sh ran as slice $slice and never read MUTATION_SLICE: its log has no \"mutation slice\" line" >> "$log"
+      [ "$rc" -eq 0 ] && rc=1
+    fi
+  else
+    bash "$tree/bench/$gate.sh" > "$log" 2>&1
+    rc=$?
+  fi
   elapsed=$((SECONDS - started))
   limited="$(grep -c '^host-limited:' "$log" || true)"
   if [ "$LANES" -gt 1 ]; then

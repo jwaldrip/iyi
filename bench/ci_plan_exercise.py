@@ -25,8 +25,12 @@ strings, reads and subprocesses.
 The fourth holds the self-host gates' shard deal to the same standard. Each
 self-host job must run the shards of the count the driver deals, and
 `bench/selfhost_gates.sh --list` must put every gate on disk in exactly one
-shard. A deal that drops a gate or puts one in two is refused by the same
-check. It runs no gate.
+shard for each host, a gate `bench/selfhost_gates.slices` slices there once
+for each slice. A deal that drops a gate or a slice, or puts one in two
+shards, is refused by the same check. A sliced gate is held to what slicing
+relies on: its proofs go through `bench/lib/mutation.sh` with literal labels,
+its slices together make every proof once, and no row says the whole gate
+is known to fail where it is sliced. It runs no gate.
 """
 import importlib.util
 import json
@@ -434,11 +438,13 @@ def job_block(text, job_id):
 
 def deal_problems(rows, gates, shards):
     """What is wrong with a deal, as *rows* of (shard, weight, gate) say it: a gate in
-    no shard or in more than one, a name that is not a gate on disk, a shard out of range."""
+    no shard or in more than one, a name that is not one the deal should hold, a shard
+    out of range. *gates* is every name the deal should hold: a gate, or one slice of a
+    sliced gate."""
     problems = []
     seen = Counter(name for _, _, name in rows)
     problems += [f"{name} is in {seen[name]} shards" for name in gates if seen[name] != 1]
-    problems += [f"{name} is not a gate on disk" for name in seen if name not in gates]
+    problems += [f"{name} is not a gate on disk, or a slice the slices file gives one" for name in seen if name not in gates]
     problems += [f"{name} is in shard {shard}, not 1 to {shards}" for shard, _, name in rows
                  if not 1 <= shard <= shards]
     return problems
@@ -466,23 +472,129 @@ for job in ["selfhost", "selfhost-darwin", "selfhost-windows"]:
           "          SELFHOST_LANE_ROOT: ${{ runner.temp }}/selfhost-lanes\n" in block + "\n",
           "no SELFHOST_LANE_ROOT line under runner.temp")
 
-listing = subprocess.run(["bash", str(driver), "--list", str(shards)], cwd=ROOT,
-                         capture_output=True, text=True, encoding="utf-8")
-rows = []
-for line in listing.stdout.splitlines():
-    found = re.match(r"^(\d+) (\d+) (\S+)( unweighted)?$", line)
-    if found:
-        rows.append((int(found.group(1)), int(found.group(2)), found.group(3)))
+HOSTS = ("linux-x86_64", "windows-x86_64", "darwin-arm64")
 on_disk = sorted(p.name[:-3] for p in (ROOT / "bench").iterdir()
                  if p.is_file() and re.match(r"^(selfhost|native)_.*_exercise\.sh$", p.name))
-problems = deal_problems(rows, on_disk, shards)
-check(f"the deal puts each of the {len(on_disk)} gates in exactly one of {shards} shards",
-      listing.returncode == 0 and bool(rows) and not problems,
-      "\n".join(problems) or f"exit {listing.returncode}: {listing.stderr.strip()}")
-check("a deal that drops one gate is refused", bool(deal_problems(rows[1:], on_disk, shards)),
-      "the check accepted a deal with a gate dropped")
-check("a deal that puts one gate in two shards is refused", bool(deal_problems(rows + rows[:1], on_disk, shards)),
-      "the check accepted a gate in two shards")
+
+# bench/selfhost_gates.slices: the gates a host runs as N slices. A sliced gate is N runs in the deal, and
+# slicing is sound only for a gate whose proofs every run deals alike.
+slices_file = ROOT / "bench" / "selfhost_gates.slices"
+sliced, slice_problems = {}, []
+for line in slices_file.read_text(encoding="utf-8").splitlines() if slices_file.is_file() else []:
+    parts = line.split()
+    if not parts or parts[0].startswith("#"):
+        continue
+    if len(parts) != 4 or not all(re.fullmatch(r"-|[1-9][0-9]*", count) for count in parts[1:]):
+        slice_problems.append(f"not a gate and a count or - for each of the three hosts: {line}")
+    elif parts[0] not in on_disk:
+        slice_problems.append(f"{parts[0]} is not a gate on disk")
+    elif parts[0] in sliced:
+        slice_problems.append(f"{parts[0]} has two rows")
+    else:
+        sliced[parts[0]] = {host: int(count) for host, count in zip(HOSTS, parts[1:])
+                            if count != "-" and int(count) >= 2}
+check("bench/selfhost_gates.slices gives gates on disk a count or - for each of the three hosts, one row a gate",
+      not slice_problems, "\n".join(slice_problems))
+
+mutation_lib = ROOT / "bench" / "lib" / "mutation.sh"
+known_file = ROOT / "bench" / "selfhost_gates.known"
+known_rows = {tuple(line.split()[:2]) for line in (known_file.read_text(encoding="utf-8").splitlines()
+                                                   if known_file.is_file() else [])
+              if len(line.split()) >= 2 and not line.startswith("#")}
+DEALT = ('. "$1" > /dev/null || exit 9; while IFS= read -r label; do '
+         'if mutation_dealt_elsewhere "$label"; then echo "0 $label"; else echo "1 $label"; fi; done')
+for gate, counts in sorted(sliced.items()):
+    text = (ROOT / "bench" / f"{gate}.sh").read_text(encoding="utf-8")
+    labels, loose = [], []
+    for line in text.splitlines():
+        if line.lstrip().startswith("#") or not re.search(r"\bprove_mutation(_all)?\s", line):
+            continue
+        found = re.search(r"\bprove_mutation(?:_all)?\s+\"([^\"$`\\]*)\"", line)
+        if found:
+            labels.append(found.group(1))
+        else:
+            loose.append(line.strip())
+    distinct = sorted(set(labels))
+    check(f"{gate} is sliced: it makes its proofs through bench/lib/mutation.sh and defines no prover of its own",
+          re.search(r'^\s*\. "\$REPO/bench/lib/mutation\.sh"', text, re.M) is not None and bool(labels)
+          and re.search(r"^\s*prove_mutation(_all)?\s*\(\)", text, re.M) is None,
+          f"{len(labels)} proofs found")
+    check(f"{gate}: every proof's label is literal text, so each run of the gate deals it alike",
+          not loose, "\n".join(loose[:5]))
+    for host in sorted(counts):
+        check(f"{gate} has no row in bench/selfhost_gates.known for {host}, where it is sliced",
+              (host, gate) not in known_rows, "a row there says the whole gate fails; one slice cannot say that")
+    for count in sorted(set(counts.values())):
+        made = Counter()
+        for k in range(1, count + 1):
+            dealt = subprocess.run(["bash", "-c", DEALT, "bash", str(mutation_lib)], input="\n".join(distinct) + "\n",
+                                   capture_output=True, text=True, encoding="utf-8",
+                                   env={**os.environ, "MUTATION_SLICE": f"{k}/{count}"})
+            made.update(line[2:] for line in dealt.stdout.splitlines() if line.startswith("1 "))
+        wrong = [f"{label}: made by {made[label]} of the {count} runs" for label in distinct if made[label] != 1]
+        check(f"{gate}: its {count} slices together make each of its {len(distinct)} proofs once",
+              bool(distinct) and not wrong, "\n".join(wrong[:5]) or "no proofs found")
+
+# The prover under a slice: the run a proof is dealt to makes it, and every other run names that run and
+# touches no file.
+with tempfile.TemporaryDirectory() as scratch:
+    subject = Path(scratch) / "subject.txt"
+    subject.write_text("alpha\n", encoding="utf-8")
+    PROVE = ('. "$1" || exit 9; status=0; for n in 1 2 3 4 5 6; do '
+             'prove_mutation "proof $n" "$2" alpha beta -- grep -q alpha "$2" || status=1; done; exit "$status"')
+    slice_runs = [subprocess.run(["bash", "-c", PROVE, "bash", str(mutation_lib), str(subject)], capture_output=True,
+                                 text=True, encoding="utf-8", env={**os.environ, "MUTATION_SLICE": f"{k}/2"})
+                  for k in (1, 2)]
+    problems = [f"slice {k}/2 exited {ran.returncode}: {ran.stdout}{ran.stderr}"
+                for k, ran in enumerate(slice_runs, 1) if ran.returncode != 0]
+    for n in range(1, 7):
+        owners = [k for k, ran in enumerate(slice_runs, 1) if f"    caught: proof {n}\n" in ran.stdout]
+        if len(owners) != 1:
+            problems.append(f"proof {n} was made by runs {owners}, not by one")
+        elif f"    dealt to slice {owners[0]} of 2: proof {n}\n" not in slice_runs[2 - owners[0]].stdout:
+            problems.append(f"proof {n}: the other run did not name slice {owners[0]}")
+    if subject.read_text(encoding="utf-8") != "alpha\n":
+        problems.append("the file the proofs patch was left changed")
+    check("under MUTATION_SLICE a proof is made by the one run it is dealt to, and the other run names that run",
+          not problems, "\n".join(problems))
+
+
+def runs_for(host):
+    """What a host's deal holds: each gate once, a sliced gate once for each of its slices."""
+    runs = []
+    for gate in on_disk:
+        count = sliced.get(gate, {}).get(host, 1)
+        runs += [f"{gate}:{k}/{count}" for k in range(1, count + 1)] if count >= 2 else [gate]
+    return runs
+
+
+for host in HOSTS:
+    listing = subprocess.run(["bash", str(driver), "--list", str(shards)], cwd=ROOT,
+                             capture_output=True, text=True, encoding="utf-8",
+                             env={**os.environ, "SELFHOST_HOST": host})
+    rows, unexpected = [], []
+    for line in listing.stdout.splitlines():
+        if not line or line.startswith("#"):
+            continue
+        found = re.fullmatch(r"(\d+) (\d+) (\S+)( unweighted)?", line)
+        if found:
+            rows.append((int(found.group(1)), int(found.group(2)), found.group(3)))
+        else:
+            unexpected.append(line)
+    expected = runs_for(host)
+    problems = deal_problems(rows, expected, shards) + [f"unexpected line: {line}" for line in unexpected]
+    check(f"{host}: the deal puts each of the {len(on_disk)} gates, a sliced one once per slice, in exactly one of {shards} shards",
+          listing.returncode == 0 and bool(rows) and not problems,
+          "\n".join(problems) or f"exit {listing.returncode}: {listing.stderr.strip()}")
+    check(f"{host}: a deal that drops one gate is refused", bool(deal_problems(rows[1:], expected, shards)),
+          "the check accepted a deal with a gate dropped")
+    check(f"{host}: a deal that puts one gate in two shards is refused",
+          bool(deal_problems(rows + rows[:1], expected, shards)), "the check accepted a gate in two shards")
+    slice_rows = [row for row in rows if ":" in row[2]]
+    if len(expected) != len(on_disk):
+        check(f"{host}: a deal that drops one slice of a sliced gate is refused",
+              bool(slice_rows) and bool(deal_problems([row for row in rows if row != slice_rows[0]], expected, shards)),
+              "the check accepted a deal with a slice dropped")
 for args, named in [(["--shard", "5/4"], "--shard 5/4"), (["--shard", "x"], "--shard x"), (["--frob"], "'--frob'")]:
     refused = subprocess.run(["bash", str(driver), *args], cwd=ROOT, capture_output=True, text=True, encoding="utf-8")
     check(f"bash bench/selfhost_gates.sh {' '.join(args)} is refused by name, with exit 2",
@@ -492,6 +604,11 @@ for value in ("0", "x", "1.5"):
                              encoding="utf-8", env={**os.environ, "SELFHOST_LANES": value})
     check(f"SELFHOST_LANES={value} is refused by name, with exit 2",
           refused.returncode == 2 and f"SELFHOST_LANES={value}" in refused.stderr, refused.stdout + refused.stderr)
+for value in ("0/2", "3/2", "x"):
+    refused = subprocess.run(["bash", "-c", '. "$1"', "bash", str(mutation_lib)], capture_output=True, text=True,
+                             encoding="utf-8", env={**os.environ, "MUTATION_SLICE": value})
+    check(f"MUTATION_SLICE={value} is refused by name, with exit 2",
+          refused.returncode == 2 and f"MUTATION_SLICE={value}" in refused.stderr, refused.stdout + refused.stderr)
 
 print()
 if failures:
