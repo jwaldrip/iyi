@@ -1,0 +1,56 @@
+07:33:44Z
+compiler: /Users/jwaldrip/.omp/wt/iyi-receipts-503a/.build/iyi
+  iyi 0.22.0 (built on Crystal 1.22.0-dev [503a893d5d] (2026-12-01))
+  
+work: /private/tmp/receipts-probe.MHmf4c
+== s1: PWD unset in both runs, one TMPDIR, one cache
+s1-a-record: exit 0, cached 0, failed 0
+    cwdread_test.iyi  cached=False status=pass  profile=6b5061c174 build=cb1dfc1165 {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+    plain_test.iyi    cached=False status=pass  profile=c45130fa3e build=fdffba0f4d {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+    raise_test.iyi    cached=False status=pass  profile=87edab6539 build=fefd891842 {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+s1-a-again: exit 0, cached 3, failed 0
+    cwdread_test.iyi  cached=True  status=pass  profile=6b5061c174 build=cb1dfc1165 {"check": "inputs", "reuse": "hit"}
+    plain_test.iyi    cached=True  status=pass  profile=c45130fa3e build=fdffba0f4d {"check": "inputs", "reuse": "hit"}
+    raise_test.iyi    cached=True  status=pass  profile=87edab6539 build=fefd891842 {"check": "inputs", "reuse": "hit"}
+s1-b-copy: exit 0, cached 2, failed 0
+    cwdread_test.iyi  cached=True  status=pass  profile=6b5061c174 build=cb1dfc1165 {"check": "compiler", "check_reason": "the working directory changed", "reuse": "hit"}
+    plain_test.iyi    cached=True  status=pass  profile=c45130fa3e build=fdffba0f4d {"check": "compiler", "check_reason": "the working directory changed", "reuse": "hit"}
+    raise_test.iyi    cached=False status=pass  profile=87edab6539 build=7204b3e374 {"check": "compiler", "check_reason": "the working directory changed", "reason": "call path (std/env.iyi)", "reuse": "miss"}
+   the copy's own verdict, run without receipts in a cache of its own:
+s1-b-plain: exit 1, cached None, failed 1
+    cwdread_test.iyi  cached=None  status=fail  profile=None build=None {}
+    plain_test.iyi    cached=None  status=pass  profile=None build=None {}
+    raise_test.iyi    cached=None  status=pass  profile=None build=None {}
+== s2: PWD set, one TMPDIR, one cache
+s2-a-record: exit 0, cached 0, failed 0
+    cwdread_test.iyi  cached=False status=pass  profile=acbde90f95 build=98f0b813c5 {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+    plain_test.iyi    cached=False status=pass  profile=8387312140 build=50cda147d1 {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+    raise_test.iyi    cached=False status=pass  profile=f211789ca2 build=5a7e657a6b {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+s2-a-again: exit 0, cached 3, failed 0
+    cwdread_test.iyi  cached=True  status=pass  profile=acbde90f95 build=98f0b813c5 {"check": "inputs", "reuse": "hit"}
+    plain_test.iyi    cached=True  status=pass  profile=8387312140 build=50cda147d1 {"check": "inputs", "reuse": "hit"}
+    raise_test.iyi    cached=True  status=pass  profile=f211789ca2 build=5a7e657a6b {"check": "inputs", "reuse": "hit"}
+s2-b-copy: exit 1, cached 0, failed 1
+    cwdread_test.iyi  cached=False status=fail  profile=acbde90f95 build=14ba279437 {"check": "compiler", "check_reason": "the working directory changed", "reason": "compiler environment changed", "reuse": "miss"}
+    plain_test.iyi    cached=False status=pass  profile=8387312140 build=b63809111a {"check": "compiler", "check_reason": "the working directory changed", "reason": "compiler environment changed", "reuse": "miss"}
+    raise_test.iyi    cached=False status=pass  profile=f211789ca2 build=23cb73da06 {"check": "compiler", "check_reason": "the working directory changed", "reason": "compiler environment changed", "reuse": "miss"}
+== s3: one directory, PWD set, TMPDIR moves
+s3-a-record: exit 0, cached 0, failed 0
+    cwdread_test.iyi  cached=False status=pass  profile=84047ad5b3 build=98f0b813c5 {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+    plain_test.iyi    cached=False status=pass  profile=9cc8dd753b build=50cda147d1 {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+    raise_test.iyi    cached=False status=pass  profile=b4d3542f1a build=5a7e657a6b {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+s3-a-again: exit 0, cached 3, failed 0
+    cwdread_test.iyi  cached=True  status=pass  profile=84047ad5b3 build=98f0b813c5 {"check": "inputs", "reuse": "hit"}
+    plain_test.iyi    cached=True  status=pass  profile=9cc8dd753b build=50cda147d1 {"check": "inputs", "reuse": "hit"}
+    raise_test.iyi    cached=True  status=pass  profile=b4d3542f1a build=5a7e657a6b {"check": "inputs", "reuse": "hit"}
+s3-a-tmp2: exit 0, cached 0, failed 0
+    cwdread_test.iyi  cached=False status=pass  profile=84047ad5b3 build=74b913138b {"check": "compiler", "check_reason": "environment changed: TMPDIR", "reason": "compiler environment changed", "reuse": "miss"}
+    plain_test.iyi    cached=False status=pass  profile=9cc8dd753b build=2ba9a5736b {"check": "compiler", "check_reason": "environment changed: TMPDIR", "reason": "compiler environment changed", "reuse": "miss"}
+    raise_test.iyi    cached=False status=pass  profile=b4d3542f1a build=6d20770190 {"check": "compiler", "check_reason": "environment changed: TMPDIR", "reason": "compiler environment changed", "reuse": "miss"}
+== s4: one directory, PWD set, one TMPDIR, the cache copied to another path
+s4-a-cache4: exit 0, cached 0, failed 0
+    cwdread_test.iyi  cached=False status=pass  profile=2b24bde03d build=98f0b813c5 {"check": "compiler", "check_reason": "environment changed: IYI_CACHE_DIR", "reason": "profile changed", "reuse": "miss"}
+    plain_test.iyi    cached=False status=pass  profile=5f6156046c build=50cda147d1 {"check": "compiler", "check_reason": "environment changed: IYI_CACHE_DIR", "reason": "profile changed", "reuse": "miss"}
+    raise_test.iyi    cached=False status=pass  profile=93c7d20cf7 build=5a7e657a6b {"check": "compiler", "check_reason": "environment changed: IYI_CACHE_DIR", "reason": "profile changed", "reuse": "miss"}
+done: /private/tmp/receipts-probe.MHmf4c
+07:34:39Z

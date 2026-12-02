@@ -1,0 +1,34 @@
+07:34:39Z
+compiler: /Users/jwaldrip/.omp/wt/iyi-receipts-503a/.build/iyi
+  iyi 0.22.0 (built on Crystal 1.22.0-dev [503a893d5d] (2026-12-01))
+work: /private/tmp/receipts-probe2.yJTMoG
+== s5: run from the parent of the test's directory, then from a copy of the parent
+s5-p1-record: exit 0, cached 0, failed 0
+    plain_test.iyi      cached=False status=pass  profile=5c087a0960 build=e5078ba85d {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+s5-p1-again: exit 0, cached 1, failed 0
+    plain_test.iyi      cached=True  status=pass  profile=5c087a0960 build=e5078ba85d {"check": "inputs", "reuse": "hit"}
+s5-p2-copy: exit 0, cached 0, failed 0
+    plain_test.iyi      cached=False status=pass  profile=ebf52c24e9 build=e5078ba85d {"check": "compiler", "check_reason": "the working directory changed", "reason": "profile changed", "reuse": "miss"}
+== s6: which source positions tie a test to its directory
+s6-c-record: exit 0, cached 0, failed 0
+    assert_test.iyi     cached=False status=pass  profile=eeb92b4551 build=843172ff0c {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+    file_test.iyi       cached=False status=pass  profile=2ec722c4c5 build=e7f99fbd9f {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+    libraise_test.iyi   cached=False status=pass  profile=4549e92dfd build=ab46ce1182 {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+    raise_test.iyi      cached=False status=pass  profile=d41f71208c build=c08528e888 {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+s6-c-again: exit 0, cached 4, failed 0
+    assert_test.iyi     cached=True  status=pass  profile=eeb92b4551 build=843172ff0c {"check": "inputs", "reuse": "hit"}
+    file_test.iyi       cached=True  status=pass  profile=2ec722c4c5 build=e7f99fbd9f {"check": "inputs", "reuse": "hit"}
+    libraise_test.iyi   cached=True  status=pass  profile=4549e92dfd build=ab46ce1182 {"check": "inputs", "reuse": "hit"}
+    raise_test.iyi      cached=True  status=pass  profile=d41f71208c build=c08528e888 {"check": "inputs", "reuse": "hit"}
+s6-d-copy: exit 0, cached 1, failed 0
+    assert_test.iyi     cached=False status=pass  profile=eeb92b4551 build=4225727f87 {"check": "compiler", "check_reason": "the working directory changed", "reason": "call path (std/env.iyi)", "reuse": "miss"}
+    file_test.iyi       cached=False status=pass  profile=2ec722c4c5 build=43cd1ce633 {"check": "compiler", "check_reason": "the working directory changed", "reason": "call path (std/env.iyi)", "reuse": "miss"}
+    libraise_test.iyi   cached=True  status=pass  profile=4549e92dfd build=ab46ce1182 {"check": "compiler", "check_reason": "the working directory changed", "reuse": "hit"}
+    raise_test.iyi      cached=False status=pass  profile=d41f71208c build=a69e5753b1 {"check": "compiler", "check_reason": "the working directory changed", "reason": "call path (std/env.iyi)", "reuse": "miss"}
+== s7: element rows of raise_test.iyi, in c and in its copy d
+  rows: 1899 in c, 1899 in d; a row's fields: ['digest', 'encoded_bytes', 'end_line', 'file', 'key', 'kind', 'line']
+  rows that are not the same in both: 1 in c, 1 in d
+    c: {"digest": "a93299075fb267d28031ee04631efb9a97130ce0c94adc90188c9385776925cc", "encoded_bytes": 470562, "end_line": 1, "file": "/Users/jwaldrip/.omp/wt/iyi-receipts-503a/.build/../src/std/env.iyi", "key": "main", "kind": "main", "line": 416, "mapped": "toolchain:std/env.iyi"}
+    d: {"digest": "c162c8cd4fb741ff20492f7d74d965485a809e3f6a85905014ae955be73e082d", "encoded_bytes": 470562, "end_line": 1, "file": "/Users/jwaldrip/.omp/wt/iyi-receipts-503a/.build/../src/std/env.iyi", "key": "main", "kind": "main", "line": 416, "mapped": "toolchain:std/env.iyi"}
+done: /private/tmp/receipts-probe2.yJTMoG
+07:35:48Z

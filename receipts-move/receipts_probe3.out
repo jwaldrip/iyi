@@ -1,0 +1,31 @@
+07:35:48Z
+from: /Users/jwaldrip/.omp/wt/iyi-receipts-503a
+  iyi 0.22.0 (built on Crystal 1.22.0-dev [503a893d5d] (2026-12-01))
+  the two binaries are the same bytes: yes
+work: /private/tmp/receipts-probe3.swblE4
+== s8: one test directory, one cache, one TMPDIR; the toolchain at tc1, then at tc2
+s8-tc1-record: exit 0, cached 0, failed 0
+    libraise_test.iyi   cached=False status=pass  profile=acadd88321 build=276c59c3b3 {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+    plain_test.iyi      cached=False status=pass  profile=41ffb6bb8b build=fe69a61d0f {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+    raise_test.iyi      cached=False status=pass  profile=cd941fddf2 build=e50eb1cc65 {"check": "compiler", "check_reason": "no record of the inputs", "reason": "fresh run", "reuse": "miss"}
+s8-tc1-again: exit 0, cached 3, failed 0
+    libraise_test.iyi   cached=True  status=pass  profile=acadd88321 build=276c59c3b3 {"check": "inputs", "reuse": "hit"}
+    plain_test.iyi      cached=True  status=pass  profile=41ffb6bb8b build=fe69a61d0f {"check": "inputs", "reuse": "hit"}
+    raise_test.iyi      cached=True  status=pass  profile=cd941fddf2 build=e50eb1cc65 {"check": "inputs", "reuse": "hit"}
+s8-tc2-moved: exit 0, cached 0, failed 0
+    libraise_test.iyi   cached=False status=pass  profile=acadd88321 build=7d2a073c32 {"check": "compiler", "check_reason": "compiler changed: iyi", "reason": "call path (iyi/array.iyi, iyi/concurrency.iyi, iyi/io.iyi, iyi/number.iyi, iyi/prelude.iyi, iyi/string.iyi, std/base64.iyi, std/env.iyi, std/observe.iyi, std/time.iyi)", "reuse": "miss"}
+    plain_test.iyi      cached=False status=pass  profile=41ffb6bb8b build=3bcaeae29b {"check": "compiler", "check_reason": "compiler changed: iyi", "reason": "call path (iyi/array.iyi, iyi/concurrency.iyi, iyi/io.iyi, iyi/number.iyi, iyi/prelude.iyi, iyi/string.iyi, std/base64.iyi, std/env.iyi, std/observe.iyi, std/time.iyi)", "reuse": "miss"}
+    raise_test.iyi      cached=False status=pass  profile=cd941fddf2 build=6a6d8a92e0 {"check": "compiler", "check_reason": "compiler changed: iyi", "reason": "call path (iyi/array.iyi, iyi/concurrency.iyi, iyi/io.iyi, iyi/number.iyi, iyi/prelude.iyi, iyi/string.iyi, std/base64.iyi, std/env.iyi, std/observe.iyi, std/time.iyi)", "reuse": "miss"}
+== s9: element rows of plain_test.iyi under tc1 and under tc2
+  rows: 1901 under tc1, 1901 under tc2; with no row of the same kind, key, mapped file and line under tc2: 5
+  rows whose digest differs: 77 of 1901
+  by kind: 69 def, 7 fun, 1 main
+  what the differing elements' sources hold (rows whose lines could not be read: 1):
+       29  none of the three   e.g. toolchain:iyi/array.iyi:47 *Array((IyiWaiter | Nil))@Array::new<Int32, Nil>:Array((IyiW; toolchain:iyi/string.iyi:618 *Char#to_s:String; None:2748 *IyiHeap::realloc<Pointer(Void), UInt64>:Pointer(Void)
+       25  a raise or an assertion   e.g. toolchain:iyi/array.iyi:135 *Array((IyiFiber | Nil))@Array#[]<Int32>:(IyiFiber | Nil); toolchain:iyi/array.iyi:149 *Array((IyiFiber | Nil))@Array#[]=<Int32, Nil>:Nil; toolchain:iyi/array.iyi:135 *Array((IyiWaiter | Nil))@Array#[]<Int32>:(IyiWaiter | Nil)
+       15  a cast   e.g. toolchain:iyi/concurrency.iyi:1858 *IyiChanLock::release<Pointer(Atomic(UInt64))>:Nil; toolchain:iyi/prelude.iyi:12132 *IyiOnce::run<Pointer(UInt8), Pointer(Void)>:Nil; toolchain:iyi/prelude.iyi:184 *IyiRuntimeLock::lock:Nil
+        6  a raise or an assertion + a cast   e.g. toolchain:iyi/io.iyi:371 *IyiIO#flush:Nil; toolchain:iyi/io.iyi:300 *IyiIO#write<Pointer(UInt8), Int32>:Nil; toolchain:iyi/concurrency.iyi:2610 *IyiScheduler::ensure_doorbell<IyiSchedulerState>:Nil
+        1  a raise or an assertion + a cast + a location macro   e.g. toolchain:iyi/prelude.iyi:12400 *raise<String, String, Int32>:NoReturn
+  rows whose digest is the same: 1819
+done: /private/tmp/receipts-probe3.swblE4
+07:36:53Z
