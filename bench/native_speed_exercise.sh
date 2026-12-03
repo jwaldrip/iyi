@@ -12,7 +12,8 @@
 # What is judged is the rows bench/native_speed.ceiling holds, and it holds instruction rows: an instruction ratio is
 # the same on another machine and under another load, and a cycle or CPU-time ratio is not (two runs here, minutes
 # apart on a busy machine, put one pair's cycle ratio at 4.85 and at 3.42). A ceiling may only fall. A row fails when
-# its ratio is over its ceiling by more than the metric's noise term or its runs spread too far to judge; a pair fails
+# its ratio is over its ceiling by more than the metric's noise term or its runs spread too far to judge (for an
+# instruction row, either side's counts by more than two percent, whatever the noise term); a pair fails
 # when its two sides print different `result=` lines or when --release built the default executable. A row the file
 # does not hold is reported and judged by nothing.
 #
@@ -21,7 +22,7 @@
 # builds and runs everything and compares the results, and its ratios are printed and not judged.
 #
 #   NATIVE_SPEED_RUNS             interleaved runtime rounds (default 5)
-#   NATIVE_SPEED_TOLERANCE_SCALE  the multiplier on a noise term (default 1, and 2 on a pull request)
+#   NATIVE_SPEED_TOLERANCE_SCALE  the multiplier on a noise term (default 1, on every kind of run)
 #   NATIVE_SPEED_LOWER=1          lowers measured ceilings, and adds an instruction row for a pair whose counts repeat
 #                                 within half a percent over five runs; in CI the proposal is written to the logs
 #   NATIVE_SPEED_LATENCY=1        also measures the compiler: the tool built at the release tier against the tool the
@@ -29,9 +30,8 @@
 #                                 (rows `latency selfbuild wall|cpu|footprint`). It needs the memory of that build.
 #   NATIVE_SPEED_LATENCY_TIMEOUT  the per-compile timeout of that arm, in seconds (default 1800)
 #   NATIVE_SPEED_TARGET=1         holds cycles, every row the file holds and the latency rows to 1.00 instead of a
-#                                 ceiling: the native build is no slower than LLVM's. The same check arms itself once
-#                                 aarch64-apple-darwin is in Backend::NATIVE_TARGETS (src/compiler/backend/backend.iyi),
-#                                 so the native back end becomes the default there only in a change where this passes.
+#                                 ceiling: the native build is no slower than LLVM's. It is asked for by hand and
+#                                 nothing arms it: it judges cycles, which do not repeat from run to run.
 #
 #   bash bench/native_speed_exercise.sh
 set -uo pipefail
@@ -65,10 +65,7 @@ STAGE1="$WORK/iyi-stage1"
 SOURCE="$REPO/src/compiler/stage1.iyi"
 TOOL_SOURCE="$REPO/src/compiler/tools/compile_native.iyi"
 RUNS=${NATIVE_SPEED_RUNS:-5}
-SCALE=${NATIVE_SPEED_TOLERANCE_SCALE:-}
-if [ -z "$SCALE" ]; then
-  if [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then SCALE=2; else SCALE=1; fi
-fi
+SCALE=${NATIVE_SPEED_TOLERANCE_SCALE:-1}
 failed=0
 fail() { echo "FAIL: $*"; failed=1; }
 
@@ -487,7 +484,7 @@ if [ "$builds_ok" -eq 1 ] && [ "$failed" -eq 0 ]; then
 fi
 
 target=0
-if [ "${NATIVE_SPEED_TARGET:-0}" = 1 ] || grep -Eq '^[[:space:]]*NATIVE_TARGETS[[:space:]]*=[[:space:]]*\[[^]]*"aarch64-apple-darwin"' "$REPO/src/compiler/backend/backend.iyi"; then target=1; fi
+if [ "${NATIVE_SPEED_TARGET:-0}" = 1 ]; then target=1; fi
 
 echo "== 5. compiler latency"
 # The compiler measured is the tool, the root the fixed-point gate builds. Both sides are --release builds of it: the
@@ -551,6 +548,10 @@ prove_mutation "judge detects an exceeded instruction ceiling" "$HELPER" \
   '        for metric in metrics_for(row, ceilings, results_only):' \
   $'        for metric in metrics_for(row, ceilings, results_only):\n            if metric == "instructions":\n                continue' \
   -- check_instruction_judge || fail "instruction judge mutation was not proven"
+prove_mutation "an instruction row's spread limit is its own, not the noise term" "$HELPER" \
+  '            spread_limit = INSTRUCTION_SPREAD if metric == "instructions" else 1 + 2 * noise[metric]' \
+  '            spread_limit = 1 + noise[metric] * (1 if metric == "instructions" else 2)' \
+  -- check_judge_fixtures || fail "instruction spread limit mutation was not proven"
 prove_mutation "a row without a ceiling is reported, not failed" "$HELPER" \
   '                failure = verdict not in ("PASS", "NO CEILING")' \
   '                failure = verdict != "PASS"' -- check_missing_row || fail "missing-row mutation was not proven"

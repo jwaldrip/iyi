@@ -11,11 +11,14 @@ Phases, in order: `parse`, `declarations`, `bodies`, `lower`, `verify`, `opt`, `
 prints `X: fail: <message>` and `reached: <last pass>` and writes no output.
 
 The `opt` phase runs the optimizer tier the build names (`tier_passes` in `compiler/ir/opt/pipeline.iyi`), then
-verifies the module again. `--release` and `-O3` name the release tier. With no `-O` flag, and with `-O0`, no pass
-runs: there is no `opt` phase in the trace and the build writes the bytes it wrote before the tiers were wired.
-`-O1`, `-O2`, `-Os` and `-Oz` are refused by name. The command (`iyi build`) takes `--release`, `-O 3` and `-O 0`
-the same way. `IYI_VERIFY_PASSES=1` verifies after every pass and `IYI_TIME_PASSES=1` prints each pass's time.
-`bench/native_opt_pipeline_exercise.sh` holds all of this.
+verifies the module again. `--release` and `-O3` name the release tier, and `--release` also sets the `release`
+compile-time flag, as the hosted compiler's does and as `-O3` alone does not. With no `-O` flag, and with `-O0`, no
+pass runs: there is no `opt` phase in the trace and the build writes the bytes it wrote before the tiers were wired.
+`-O1`, `-O2`, `-Os` and `-Oz` are refused by name, and so are `--release` and `-O3` without `--pipeline typed`: the
+codegen pipeline and an IR input run no pass. The command (`iyi build`) takes `--release`, `-O 3` and `-O 0` the same
+way. `IYI_VERIFY_PASSES=1` also verifies each function a pass changed, after that pass; the module is verified after
+the tier either way. `IYI_TIME_PASSES=1` prints each pass's time. `bench/native_opt_pipeline_exercise.sh` holds all
+of this.
 
 `--keep-going` (probe only) switches the body typer to total mode before the bodies phase: a construct it
 cannot type is recorded on its node with its reason, and typing goes on. After the bodies phase the tool prints
@@ -227,7 +230,7 @@ table: hello defs-reached=994 defs-typed-clean=994 root-refusals=0 refusal-sites
 table: hello defs-lowered-clean=811 lowering-refusal-sites=0
 table: parse defs-reached=5210 defs-typed-clean=5210 root-refusals=0 refusal-sites=0
 table: parse defs-lowered-clean=4506 lowering-refusal-sites=0
-table: compile_native defs-reached=40696 defs-typed-clean=40696 root-refusals=0 refusal-sites=0
-table: compile_native defs-lowered-clean=36600 lowering-refusal-sites=0
+table: compile_native defs-reached=40698 defs-typed-clean=40698 root-refusals=0 refusal-sites=0
+table: compile_native defs-lowered-clean=36602 lowering-refusal-sites=0
 ```
 <!-- table:end -->
