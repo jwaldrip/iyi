@@ -20,6 +20,19 @@ way. `IYI_VERIFY_PASSES=1` also verifies each function a pass changed, after tha
 the tier either way. `IYI_TIME_PASSES=1` prints each pass's time. `bench/native_opt_pipeline_exercise.sh` holds all
 of this.
 
+`IYI_GC_GROWTH=<percent>` in the environment sets the growth of the compiler's own collector for that run: what the
+compiler may allocate before its next collection, in hundredths of what survived the last one. Unset, it is 200, the
+runtime's default. The tool and the command read it before they compile (`compiler/collector_growth.iyi`). A program
+they build does not read it, and what they write does not depend on it. A value that is not a whole percentage from
+1 to 100000 is refused by name with nothing written. A compile keeps most of what it allocates, so a larger growth
+trades memory for the collector's work. Measured on macOS arm64 (18 cores), the tool built at the release tier
+compiling the compiler's own source at `-O0`: unset, 31.8 to 32.4 s of processor time and a peak of 4.0 GB; at 400,
+25.4 s and 6.5 GB; at 800, 17.0 s and 8.2 GB; at 1600, 19.6 s and 6.3 GB. The compile thread does the same work at
+every setting (261.4 to 262.7 billion instructions). The saving is the collector's marker threads (97 billion
+instructions unset, 24 billion at 800), so with cores to spare the wall time does not move (12.8 to 14.0 s). The
+executable is byte-identical at every setting. `bench/native_opt_pipeline_exercise.sh` holds the setting, the
+refusal and that the output does not depend on it; it does not hold the figures.
+
 `--keep-going` (probe only) switches the body typer to total mode before the bodies phase: a construct it
 cannot type is recorded on its node with its reason, and typing goes on. After the bodies phase the tool prints
 the refusal table below: the body refusals, then the lowering column, one `table:` line per row. Lowering of the

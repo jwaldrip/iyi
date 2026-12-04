@@ -4,6 +4,30 @@
 
 ### Added
 
+- **The self-hosted compiler's own collector takes its growth from `IYI_GC_GROWTH`.**
+  Growth is what the compiler may allocate before its next collection, in
+  hundredths of what survived the last one: 200 when the variable is unset,
+  the runtime's default. The runtime does not change, and a program the
+  compiler builds does not read the variable. `iyi-compile-native` and the
+  command (`iyi build`, `iyi run`) read it before they compile
+  (`compiler/collector_growth.iyi`). A value that is not a whole percentage
+  from 1 to 100000 is refused by name with nothing written, and what the
+  compiler writes does not depend on the setting. A compile keeps most of
+  what it allocates, so a larger growth trades memory for the collector's
+  work. Measured on macOS arm64 (18 cores), the tool built at the release
+  tier compiling the compiler's own source at `-O0`: unset, 31.8 to 32.4 s
+  of processor time and a 4.0 GB peak; at 400, 25.4 s and 6.5 GB; at 800,
+  17.0 s and 8.2 GB; at 1600, 19.6 s and 6.3 GB. The compile thread does
+  the same work at every setting (261.4 to 262.7 billion instructions).
+  The saving is the collector's marker threads (97 billion instructions
+  unset, 24 billion at 800), so with cores to spare the wall time does not
+  move (12.8 to 14.0 s). `bench/native_opt_pipeline_exercise.sh` holds the
+  setting on macOS arm64 and Linux x86_64: a program that calls the setter
+  alone reads the growth back, the tool's IR and stage one's executable are
+  the same with the variable set, the refusals, and a mutation proof that a
+  setter which checks the value and never hands it to the collector is
+  caught.
+
 - **The self-hosted compiler runs its optimizer when a build asks for it.**
   The passes of `src/compiler/ir/opt` were reached only by the `iyi-opt`
   tool; `compile_typed` now runs a tier between the verifier and the back
