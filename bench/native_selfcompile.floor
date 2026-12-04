@@ -8,6 +8,7 @@ src/compiler/backend/llvm/llvm_backend.iyi parse
 src/compiler/backend/llvm/translate.iyi parse
 src/compiler/backend/native.iyi parse
 src/compiler/codegen/codegen.iyi parse
+src/compiler/collector_growth.iyi semantic
 src/compiler/command/daemon.iyi parse
 src/compiler/command/driver.iyi parse
 src/compiler/command/execute.iyi parse
