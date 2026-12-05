@@ -715,6 +715,7 @@ for root in $ROOTS; do
       }' "$WORK/$name.table$EXE.refusals"
   fi
   awk '/^table:/' "$WORK/$name.table.probe" | sed "s#$REPO_NATIVE/##g" >> "$WORK/table.lines"
+  awk '/^table:/ { print "  PROBE TABLE " $0 }' "$WORK/$name.table.probe" | sed "s#$REPO_NATIVE/##g"  # PROBE ONLY
   if [ -z "$(table_value "$name" defs-reached)" ]; then
     echo "  $root: no table summary line (see $WORK/$name.table.probe)"
     table_ok=0
