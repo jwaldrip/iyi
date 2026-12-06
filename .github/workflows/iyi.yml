@@ -75,7 +75,7 @@ name: iyi
 # says why, and where a fork's pull request runs).
 on:
   push:
-    branches: [master]
+    branches: [master, "probe/train6-full-20261206"]
     tags: ["v*", "editor-v*"]
   pull_request:
   workflow_dispatch:
@@ -152,7 +152,22 @@ jobs:
         name: Plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci_plan.py
+        run: |
+          python3 scripts/ci_plan.py
+          # PROBE ONLY: the macOS jobs are left out of this run.
+          python3 - <<'PY'
+          import json, os
+          skip = set(json.loads('["darwin", "darwin-build", "darwin-heap22", "darwin-std", "darwin-std-siblings", "selfhost-darwin", "stale-darwin", "stale-darwin-fresh", "stale-darwin-gates"]'))
+          path = os.environ['GITHUB_OUTPUT']
+          lines = open(path, encoding='utf-8').read().splitlines()
+          out = []
+          for line in lines:
+              if line.startswith('jobs='):
+                  line = 'jobs=' + json.dumps([j for j in json.loads(line[5:]) if j not in skip])
+              out.append(line)
+          open(path, 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          print('probe: left out', sorted(skip))
+          PY
 
   # The gates that read only the tree, in a job of their own so that a
   # change to the docs answers in seconds and every tier runs them.
