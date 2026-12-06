@@ -1,0 +1,165 @@
+# Drive two QUIC cores over in-memory datagrams and separate same-unit TLS tasks.
+module bench/std_quic_core_exercise
+
+import std/quic::{QuicError}
+import std/quic_core::{QuicBell, QuicCore, QuicSettings, QuicState}
+import std/quic_packet::{PacketHeader, PacketType}
+import std/quic_recovery::{Space}
+import std/slice::{Bytes}
+import std/time::{Time}
+import std/tls::{TlsConfig, TlsServerConfig}
+import std/x509::{Certificate}
+
+def check(ok : Bool, message : String) : Nil
+  raise message unless ok
+end
+
+def view(bytes : Array(UInt8)) : Bytes
+  Bytes.new(bytes.size) { |i| bytes[i] }
+end
+
+def contains_handshake?(bytes : Array(UInt8)) : Bool
+  datagram = view(bytes)
+  offset = 0
+  while offset < datagram.size
+    header = PacketHeader.parse(datagram, offset, QuicCore::CID_LENGTH)
+    return false if header.is_a?(QuicError)
+    return true if header.type == PacketType::Handshake
+    return false if header.packet_end <= offset
+    offset = header.packet_end
+  end
+  false
+end
+
+def run_pair(cert : String, key : String, root : String, mode : String) : Nil
+  settings = QuicSettings.new
+  settings.idle_timeout_ms = 300_u64 if mode == "idle"
+  client_tls = TlsConfig.new
+  client_tls.alpn = ["h3"]
+  client_tls.post_quantum = false
+  client_tls.roots = Certificate.from_pem(File.read(root)).or_panic
+  server_tls = TlsServerConfig.from_pem(File.read(cert), File.read(key)).or_panic
+  server_tls.alpn = ["h3"]
+  client = QuicCore.client(settings, client_tls, "server", "localhost", 443, QuicBell.new, Time.monotonic_nanoseconds.to_i64)
+  raise client.message if client.is_a?(QuicError)
+  server : QuicCore? = nil
+  error = ""
+  first_initial_dropped = false
+  first_handshake_dropped = false
+  established = false
+  close_sent = false
+  now = Time.monotonic_nanoseconds.to_i64
+  group do |g|
+    g.spawn(unit: :same) do
+      client.run_tls
+      0
+    end
+    turns = 0
+    while turns < 4000
+      now = now + 5000000_i64
+      client.service(now)
+      client_datagrams = [] of Array(UInt8)
+      client.transmit(now, client_datagrams)
+      client_datagrams.each do |datagram|
+        header = PacketHeader.parse(view(datagram), 0, QuicCore::CID_LENGTH)
+        if header.is_a?(QuicError)
+          error = "invalid client packet: #{header.message}"
+          next
+        end
+        if header.type == PacketType::Initial
+          error = "client Initial below 1200" if datagram.size < 1200
+          if mode == "loss" && !first_initial_dropped
+            first_initial_dropped = true
+            next
+          end
+        end
+        unless server
+          created = QuicCore.server(settings, server_tls, header, "client", 1234, QuicBell.new, now)
+          if created.is_a?(QuicError)
+            error = "server constructor: #{created.message}"
+            next
+          end
+          server = created
+          g.spawn(unit: :same) do
+            created.run_tls
+            0
+          end
+        end
+        target = server
+        target.receive(view(datagram), "client", 1234, now) if target
+      end
+      target = server
+      if target
+        target.service(now)
+        server_datagrams = [] of Array(UInt8)
+        target.transmit(now, server_datagrams)
+        server_datagrams.each do |datagram|
+          if mode == "loss" && !first_handshake_dropped && contains_handshake?(datagram)
+            first_handshake_dropped = true
+            next
+          end
+          client.receive(view(datagram), "server", 443, now)
+        end
+        if mode == "untrusted"
+          info = target.close_info
+          if info && info.remote
+            error = "untrusted certificate close was not a TLS alert" unless info.code >= 0x100_u64 && info.code <= 0x1ff_u64
+            established = true
+            break
+          end
+        elsif target.state == QuicState::Established && client.state == QuicState::Established && client.discarded?(Space::Handshake) && client.stats.post_handshake_crypto_bytes > 0_u64
+          established = true
+          if mode == "close"
+            unless close_sent
+              client.close(0x1234_u64, "bye", true)
+              close_sent = true
+            end
+            info = target.close_info
+            if info && info.remote
+              error = "application close was not delivered" unless info.code == 0x1234_u64 && info.application && info.reason == "bye"
+              break
+            end
+          elsif mode == "idle"
+            client.service(now + 10000000000_i64)
+            target.service(now + 10000000000_i64)
+            ci = client.close_info
+            si = target.close_info
+            error = "idle did not close silently" unless client.state == QuicState::Closed && target.state == QuicState::Closed && ci && si && ci.idle && si.idle && client.stats.close_frames_sent == 0_u64 && target.stats.close_frames_sent == 0_u64
+            break
+          else
+            break
+          end
+        end
+      end
+      break unless error.empty?
+      turns = turns + 1
+      sleep(1)
+    end
+    error = "handshake did not finish (#{mode})" if !established && error.empty?
+    target = server
+    if target && established && mode != "untrusted"
+      error = "server exceeded 3x anti-amplification" if target.stats.unvalidated_sent > target.stats.unvalidated_received * 3_u64
+      error = "Initial keys were not discarded" unless client.discarded?(Space::Initial) && target.discarded?(Space::Initial)
+      error = "Handshake keys were not discarded" unless client.discarded?(Space::Handshake) && target.discarded?(Space::Handshake)
+      if mode == "normal"
+        error = "handshake needed a PTO without loss" unless client.stats.pto_count == 0_u64 && target.stats.pto_count == 0_u64
+        error = "keyless Handshake was not buffered" if client.stats.keyless_buffered == 0_u64
+      elsif mode == "loss"
+        error = "loss did not cause CRYPTO retransmission" unless first_initial_dropped && first_handshake_dropped && client.stats.pto_count > 0_u64 && target.stats.crypto_retransmit_bytes > 0_u64
+      end
+    end
+    client.close(0_u64, "", false)
+    target.close(0_u64, "", false) if target
+  end
+  check(error.empty?, error)
+  puts "#{mode}: passed"
+end
+
+args = Program.args
+check(args.size == 4, "expected certificate, key, trusted root and wrong root")
+run_pair(args[0], args[1], args[2], "normal")
+run_pair(args[0], args[1], args[2], "loss")
+run_pair(args[0], args[1], args[3], "untrusted")
+run_pair(args[0], args[1], args[2], "idle")
+run_pair(args[0], args[1], args[2], "close")
+puts "ALL QUIC CORE CHECKS PASSED"

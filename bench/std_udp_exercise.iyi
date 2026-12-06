@@ -226,11 +226,22 @@ assert_true talker.receive?.nil?, "nothing is queued after the peer's port-unrea
 talker.close
 puts "  the peer's port-unreachable is neither a failed send nor a failed receive"
 
+checked_data = Bytes.new(1)
+checked_data[0] = 42_u8
+checked_sent = client.send_to?(checked_data, "127.0.0.1", server_port)
+assert_true checked_sent.is_a?(Int32) && checked_sent == 1, "checked send returns its byte count"
+checked_received = server.receive_from.or_panic
+assert_true checked_received[0][0] == 42_u8, "checked send reaches its destination"
+assert_true client.send_to?(checked_data, "bad-address", server_port).is_a?(SocketError), "checked send rejects an invalid address"
+assert_true client.send_to?(checked_data, "127.0.0.1", -1).is_a?(SocketError), "checked send rejects an invalid port"
+assert_true client.send_to?(checked_data, "::1", server_port).is_a?(SocketError), "checked send rejects a different address family"
+
 puts "\n== socket lifecycle and close"
 assert_true !client.closed?, "client initially not closed"
 client.close
 assert_true client.closed?, "client is closed"
 assert_int -1, client.to_unsafe, "closed client fd is -1"
+assert_true client.send_to?(checked_data, "127.0.0.1", server_port).is_a?(SocketError), "checked send on a closed socket returns an error"
 
 assert_true !server.closed?, "server initially not closed"
 server.close
