@@ -196,7 +196,9 @@ pub class TestRunner
   # exit, or nil for one that was.
   def self.death_sentence(status : ProcessStatus) : String?
     {% if flag?(:win32) %}
-      code = status.exit_code.to_u32
+      # GetExitCodeProcess fills an Int32, so a status with its top bit set arrives negative. A checked conversion
+      # of that to UInt32 overflows and ends the runner, where the test's own ending is the news: read its 32 bits.
+      code = (status.exit_code.to_i64 & 0xFFFFFFFF_i64).to_u32
       case code
       when 0xC0000005_u32, 0xC00000FD_u32, 0x80000002_u32
         memory_fault

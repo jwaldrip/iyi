@@ -746,7 +746,7 @@ make_test_fixtures() {
   mkdir -p "$WORK/base" "$WORK/htmp" "$WORK/tests/mixed/sub" "$WORK/tests/mixed/lib" \
     "$WORK/tests/mixed/.hidden" "$WORK/tests/mixed/mod" "$WORK/tests/runs" "$WORK/tests/flags" \
     "$WORK/tests/dups" "$WORK/tests/stored" "$WORK/tests/miscased" "$WORK/tests/empty" \
-    "$WORK/tests/hung" "$WORK/tests/sig" "$WORK/tests/reports" "$WORK/tests/plain/sub"
+    "$WORK/tests/hung" "$WORK/tests/sig" "$WORK/tests/reports" "$WORK/tests/plain/sub" "$WORK/tests/status"
   cat >"$WORK/tests/mixed/a_pass_test.iyi" <<'IYI'
 test "first" do
   assert_eq 1, 1
@@ -866,6 +866,9 @@ lib LibC
 end
 LibC.abort
 IYI
+  # A program that ends itself with the status Windows gives an invalid instruction: 0xC000001D, as the Int32 an
+  # exit takes. There the runner names that ending; on the other hosts it is a failing exit code and nothing more.
+  printf 'exit(-1073741795)\n' >"$WORK/tests/status/ill_test.iyi"
 }
 
 check_test_bench() {
@@ -930,6 +933,15 @@ check_test_discovery() {
 
 check_test_signal() {
   same_as_hosted signal "$WORK/tests" sig/abort_test.iyi
+}
+
+# An ending the host names from the exit status alone. On Windows the status above is the one sentence of the
+# runner's own that a program built here reaches: a memory fault is reported by the program's runtime, which then
+# exits 1, and the abort fixture needs the darwin linker.
+check_test_status() {
+  same_as_hosted status "$WORK/tests" "$WORK/tests/status" || return 1
+  grep -q 'ill_test.iyi: fail' "$WORK/base/status.out" || return 1
+  [ "$HOST_OS" != windows ] || grep -q 'Process terminated because of an invalid instruction' "$WORK/base/status.out"
 }
 
 check_test_refusal() {
@@ -1019,8 +1031,6 @@ check_test_hung() {
 measured_phase="$(probe_stage1)"
 primary_ok=0
 run_ok=0
-# Whether stage one builds a program with a named test on this host: every host but x86_64 Windows, for now.
-NAMED_TESTS=1
 if [ "$STAGE1_FLOOR" = run ]; then
   if check_hello_build; then
     echo "  PASS: stage-one builds and runs hello"
@@ -1043,33 +1053,14 @@ if [ "$STAGE1_FLOOR" = run ]; then
     case_run "accepted options and empty prelude" check_accepted_options
     case_run "--release sets the release flag and -O 3 does not" check_release_flag
     make_test_fixtures
-    # A named test starts a task. For an x86_64 Windows target the lowering still refuses a function every task
-    # reaches (a checked multiplication of mixed signedness, lower/primitives.iyi), so there stage one builds no
-    # program with a named test, and the checks that need one are measured on the other hosts. A Windows host that
-    # builds one runs them all; one that refuses for any other reason fails here.
-    if [ "$HOST_OS" = windows ]; then
-      rm -f "$WORK/out/named$EXE"
-      invoke_stage1 build -o "$WORK/out/named$EXE" "$WORK/tests/mixed/a_pass_test.iyi"
-      if [ "$RC" -eq 0 ] && [ -e "$WORK/out/named$EXE" ]; then
-        echo "  stage one builds a named test on this host: every test check runs"
-      elif grep -Fq 'checked * of mixed signedness' "$WORK/stderr" "$WORK/stdout"; then
-        NAMED_TESTS=0
-        host_limited 'stage one builds no program with a named test for x86_64 Windows yet: the lowering refuses a checked * of mixed signedness that every task reaches. The test checks that need a named test are measured on macOS arm64 and Linux x86_64'
-      else
-        NAMED_TESTS=0
-        show_failure "a named test neither built nor was refused for the known reason (exit $RC)" || true
-        status=1
-      fi
-    fi
     case_run "test walks and reports programs with no named test" check_test_walk_plain
-    if [ "$NAMED_TESTS" -eq 1 ]; then
-      case_run "test runs the four standard-library tests" check_test_bench
-      case_run "test walks and reports mixed results" check_test_walk
-      case_run "test selects named cases" check_test_run_text
-    fi
+    case_run "test runs the four standard-library tests" check_test_bench
+    case_run "test walks and reports mixed results" check_test_walk
+    case_run "test selects named cases" check_test_run_text
     case_run "test creates the report only for a named case" check_test_report
     case_run "test passes build flags" check_test_build_flags
     case_run "test discovers and deduplicates paths" check_test_discovery
+    case_run "test reports an ending the host names by its status" check_test_status
     if [ "$HOST_OS" = darwin ]; then
       case_run "test reports an abort" check_test_signal
     else
@@ -1295,20 +1286,24 @@ if [ "$STAGE1_FLOOR" = run ]; then
   prove_test_mutation "test stderr discarded" "$RUNNER" \
     'error: Redirect::Output, env: environment' 'error: Redirect::Null, env: environment' \
     -- check_test_mutant walk_plain "$WORK/tests" "$WORK/tests/plain"
-  if [ "$NAMED_TESTS" -eq 1 ]; then
-    prove_test_mutation "test selection omitted" "$RUNNER" \
-      '    environment["IYI_TEST_RUN"] = only if only' '    nil' \
-      -- check_test_mutant run_good "$WORK/tests" --run good runs/r_cases_test.iyi
+  prove_test_mutation "test selection omitted" "$RUNNER" \
+    '    environment["IYI_TEST_RUN"] = only if only' '    nil' \
+    -- check_test_mutant run_good "$WORK/tests" --run good runs/r_cases_test.iyi
+  # The sentence for an ending that was not a normal exit. On Linux and macOS a memory fault's is the runner's own.
+  # On Windows the program's runtime prints that one, so the detector there is the status the host names.
+  if [ "$HOST_OS" = windows ]; then
+    prove_test_mutation "test death sentence omitted" "$RUNNER" \
+      '      evidence += sentence + "\n"' '      evidence += ""' \
+      -- check_test_mutant status "$WORK/tests" "$WORK/tests/status"
+  else
     prove_test_mutation "test death sentence omitted" "$RUNNER" \
       '      evidence += sentence + "\n"' '      evidence += ""' \
       -- check_test_mutant walk_abs "$WORK/tests" "$WORK/tests/mixed"
-    prove_test_mutation "nilable type answered false" "$REPO/src/compiler/macros/methods.iyi" \
-      '          return BoolLiteral.new(answer) unless answer.nil?' '          return BoolLiteral.new(false) unless answer.nil?' \
-      -- check_test_mutant bench "$WORK/tests" "$REPO/bench/std_bool_test.iyi" "$REPO/bench/std_box_test.iyi" \
-        "$REPO/bench/std_heap_test.iyi" "$REPO/bench/std_string_pool_test.iyi"
-  else
-    host_limited "mutations: test selection omitted, test death sentence omitted, nilable type answered false: each detector runs a named test"
   fi
+  prove_test_mutation "nilable type answered false" "$REPO/src/compiler/macros/methods.iyi" \
+    '          return BoolLiteral.new(answer) unless answer.nil?' '          return BoolLiteral.new(false) unless answer.nil?' \
+    -- check_test_mutant bench "$WORK/tests" "$REPO/bench/std_bool_test.iyi" "$REPO/bench/std_box_test.iyi" \
+      "$REPO/bench/std_heap_test.iyi" "$REPO/bench/std_string_pool_test.iyi"
   prove_test_mutation "test build flags omitted" "$RUNNER" \
     '    arguments = ["build", file, "-o", binary] + build_flags' '    arguments = ["build", file, "-o", binary]' \
     -- check_test_mutant flags_both "$WORK/tests" --release -D custom_test_flag flags/flag_test.iyi
