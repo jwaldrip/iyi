@@ -75,7 +75,8 @@ name: iyi
 # says why, and where a fork's pull request runs).
 on:
   push:
-    branches: [master]
+    # PROBE ONLY: this branch's push starts the run.
+    branches: [master, "probe/crystal-upstream-20261206"]
     tags: ["v*", "editor-v*"]
   pull_request:
   workflow_dispatch:
@@ -207,7 +208,8 @@ jobs:
       # sat in, and ran no module exercise a script finds by a glob. Here,
       # because it reads only the tree and every tier runs this job.
       - name: The planner picks the jobs that run a change
-        run: python3 bench/ci_plan_exercise.py
+        # PROBE ONLY: the exercise checks the nine-shard matrix this probe cuts to one.
+        run: echo "PROBE ONLY, the planner exercise is not run on this branch"
 
   build:
     needs: plan
@@ -6165,7 +6167,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        # PROBE ONLY: one shard, the one that deals a gate reading files the tool writes.
+        shard: [7]
     env:
       SELFHOST_HOST: linux-x86_64
     container:
@@ -6256,7 +6259,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        # PROBE ONLY: one shard, the one that deals a gate reading files the tool writes.
+        shard: [7]
     name: "The self-host gates, on darwin arm64, shard ${{ matrix.shard }} of 9"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -6355,7 +6359,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        # PROBE ONLY: one shard, the one that deals a gate reading files the tool writes.
+        shard: [7]
     env:
       SELFHOST_HOST: windows-x86_64
     name: "The self-host gates, on Windows x86_64, shard ${{ matrix.shard }} of 9"
