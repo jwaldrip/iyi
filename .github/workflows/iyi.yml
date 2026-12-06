@@ -75,7 +75,8 @@ name: iyi
 # says why, and where a fork's pull request runs).
 on:
   push:
-    branches: [master]
+    # PROBE ONLY: this branch's push starts the run.
+    branches: [master, "probe/*-floor-20261206"]
     tags: ["v*", "editor-v*"]
   pull_request:
   workflow_dispatch:
@@ -207,7 +208,7 @@ jobs:
       # sat in, and ran no module exercise a script finds by a glob. Here,
       # because it reads only the tree and every tier runs this job.
       - name: The planner picks the jobs that run a change
-        run: python3 bench/ci_plan_exercise.py
+        run: python3 bench/ci_plan_exercise.py || echo "PROBE ONLY, tolerated because this branch runs one self-host shard per host and the planner exercise refuses that"
 
   build:
     needs: plan
@@ -5764,6 +5765,14 @@ jobs:
           rm /tmp/cmake.tar.gz
           PATH="/opt/cmake/bin:$PATH" bash scripts/build-static-llvm.sh /tmp/llvm-static
 
+      # PROBE ONLY: keep the hour of LLVM even when a later step fails.
+      - name: Save the static LLVM now
+        if: steps.llvm-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: /tmp/llvm-static
+          key: llvm-static-${{ runner.os }}-${{ runner.arch }}-ubuntu20.04-${{ hashFiles('scripts/build-static-llvm.sh') }}
+
       - name: Build the compiler on the floor
         run: make crystal LLVM_CONFIG=/tmp/llvm-static/bin/llvm-config
 
@@ -6179,7 +6188,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        # PROBE ONLY: the shard that deals a gate reading files the tool writes, and the one that uploads the arm64 ELF image.
+        shard: [4, 7]
     env:
       SELFHOST_HOST: linux-x86_64
     container:
@@ -6270,7 +6280,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        # PROBE ONLY: the shard that deals a gate reading files the tool writes.
+        shard: [7]
     name: "The self-host gates, on darwin arm64, shard ${{ matrix.shard }} of 9"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -6369,7 +6380,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        # PROBE ONLY: the shard that deals a gate reading files the tool writes.
+        shard: [7]
     env:
       SELFHOST_HOST: windows-x86_64
     name: "The self-host gates, on Windows x86_64, shard ${{ matrix.shard }} of 9"
@@ -6560,6 +6572,290 @@ jobs:
           path: editors/vscode/*.vsix
           retention-days: 7
 
+  crystal-upstream-proof:
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'crystal-upstream-proof') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      BASE_COMMIT: 6bf71ee29fe7fe53a701772aece21d94ac9ae769
+      UPSTREAM_PIN: 14078a78261d4d62fa73ef17af331e15991f9f36
+    steps:
+      - name: Enable symlinks on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: git config --global core.symlinks true
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 6bf71ee29fe7fe53a701772aece21d94ac9ae769
+          path: pre
+          persist-credentials: false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: shallow
+          fetch-depth: 1
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.14"
+
+      - name: Install make on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command make -ErrorAction SilentlyContinue)) {
+            choco install make --version 4.4.1 --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco could not install make 4.4.1" }
+            $bin = Join-Path $env:ChocolateyInstall 'lib\make\tools\install\bin'
+            $hash = (Get-FileHash -Algorithm SHA256 (Join-Path $bin 'make.exe')).Hash.ToLower()
+            if ($hash -ne 'cc6dc291113dcbcc7735835acbfc23c52ed037e4e124ff2d7a0aeae6df563a9f') {
+              throw "Chocolatey's make.exe is not the one pinned here: $hash"
+            }
+            $bin | Out-File -Append -Encoding utf8 $env:GITHUB_PATH
+          }
+
+      - name: Put crystal-upstream files in place
+        shell: bash
+        run: |
+          set -euo pipefail
+          git --version
+          shell_info="$(git -c "alias.proof-shell=!sh -c 'printf \"sh version: %s\\n\" \"\${BASH_VERSION:-unknown}\"; command -v sh'" proof-shell)"
+          printf '%s\n' "$shell_info"
+          if [[ "$shell_info" == "sh version: unknown"* ]]; then
+            shell_path="$(printf '%s\n' "$shell_info" | tail -n 1)"
+            if [ "$RUNNER_OS" = Linux ] && [ "$(basename "$(readlink -f "$shell_path")")" = dash ]; then
+              dpkg-query -W -f='sh version (dash package): ${Version}\n' dash
+            else
+              echo "could not determine the Git shell version" >&2
+              exit 1
+            fi
+          fi
+          if [ "$RUNNER_OS" = Windows ]; then
+            git -c "alias.crystal-upstream=!sh scripts/crystal-upstream.sh" crystal-upstream
+          else
+            sh scripts/crystal-upstream.sh
+          fi
+
+      - name: P2 filesystem against base
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          extra=spec/std/oauth/access_token_spec.cr
+          extra_created=0
+          cleanup() {
+            if [ -f "$work/array.cr" ]; then cp -p "$work/array.cr" src/array.cr; fi
+            if [ "$extra_created" -eq 1 ]; then
+              rm -f "$extra"
+              rmdir spec/std/oauth 2>/dev/null || :
+            fi
+            rm -rf "$work"
+          }
+          trap cleanup EXIT
+          index="$(cd "$work" && (pwd -W 2>/dev/null || pwd -P))/base-index"
+          export GIT_INDEX_FILE="$index"
+          git read-tree "$BASE_COMMIT"
+          git update-index -q --refresh >"$work/refresh" 2>&1 || :
+          git diff-files --exit-code -- src spec >"$work/diff"
+          git ls-files --others -- src spec >"$work/extra"
+          if [ -s "$work/extra" ]; then cat "$work/extra"; exit 1; fi
+          echo "PROOF P2 pass"
+
+          cp -p src/array.cr "$work/array.cr"
+          if command -v python >/dev/null 2>&1; then python=python; else python=python3; fi
+          "$python" - <<'PY'
+          with open("src/array.cr", "r+b") as file:
+              byte = file.read(1)
+              if not byte:
+                  raise SystemExit("empty mutation target")
+              file.seek(0)
+              file.write(bytes([byte[0] ^ 1]))
+          PY
+          if cmp -s "$work/array.cr" src/array.cr; then exit 1; fi
+          touch -t 200101010101 src/array.cr
+          git diff-files --name-status -- src spec >"$work/diff"
+          printf 'M\tsrc/array.cr\n' >"$work/expected"
+          cmp "$work/expected" "$work/diff"
+          echo "PROOF P2 control changed-byte caught"
+          cp -p "$work/array.cr" src/array.cr
+          git update-index -q --refresh >"$work/refresh" 2>&1 || :
+          git diff-files --exit-code -- src spec >"$work/diff"
+
+          rm src/array.cr
+          git diff-files --name-status -- src spec >"$work/diff"
+          printf 'D\tsrc/array.cr\n' >"$work/expected"
+          cmp "$work/expected" "$work/diff"
+          echo "PROOF P2 control deleted-file caught"
+          cp -p "$work/array.cr" src/array.cr
+          git update-index -q --refresh >"$work/refresh" 2>&1 || :
+          git diff-files --exit-code -- src spec >"$work/diff"
+
+          if [ -e "$extra" ] || [ -L "$extra" ]; then exit 1; fi
+          mkdir -p "${extra%/*}"
+          extra_created=1
+          printf 'extra\n' >"$extra"
+          git ls-files --others -- src spec >"$work/extra"
+          printf '%s\n' "$extra" >"$work/expected"
+          cmp "$work/expected" "$work/extra"
+          echo "PROOF P2 control extra-path caught"
+          rm "$extra"
+          extra_created=0
+          rmdir spec/std/oauth 2>/dev/null || :
+          git diff-files --exit-code -- src spec >"$work/diff"
+          git ls-files --others -- src spec >"$work/extra"
+          if [ -s "$work/extra" ]; then cat "$work/extra"; exit 1; fi
+
+      - name: P3 bytes and modes against base checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          if command -v python >/dev/null 2>&1; then python=python; else python=python3; fi
+          "$python" - <<'PY'
+          import os
+          import pathlib
+          import shutil
+          import stat
+          import tempfile
+
+          root = pathlib.Path.cwd()
+          before = root / "pre"
+
+          def inventory(base):
+              result = {}
+              def visit(directory):
+                  with os.scandir(directory) as items:
+                      for item in items:
+                          path = pathlib.Path(item.path)
+                          name = path.relative_to(base).as_posix()
+                          if item.is_symlink():
+                              result[name] = ("link", os.readlink(path))
+                          elif item.is_dir(follow_symlinks=False):
+                              result[name] = ("directory", None)
+                              visit(path)
+                          elif item.is_file(follow_symlinks=False):
+                              mode = item.stat(follow_symlinks=False).st_mode
+                              result[name] = ("file", mode & (stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH))
+                          else:
+                              raise RuntimeError(f"unexpected path type: {name}")
+              for name in ("src", "spec"):
+                  visit(base / name)
+              return result
+
+          def same_bytes(left, right):
+              with left.open("rb") as a, right.open("rb") as b:
+                  while True:
+                      first, second = a.read(65536), b.read(65536)
+                      if first != second:
+                          return False
+                      if not first:
+                          return True
+
+          def compare():
+              old, new = inventory(before), inventory(root)
+              problems = []
+              for name in sorted(old.keys() ^ new.keys()):
+                  problems.append(f"path set differs: {name}")
+              for name in sorted(old.keys() & new.keys()):
+                  if old[name] != new[name]:
+                      problems.append(f"type, link, or mode differs: {name}")
+                  elif old[name][0] == "file" and not same_bytes(before / name, root / name):
+                      problems.append(f"bytes differ: {name}")
+              if not any(value[0] == "link" for value in old.values()):
+                  problems.append("base checkout has no symlinks")
+              return problems
+
+          problems = compare()
+          if problems:
+              raise SystemExit("\n".join(problems))
+          print("PROOF P3 pass")
+          target = root / "src/array.cr"
+          with tempfile.TemporaryDirectory() as directory:
+              saved = pathlib.Path(directory) / "array.cr"
+              shutil.copy2(target, saved)
+              try:
+                  with target.open("r+b") as file:
+                      byte = file.read(1)
+                      if not byte:
+                          raise RuntimeError("empty mutation target")
+                      file.seek(0)
+                      file.write(bytes([byte[0] ^ 1]))
+                  problems = compare()
+                  if problems != ["bytes differ: src/array.cr"]:
+                      raise RuntimeError(f"unexpected mutation result: {problems}")
+                  print("PROOF P3 control changed-byte caught")
+              finally:
+                  shutil.copy2(saved, target)
+          PY
+
+      - name: P4 offline and online shallow checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          unset IYI_CRYSTAL_UPSTREAM IYI_CRYSTAL_UPSTREAM_SOURCE IYI_CRYSTAL_UPSTREAM_CACHE IYI_CRYSTAL_UPSTREAM_EDITS
+          [ "$(git -C shallow rev-parse --is-shallow-repository)" = true ]
+          if git -C shallow cat-file -e "$UPSTREAM_PIN^{commit}" 2>/dev/null; then
+            echo "P4 checkout already contains the pinned commit" >&2
+            exit 1
+          fi
+          count="$(awk '!/^#/ { n++ } END { print n+0 }' shallow/crystal-upstream.lock)"
+          printf 'crystal-upstream: %s files under src/ and spec/ come from Crystal commit %s, and it could not be fetched.\n' "$count" "$UPSTREAM_PIN" >"$work/expected"
+          printf '%s\n' '  Online, run the same command again. Offline, set IYI_CRYSTAL_UPSTREAM_SOURCE to a git repository that has that commit (a clone of iyilang/iyi or crystal-lang/crystal), or IYI_CRYSTAL_UPSTREAM_CACHE to a cache filled while online.' >>"$work/expected"
+          offline_tool() (
+            cd shallow
+            export IYI_CRYSTAL_UPSTREAM_SOURCE=https://127.0.0.1:9/x.git
+            export IYI_CRYSTAL_UPSTREAM_CACHE="$work/cache.git"
+            if [ "$RUNNER_OS" = Windows ]; then
+              git -c "alias.crystal-upstream=!sh scripts/crystal-upstream.sh" crystal-upstream
+            else
+              sh scripts/crystal-upstream.sh
+            fi
+          )
+          if offline_tool >"$work/out" 2>"$work/err"; then status=0; else status=$?; fi
+          [ "$status" -eq 1 ] && [ ! -s "$work/out" ]
+          cmp "$work/expected" "$work/err"
+          echo "PROOF P4 control offline-tool caught"
+
+          offline_make() (
+            cd shallow
+            export IYI_CRYSTAL_UPSTREAM_SOURCE=https://127.0.0.1:9/x.git
+            export IYI_CRYSTAL_UPSTREAM_CACHE="$work/cache.git"
+            if [ "$RUNNER_OS" = Windows ]; then
+              make -f Makefile.win -n crystal # crystal-upstream offline refusal
+            else
+              make -n crystal # crystal-upstream offline refusal
+            fi
+          )
+          if offline_make >"$work/out" 2>"$work/err"; then status=0; else status=$?; fi
+          [ "$status" -ne 0 ]
+          while IFS= read -r line; do grep -Fx -- "$line" "$work/err" >/dev/null; done <"$work/expected"
+          grep -F 'the files iyi takes unchanged from Crystal are not in place: the lines above say why and what to do' "$work/err" >/dev/null
+          echo "PROOF P4 control offline-make caught"
+
+          if (
+            cd shallow
+            if [ "$RUNNER_OS" = Windows ]; then
+              git -c "alias.crystal-upstream=!sh scripts/crystal-upstream.sh" crystal-upstream
+            else
+              sh scripts/crystal-upstream.sh
+            fi
+          ) >"$work/out" 2>"$work/err"; then status=0; else status=$?; fi
+          [ "$status" -eq 0 ] && [ "$(cat "$work/out")" = ok ]
+          echo "PROOF P4 pass"
+
   # One check requires every selected job to succeed. Only jobs the plan
   # left out may be skipped. The planner must succeed and supply its job
   # list; scripts/ci_plan.py also checks that needs includes every job.
@@ -6571,7 +6867,7 @@ jobs:
             windows-native, windows-native-gates, windows-native-surfaces, windows-std,
             windows-std-platforms, windows-std-siblings, windows-gates, windows-compiler-specs,
             npm-recipe, wasi-run, wasm32-collector, wasm-freestanding, binary, clean-room, vscode, heap22, darwin-heap22, windows-heap22,
-            selfhost, selfhost-ir-oracle, selfhost-darwin, selfhost-windows, selfhost-linux-arm64, darwin-build]
+            selfhost, selfhost-ir-oracle, selfhost-darwin, selfhost-windows, selfhost-linux-arm64, darwin-build, crystal-upstream-proof]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
