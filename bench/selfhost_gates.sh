@@ -368,7 +368,7 @@ proof_counts() {
 # line and its log are printed when it ends, and "<gate> <exit status>" is
 # recorded. With lanes, mkdir is the lock that keeps one gate's lines together.
 run_gate() {
-  local tree="$1" name="$2" script gate log ledger rc started elapsed limited
+  local tree="$1" name="$2" script gate log ledger rc started elapsed limited defer
   # The script, named apart from `bench/` for scripts/ci_plan.py, as the known
   # list's check above. Its path in the checkout is kept in `gate`, the
   # variable the two globs at the top bind: bench/gates_reachable.py takes a
@@ -378,9 +378,15 @@ run_gate() {
   gate="$tree/bench/$script"
   log="$LOGDIR/$name.log"
   ledger="$LOGDIR/$name.proofs.tsv"
+  # The gates a change reaches prove every mutation on this host, whatever
+  # host the rest of the run leaves proofs to: scripts/ci_plan.py names them
+  # in MUTATION_PROVE_HERE, because a changed gate is where a new proof runs
+  # for the first time.
+  defer="${MUTATION_DEFER_TO:-}"
+  case " ${MUTATION_PROVE_HERE:-} " in *" $name "*) defer="" ;; esac
   started=$SECONDS
   if rm -f "$ledger"; then
-    MUTATION_GATE="$name" MUTATION_LEDGER="$ledger" measured bash "$gate" > "$log" 2>&1
+    MUTATION_DEFER_TO="$defer" MUTATION_GATE="$name" MUTATION_LEDGER="$ledger" measured bash "$gate" > "$log" 2>&1
     rc=$?
     # The gate's end, with its exit status. bench/proof_ledger.py reads it to
     # tell a proof the proving host's gate passed without (the other host's
@@ -397,6 +403,12 @@ run_gate() {
   fi
   printf '%-44s exit=%s host-limited=%s seconds=%s\n' "$name" "$rc" "$limited" "$elapsed"
   [ ! -f "$ledger" ] || proof_counts "$ledger"
+  if [ -n "${MUTATION_DEFER_TO:-}" ] && [ -z "$defer" ]; then
+    echo "  proofs: every proof here, because the change reaches this gate"
+  elif [ "$rc" -ne 0 ] && [ -f "$ledger" ] && grep -q "$(printf '\tdeferred\t')" "$ledger"; then
+    echo "  this gate failed with proofs left to another host. A check that reads what a proof's check leaves"
+    echo "  behind (a marker file, a log) has to ask mutation_ran first: bench/lib/mutation.sh"
+  fi
   [ -n "${CI:-}" ] && printf '::group::%s (%s)\n' "$name" "$HOST_ID"
   cat "$log"
   [ -n "${CI:-}" ] && echo '::endgroup::'

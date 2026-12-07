@@ -1,6 +1,9 @@
-# Proofs that must run on a host when the rest are deferred: host<TAB>gate<TAB>label.
-# Add the exact row named by bench/proof_ledger.py when a deferred proof was not caught.
-# Remove a row when the ledger check reports that the proving host caught it too.
+# Proofs a host runs itself when it leaves the rest to Linux: host<TAB>gate<TAB>label, and
+# after them, optionally, <TAB>the reason a proof stays on that host although Linux catches it too.
+# Add the exact row bench/proof_ledger.py prints: for a proof that was left to Linux and that Linux
+# did not catch (NOT PROVEN), and for a proof a host caught that Linux cannot run and that no row
+# names (UNLISTED HOST-ONLY PROOF). Remove a row that has no reason when the check reports that the
+# proving host caught it too (this row can go).
 darwin-arm64	native_codegen_exercise	asm: a naked body is given a prologue and epilogue
 darwin-arm64	native_codegen_exercise	asm: a register clobber is ignored
 darwin-arm64	native_codegen_exercise	asm: a relocation names the wrong symbol
