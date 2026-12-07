@@ -19,6 +19,7 @@ name: iyi
 # What each job is for:
 #
 #   iyi              the rules, artifact, import path, and stale receipt producer
+#   windows-build    the native Windows compiler and iyi, built once for the jobs that use them
 #   format           every tracked .cr and .iyi file, checked by the formatter
 #   compiler-specs   Crystal's compiler suite. Every rule iyi adds is a change
 #                    to the parser, the semantic passes or the codegen
@@ -1190,8 +1191,65 @@ jobs:
         if: always()
         run: if [ -n "${STALE_DIR:-}" ]; then rm -rf "$STALE_DIR"; fi
 
-  stale-windows:
+  # The ordinary Windows compiler, built once for the windows-2025 jobs.
+  # In the nine selfhost-windows logs of 2026-12-07 the two build steps
+  # took 1,664 seconds across the shards. The release zip and fresh-runner
+  # audit still build their own compilers.
+  windows-build:
     needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'windows-build') }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    name: "Build the Windows compiler and iyi"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1.13.0
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8 # v1.10.0
+        with:
+          crystal: 1.21.0
+      - name: What this machine has
+        shell: pwsh
+        run: |
+          if (-not (Get-Command make -ErrorAction SilentlyContinue)) {
+            choco install make --version 4.4.1 --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw "choco could not install make 4.4.1" }
+            $make = Join-Path $env:ChocolateyInstall 'lib\make\tools\install\bin\make.exe'
+            $hash = (Get-FileHash -Algorithm SHA256 $make).Hash.ToLower()
+            if ($hash -ne 'cc6dc291113dcbcc7735835acbfc23c52ed037e4e124ff2d7a0aeae6df563a9f') {
+              throw "Chocolatey's make.exe is not the one pinned here: $hash"
+            }
+          }
+          $lib = (crystal env CRYSTAL_LIBRARY_PATH).Trim()
+          if (-not (Test-Path "$lib\llvm_VERSION")) {
+            throw "no llvm_VERSION beside the Crystal package's libraries, at $lib"
+          }
+          $llvm = (Get-Content "$lib\llvm_VERSION")[0].Trim()
+          "CRYSTAL_LIBRARY_PATH=$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "LLVM_VERSION=$llvm" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Build the fork's compiler, then `iyi`
+        shell: cmd
+        run: |
+          make -f Makefile.win crystal || exit /b 1
+          make -f Makefile.win iyi
+      - name: Check the compiler artifact
+        shell: bash
+        run: |
+          for file in crystal.exe iyi.exe crystal.pdb iyi.pdb crystal.rc crystal.res LLVM-C.dll; do
+            test -f ".build/$file" || { echo "missing .build/$file" >&2; exit 1; }
+          done
+          bash bench/ci_windows_build.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iyi-windows-build
+          path: .build/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
+
+  stale-windows:
+    needs: [plan, windows-build]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'stale-windows') }}
     runs-on: windows-2025
     timeout-minutes: 180
@@ -1260,11 +1318,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - name: Build the compiler and `iyi`
-        shell: cmd
-        run: |
-          make -f Makefile.win crystal || exit /b 1
-          make -f Makefile.win iyi
+      - name: Download the Windows compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iyi-windows-build
+          path: .build
+      - name: The compiler is the one make would have built
+        run: bash bench/ci_windows_build.sh
       - name: Set producer compiler path
         run: echo "IYI=$(cygpath -m "$PWD/.build/iyi.exe")" >> "$GITHUB_ENV"
       - name: Stale compiler specs, with zero pending
@@ -1415,7 +1475,7 @@ jobs:
           retention-days: 1
 
   stale-windows-gates:
-    needs: plan
+    needs: [plan, windows-build]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'stale-windows-gates') }}
     runs-on: windows-2025
     timeout-minutes: 240
@@ -1482,11 +1542,13 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.14"
-      - name: Build the compiler and `iyi`
-        shell: cmd
-        run: |
-          make -f Makefile.win crystal || exit /b 1
-          make -f Makefile.win iyi
+      - name: Download the Windows compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iyi-windows-build
+          path: .build
+      - name: The compiler is the one make would have built
+        run: bash bench/ci_windows_build.sh
       - name: Set producer compiler path
         run: echo "IYI=$(cygpath -m "$PWD/.build/iyi.exe")" >> "$GITHUB_ENV"
       - name: Link once, RG4, the reach walk, the key's phases, RG8 and RG9
@@ -4153,7 +4215,7 @@ jobs:
   # of 105 minutes it was the run's critical path: everything else had
   # finished and the run still waited on it. The gates that do not feed the
   # zip are now `windows-native-gates` and `windows-native-surfaces`, beside
-  # it, each building the compiler for itself (2.5 minutes of 30 to 36).
+  # it. Each used to build the compiler for itself (2.5 minutes of 30 to 36).
   # Seventy-five minutes each: the steps left here took 33 in run
   # 42144468184, the release build at its end 9 of them.
   windows-native:
@@ -4509,7 +4571,7 @@ jobs:
   # `windows-native` so that they run beside it: 10, 4 and 20 minutes of
   # that job's 105 in run 42144468184. The same setup as `windows-native`.
   windows-native-gates:
-    needs: plan
+    needs: [plan, windows-build]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'windows-native-gates') }}
     runs-on: windows-2025
     # This job takes 57 to 73 minutes on windows-2025 (57, 72 and 73 in the runs of #147 that passed
@@ -4551,11 +4613,14 @@ jobs:
           "CRYSTAL_LIBRARY_PATH=$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "LLVM_VERSION=$llvm" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
-      - name: Build the fork's compiler, then `iyi`
-        shell: cmd
-        run: |
-          make -f Makefile.win crystal || exit /b 1
-          make -f Makefile.win iyi
+      - name: Download the Windows compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iyi-windows-build
+          path: .build
+      - name: The compiler is the one make would have built
+        shell: bash
+        run: bash bench/ci_windows_build.sh
 
       - name: Manifest and tree checksum specs
         shell: cmd
@@ -4708,7 +4773,7 @@ jobs:
   # `windows-native-gates`, whose 52 minutes of 75 in run 43610237136 leave
   # no room for them.
   windows-heap22:
-    needs: plan
+    needs: [plan, windows-build]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'windows-heap22') }}
     runs-on: windows-2025
     timeout-minutes: 90
@@ -4741,11 +4806,14 @@ jobs:
           "CRYSTAL_LIBRARY_PATH=$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "LLVM_VERSION=$llvm" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
-      - name: Build the fork's compiler, then `iyi`
-        shell: cmd
-        run: |
-          make -f Makefile.win crystal || exit /b 1
-          make -f Makefile.win iyi
+      - name: Download the Windows compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iyi-windows-build
+          path: .build
+      - name: The compiler is the one make would have built
+        shell: bash
+        run: bash bench/ci_windows_build.sh
 
       - name: The partitions' plumbing, without the flag and with it
         shell: bash
@@ -4778,7 +4846,7 @@ jobs:
   # The editor and agent surfaces, out of `windows-native` for the same
   # reason: 28 of its 105 minutes in run 42144468184, the longest step.
   windows-native-surfaces:
-    needs: plan
+    needs: [plan, windows-build]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'windows-native-surfaces') }}
     runs-on: windows-2025
     timeout-minutes: 75
@@ -4817,11 +4885,14 @@ jobs:
           "CRYSTAL_LIBRARY_PATH=$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "LLVM_VERSION=$llvm" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
-      - name: Build the fork's compiler, then `iyi`
-        shell: cmd
-        run: |
-          make -f Makefile.win crystal || exit /b 1
-          make -f Makefile.win iyi
+      - name: Download the Windows compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iyi-windows-build
+          path: .build
+      - name: The compiler is the one make would have built
+        shell: bash
+        run: bash bench/ci_windows_build.sh
 
       # And the rest of what an editor and an agent are handed. Every
       # sample again from its modules' artifacts alone (R-1), the agent
@@ -4852,7 +4923,7 @@ jobs:
   # windows-std-platforms. Keep the existing timeout until the new schedule
   # has been measured across completed runs.
   windows-std:
-    needs: plan
+    needs: [plan, windows-build]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'windows-std') }}
     runs-on: windows-2025
     timeout-minutes: 150
@@ -4885,11 +4956,14 @@ jobs:
           "CRYSTAL_LIBRARY_PATH=$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "LLVM_VERSION=$llvm" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
-      - name: Build the fork's compiler, then `iyi`
-        shell: cmd
-        run: |
-          make -f Makefile.win crystal || exit /b 1
-          make -f Makefile.win iyi
+      - name: Download the Windows compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iyi-windows-build
+          path: .build
+      - name: The compiler is the one make would have built
+        shell: bash
+        run: bash bench/ci_windows_build.sh
 
       # The foundation's own sections; the modules' exercises are the
       # windows-std-siblings shards below, and every exercise read for
@@ -4909,7 +4983,7 @@ jobs:
   # build 111 and 180. Ninety minutes, under twice the slow one's 50.
   # On windows-2025, where those were measured.
   windows-std-platforms:
-    needs: plan
+    needs: [plan, windows-build]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'windows-std-platforms') }}
     runs-on: windows-2025
     timeout-minutes: 90
@@ -4942,11 +5016,14 @@ jobs:
           "CRYSTAL_LIBRARY_PATH=$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "LLVM_VERSION=$llvm" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
-      - name: Build the fork's compiler, then `iyi`
-        shell: cmd
-        run: |
-          make -f Makefile.win crystal || exit /b 1
-          make -f Makefile.win iyi
+      - name: Download the Windows compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iyi-windows-build
+          path: .build
+      - name: The compiler is the one make would have built
+        shell: bash
+        run: bash bench/ci_windows_build.sh
 
       - name: Every std exercise, read for darwin, Windows, aarch64 and musl
         shell: bash
@@ -4991,6 +5068,8 @@ jobs:
   # program also ends any process whose stale parent pid the program holds
   # - the runner's agent among them (bench/end_process.sh, which the stops
   # go through now).
+  # These shards still build on windows-2022: the windows-2025 compiler has
+  # not been shown to run their exercises on that image.
   windows-std-siblings:
     needs: plan
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'windows-std-siblings') }}
@@ -5066,7 +5145,7 @@ jobs:
   # not start there ran `bin/iyi`, a shell script, or named a module by
   # its Windows path, and take the exe and a `/` now.
   windows-gates:
-    needs: plan
+    needs: [plan, windows-build]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'windows-gates') }}
     runs-on: windows-2025
     timeout-minutes: 90
@@ -5099,12 +5178,15 @@ jobs:
           "CRYSTAL_LIBRARY_PATH=$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "LLVM_VERSION=$llvm" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
-      - name: Build the fork's compiler, then `iyi`
+      - name: Download the Windows compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iyi-windows-build
+          path: .build
+      - name: The compiler is the one make would have built
         id: compiler
-        shell: cmd
-        run: |
-          make -f Makefile.win crystal || exit /b 1
-          make -f Makefile.win iyi
+        shell: bash
+        run: bash bench/ci_windows_build.sh
 
       - name: Package macro path boundaries (Windows)
         shell: cmd
@@ -5298,7 +5380,7 @@ jobs:
   # it was `Iyi::Loader`. A job of its own because a codegen example is a
   # program built and run, and there are fourteen thousand.
   windows-compiler-specs:
-    needs: plan
+    needs: [plan, windows-build]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'windows-compiler-specs') }}
     runs-on: windows-2025
     timeout-minutes: 180
@@ -5363,9 +5445,14 @@ jobs:
           "CRYSTAL_LIBRARY_PATH=$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           "LLVM_VERSION=$llvm" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
-      - name: Build the fork's compiler
-        shell: cmd
-        run: make -f Makefile.win crystal
+      - name: Download the Windows compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iyi-windows-build
+          path: .build
+      - name: The compiler is the one make would have built
+        shell: bash
+        run: bash bench/ci_windows_build.sh --crystal-only
 
       - name: Sumdb vectors, on Windows
         shell: cmd
@@ -6481,7 +6568,7 @@ jobs:
           echo "EXCLUDED: windows-x86_64: selfbuilt covers Linux and macOS; a Windows seed is not published and named tests on a Windows-built tool are unproven"
 
   selfhost-windows:
-    needs: [plan, selfhost-ir-oracle]
+    needs: [plan, selfhost-ir-oracle, windows-build]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'selfhost-windows') }}
     runs-on: windows-2025
     timeout-minutes: 150
@@ -6526,11 +6613,14 @@ jobs:
           "LLVM_VERSION=$llvm" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
           crystal --version
 
-      - name: Build the fork's compiler, then `iyi`
-        shell: cmd
-        run: |
-          make -f Makefile.win crystal || exit /b 1
-          make -f Makefile.win iyi
+      - name: Download the Windows compiler
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: iyi-windows-build
+          path: .build
+      - name: The compiler is the one make would have built
+        shell: bash
+        run: bash bench/ci_windows_build.sh
 
       - name: Download the same-head Linux LLVM references
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -6712,7 +6802,7 @@ jobs:
             windows-native, windows-native-gates, windows-native-surfaces, windows-std,
             windows-std-platforms, windows-std-siblings, windows-gates, windows-compiler-specs,
             npm-recipe, wasi-run, wasm32-collector, wasm-freestanding, binary, clean-room, vscode, heap22, darwin-heap22, windows-heap22,
-            selfhost, selfhost-ir-oracle, selfhost-darwin, selfhost-windows, selfhost-proofs, selfhost-linux-arm64, selfbuilt, darwin-build]
+            selfhost, selfhost-ir-oracle, selfhost-darwin, selfhost-windows, selfhost-proofs, selfhost-linux-arm64, selfbuilt, darwin-build, windows-build]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
