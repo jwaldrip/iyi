@@ -1,0 +1,62 @@
+module test/language/inherited_class_variable_test
+
+class IyiGroup
+  def spawn(*, unit : Symbol, &block : -> T) : Nil forall T
+    keep = block
+    nil
+  end
+end
+
+G = IyiGroup.new
+
+class Database
+  def initialize
+    @total = 0
+  end
+
+  def query_one(n : Int64) : Int64
+    @total = 1
+    n
+  end
+end
+
+DATABASE = Database.new
+
+def ask(n : Int64) : Int64
+  DATABASE.query_one(n)
+end
+
+class Ledger
+  def initialize
+    @rows = 0
+  end
+
+  def add : Nil
+    @rows = 1
+  end
+
+  def rows : Int32
+    @rows
+  end
+end
+
+class Registry
+  @[SafeReach("set once at startup, then only read")]
+  @@db = Ledger.new
+
+  def rows : Int32
+    @@db.rows
+  end
+end
+
+class Local < Registry
+end
+
+test "covers a subclass's copy of the class variable" do
+  g = G
+  g.spawn(unit: :new) do
+    Local.new.rows
+    nil
+  end
+  assert_eq 0, Local.new.rows
+end
