@@ -191,9 +191,10 @@ for changed in ["samples/iyi/hello.iyi", "samples/iyi/calc/parser.iyi"]:
           f"{reason}: {sorted(jobs)}")
 
 reason, jobs = planned("test/language/x_test.iyi")
-check("an iyi test change selects the fast tier without self-host jobs",
-      reason.startswith("the fast tier") and "iyi" in jobs
-      and not {"selfhost", "selfhost-ir-oracle", "selfhost-darwin", "selfhost-windows", "selfhost-linux-arm64"} & jobs,
+check("an iyi test change selects its hosted, self-host and self-built readers",
+      reason.startswith("only the compiler written in iyi")
+      and {"iyi", "selfbuilt", "selfhost", "selfhost-ir-oracle", "selfhost-darwin",
+           "selfhost-windows", "selfhost-linux-arm64", "selfhost-proofs"} <= jobs,
       f"{reason}: {sorted(jobs)}")
 
 stale_jobs = {
@@ -240,7 +241,9 @@ for label, files, expected in [
     ("A4: the self-host weights", ["bench/selfhost_gates.weights"], selfhost_plan),
     ("A5: a native fixture", ["bench/fixtures/native_cg/narrow_signext.ir"], selfhost_plan),
     ("A6: the host helper", ["bench/lib/host.sh"], selfhost_plan | {"selfbuilt"}),
-    ("A7: an iyi test", ["test/language/x_test.iyi"], {"build", "docs", "format", "selfbuilt"}),
+    ("A7: an iyi test", ["test/language/x_test.iyi"], selfhost_plan | {"format", "selfbuilt", "iyi"}),
+    ("A8: the moved test ledger", ["test/MOVED.tsv"], selfhost_plan | {"selfbuilt", "iyi"}),
+    ("A9: test documentation", ["test/README.md"], {"docs"}),
 ]:
     reason, selected = planned(*files)
     check(f"{label} selects exactly its readers and their needs", selected == expected,
