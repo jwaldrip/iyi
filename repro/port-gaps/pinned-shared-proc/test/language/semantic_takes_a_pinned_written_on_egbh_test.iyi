@@ -1,0 +1,20 @@
+@[Unsafe("preserves the prelude stand-in used by this test")]
+module test/language/semantic_takes_a_pinned_written_on_egbh_test
+
+def static_type(value : T) : String forall T
+  T.to_s
+end
+
+module Std::SharedProc
+  struct SharedProc
+    def self.of(*, pinned : Bool = false, &block : -> Int32) : Int32
+      1
+    end
+  end
+end
+
+test "takes a pinned: written on SharedProc.of in an unsafe module" do
+  assert_eq "Int32", static_type(begin
+    Std::SharedProc::SharedProc.of(pinned: true) { 1 }
+  end)
+end

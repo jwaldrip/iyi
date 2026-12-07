@@ -1,0 +1,7 @@
+module test/language/root_import/root_test
+
+import test/language/root_import/dep::{asked}
+
+test "finds a module named from the project root" do
+  assert_eq 1, asked
+end

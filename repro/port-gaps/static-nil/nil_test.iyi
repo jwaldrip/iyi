@@ -1,0 +1,7 @@
+def static_type(value : T) : String forall T
+  T.to_s
+end
+
+test "names Nil" do
+  assert_eq "Nil", static_type(nil)
+end

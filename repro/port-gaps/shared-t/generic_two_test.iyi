@@ -1,0 +1,7 @@
+def same(a : T, b : T) : T forall T
+  b
+end
+
+test "two generic arguments" do
+  n = 3_i64; assert_eq 3_i64, same(2, n)
+end

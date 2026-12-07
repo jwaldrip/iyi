@@ -1,0 +1,3 @@
+test "class identity" do
+  assert_eq Int32, 1.class
+end

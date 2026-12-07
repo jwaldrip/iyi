@@ -1,0 +1,5 @@
+module test/language/root_import/dep
+
+pub def asked : Int32
+  1
+end

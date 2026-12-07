@@ -1,0 +1,7 @@
+def static_name(x : T) : String forall T
+  T.to_s
+end
+
+test "union string" do
+  x = Program.args.size > 0 ? 1 : "a"; assert_eq "(Int32 | String)", static_name(x)
+end

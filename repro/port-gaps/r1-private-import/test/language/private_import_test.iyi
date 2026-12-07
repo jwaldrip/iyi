@@ -1,0 +1,7 @@
+module test/language/private_import_test
+
+import bridge/export
+
+test "uses a dependency from another module" do
+  assert_eq "abc", Std::Path::Path.posix("abc").to_s
+end

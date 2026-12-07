@@ -1,0 +1,25 @@
+# name	test	hosted exit	port exit	what the program has
+r1-private-import	test/language/private_import_test.iyi	1	0	a name reached only through another module's private import (R-1)
+r2b-trait	test/language/helper_public_trait_test.iyi	1	0	an import naming a trait that is not pub (R-2b)
+r2b-function	test/language/exported_import/import_test.iyi	1	0	an import naming a function that is not pub (R-2b)
+r2b-alias	test/language/exported_alias/alias_test.iyi	1	0	an import naming an alias that is not pub (R-2b)
+exported-return	test/language/unexported_inference_test.iyi	1	0	a pub function with no return annotation
+safe-reach	test/language/inherited_class_variable_test.iyi	1	0	a spawned unit reaching a class variable with no SafeReach mark
+block-bound	test/language/semantic_binds_through_a_block_s_cacd_test.iyi	1	0	a block result that lacks the forall bound of its type variable
+where-bound	test/language/semantic_leaves_an_unbounded_method_alone_cgjg_test.iyi	1	0	a call of a method whose where bound the associated type lacks
+share-mark	test/language/semantic_lets_a_thread_capture_an_efca_test.iyi	1	0	a thread capturing a value whose type lost its Share mark
+union-to-s	union_string_test.iyi	0	1	T.to_s where T is a union: builds, then the program is killed
+int-class	class_test.iyi	0	1	1.class
+shared-t	generic_two_test.iyi	0	1	two parameters that share one type variable
+typeof-value	typeof_test.iyi	0	1	typeof as a value
+static-nil	nil_test.iyi	0	1	T.to_s where T is Nil
+static-tuple	tuple_test.iyi	0	1	T.to_s where T is a tuple
+nested-module-import	test/language/selective_import/selective_import_test.iyi	0	1	an import of a file that declares its module as nested modules
+pinned-shared-proc	test/language/semantic_takes_a_pinned_written_on_egbh_test.iyi	0	1	pinned: written on SharedProc.of in an unsafe module
+macro-wildcard	test/language/import_macros/wildcard_test.iyi	0	1	a method made by a macro that a wildcard import brought in
+path-resolve	test/language/derive_macro/macro_test.iyi	0	1	the macro method Path#resolve
+annotation-import	test/language/annotation_export/annotation_test.iyi	0	1	an imported pub annotation applied by the consumer
+root-import	test/language/root_import/root_test.iyi	0	1	an import written from the project root, with IYI_PATH unset
+regex-flags	test/language/regex_flags_test.iyi	0	1	a regex literal with flags
+param-supertrait	test/language/param_super_test.iyi	0	1	a parameterised supertrait
+param-trait-parameter	test/language/dyn_param_trait_super_test.iyi	0	1	a parameterised trait as a parameter type

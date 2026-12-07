@@ -1,0 +1,27 @@
+module test/language/param_super_test
+
+trait Cmp(T)
+  abstract def cmp(value : T) : Int32
+end
+
+trait Ord(T) : Cmp(T)
+  def compare(value : T) : Int32
+    cmp(value)
+  end
+end
+
+struct User
+end
+
+impl Cmp(String) for User
+  def cmp(value : String) : Int32
+    value.size
+  end
+end
+
+impl Ord(String) for User
+end
+
+test "parses a parameterised supertrait" do
+  assert_eq 3, User.new.compare("abc")
+end

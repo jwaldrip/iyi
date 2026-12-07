@@ -1,0 +1,7 @@
+def static_type(value : T) : String forall T
+  T.to_s
+end
+
+test "names a tuple" do
+  assert_eq "Tuple(Int32, String)", static_type({1, "a"})
+end

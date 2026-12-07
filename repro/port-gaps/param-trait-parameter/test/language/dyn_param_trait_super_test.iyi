@@ -1,0 +1,37 @@
+module test/language/dyn_param_trait_super_test
+
+trait Show
+  abstract def show : Int32
+end
+
+trait Into(T) : Show
+  abstract def into : T
+
+  def display : Int32
+    show
+  end
+end
+
+struct User
+end
+
+impl Show for User
+  def show : Int32
+    7
+  end
+end
+
+impl Into(String) for User
+  def into : String
+    "value"
+  end
+end
+
+def use(x : Into(String)) : Int32
+  x.show
+end
+
+test "parses a supertrait on a trait with parameters" do
+  assert_eq 7, use(User.new)
+  assert_eq "value", User.new.into
+end

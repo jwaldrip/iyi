@@ -1,0 +1,16 @@
+module test/language/annotation_export/annotation_test
+
+module Consumer
+  import app/thing::{Priced}
+
+  @[Priced]
+  class Item
+    def priced? : Bool
+      {{ @type.annotation(Priced) ? true : false }}
+    end
+  end
+end
+
+test "exports an annotation, which is what a consumer applies" do
+  assert_eq true, Consumer::Item.new.priced?
+end

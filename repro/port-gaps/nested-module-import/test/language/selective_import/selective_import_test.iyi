@@ -1,0 +1,17 @@
+module test/language/selective_import/selective_import_test
+
+def static_type(value : T) : String forall T
+  T.to_s
+end
+
+module Consumer
+  import app/greeter::{polite}
+
+  def self.go
+    polite
+  end
+end
+
+test "reaches a name the selective form listed" do
+  assert_eq "Int32", static_type(Consumer.go)
+end

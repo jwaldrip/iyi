@@ -1,0 +1,9 @@
+module test/language/import_macros/wildcard_test
+
+import dep::*
+
+declare(made)
+
+test "runs a macro another module exported" do
+  assert_eq 1, made
+end

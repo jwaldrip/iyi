@@ -1,0 +1,7 @@
+module test/language/helper_public_trait_test
+
+import app/greetings::{Greet, User}
+
+test "parses a public trait declaration" do
+  assert_eq 7, User.new.value
+end

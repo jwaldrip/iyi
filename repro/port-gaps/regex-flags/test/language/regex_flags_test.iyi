@@ -1,0 +1,15 @@
+module test/language/regex_flags_test
+
+import std/regex::{Regex}
+
+test "carries a literal's flags to Regex.compile as Options" do
+  plain = /foo/
+  folded = /foo/i
+  all = /foo/imx
+  assert_eq "foo", plain.source
+  assert_eq "foo", folded.source
+  assert_eq "foo", all.source
+  assert_eq 0, plain.options.value
+  assert_eq 1, folded.options.value
+  assert_eq 15, all.options.value
+end

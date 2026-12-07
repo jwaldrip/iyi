@@ -1,0 +1,14 @@
+module app/greetings
+
+trait Greet
+  abstract def value : Int32
+end
+
+pub struct User
+end
+
+impl Greet for User
+  def value : Int32
+    7
+  end
+end

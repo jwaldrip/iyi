@@ -1,0 +1,15 @@
+module test/language/derive_macro/macro_test
+
+macro count_subs(t)
+  {{t.resolve.all_subclasses.size}}
+end
+
+class Base
+end
+
+class Leaf < Base
+end
+
+test "leaves the program-wide type questions to an ordinary macro" do
+  assert_eq 1, count_subs(Base)
+end
