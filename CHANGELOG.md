@@ -15,6 +15,13 @@
 
 ### Added
 
+- **Pull requests defer shared self-host mutation proofs to Linux.** The
+  darwin and Windows gates still run their checks and the proofs listed for
+  their host in `bench/selfhost_gates.hostproofs`. Their ledgers record each
+  proof left to Linux, and a job fails if Linux did not catch it. A manual
+  dispatch follows the same rule unless `every_proof_on_every_host` is set;
+  pushes and scheduled full runs prove everything on every host.
+
 - **The self-hosted compiler lowers checked multiplication of signed and
   unsigned integers.** It follows the hosted compiler's overflow checks and
   allows a negative result at the signed minimum; constant operands fold as

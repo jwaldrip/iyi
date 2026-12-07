@@ -25,6 +25,10 @@
 #     host, gate, verdict, label and target rows. MUTATION_GATE names the gate
 #     and defaults to the script's basename without .sh.
 #
+# Pull requests and dispatches without every_proof_on_every_host leave
+# unlisted darwin and Windows proofs to Linux. The ledger check fails if
+# Linux did not catch one. Pushes and scheduled full runs prove on every host.
+#
 # The check runs as a background job in its own process group. The file is
 # restored, and the copy aside removed, through traps on EXIT, INT and TERM,
 # so an interrupt never leaves a mutated source behind. The traps that were

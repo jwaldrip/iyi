@@ -219,10 +219,30 @@ actual_jobs = planner.parse_jobs((ROOT / ".github" / "workflows" / "iyi.yml").re
 check("the Windows shards wait for the oracle, not the Linux shards",
       actual_jobs["selfhost-windows"]["needs"] == ["plan", "selfhost-ir-oracle"],
       str(actual_jobs["selfhost-windows"]["needs"]))
-for selected in ("selfhost", "selfhost-windows", "selfhost-linux-arm64"):
+for selected in ("selfhost", "selfhost-windows", "selfhost-linux-arm64", "selfhost-proofs"):
     closed = planner.close_over_needs(actual_jobs, {selected})
-    check(f"selecting {selected} keeps the Linux shards and their oracle",
-          {"selfhost", "selfhost-ir-oracle"} <= closed, str(sorted(closed)))
+    check(f"selecting {selected} keeps the Linux shards, their oracle and proof ledger",
+          {"selfhost", "selfhost-ir-oracle", "selfhost-proofs"} <= closed, str(sorted(closed)))
+
+# The proof ledger follows the Linux shards even when a plan selects an
+# individual job, and stays out of plans that do not run those shards.
+bench_files = planner.bench_texts()
+for what, event, ref, files, ci_jobs, expected in [
+    ("a compiler pull request", "pull_request", "", ["src/compiler/compiler.iyi"], None, True),
+    ("a documentation pull request", "pull_request", "", ["README.md"], None, False),
+    ("a prelude pull request", "pull_request", "", ["src/iyi/string.iyi"], None, False),
+    ("a CI change selecting the Linux shards", "pull_request", "", [".github/workflows/iyi.yml"], {"selfhost"}, True),
+    ("a CI change selecting the proof check", "pull_request", "", [".github/workflows/iyi.yml"], {"selfhost-proofs"}, True),
+    ("a CI change selecting only the Mac shards", "pull_request", "", [".github/workflows/iyi.yml"], {"selfhost-darwin"}, False),
+    ("a push to master", "push", "refs/heads/master", [], None, True),
+    ("an editor tag", "push", "refs/tags/editor-v1.0.0", [], None, False),
+    ("a scheduled run", "schedule", "", [], None, True),
+    ("a manual dispatch", "workflow_dispatch", "", [], None, True),
+]:
+    chosen, why = planner.plan(actual_jobs, event, ref, files, bench_files, ci_jobs)
+    check(f"{what} selects the proof ledger exactly with the Linux shards",
+          ("selfhost" in chosen) == ("selfhost-proofs" in chosen) == expected,
+          f"{why}: {sorted(chosen)}")
 
 plan_text = actual_jobs["plan"]["text"]
 release_runner = re.search(r"^      darwin_runner: (.+)$", plan_text, re.M)

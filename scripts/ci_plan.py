@@ -83,12 +83,13 @@ FAST = ["build", "iyi", "stale-rg3", "compiler-specs", "stdlib-specs", "targets"
 # The self-host gates compile and check the compiler written in iyi
 # (`src/compiler/`), and the bench files and fixtures they read. A change to
 # any of those selects all four host jobs and the Linux oracle producer.
-SELFHOST = ["selfhost", "selfhost-ir-oracle", "selfhost-darwin", "selfhost-windows", "selfhost-linux-arm64"]
+SELFHOST = ["selfhost", "selfhost-ir-oracle", "selfhost-darwin", "selfhost-windows",
+            "selfhost-proofs", "selfhost-linux-arm64"]
 
 # Selecting the Windows shards used to select the Linux shards through `needs`.
-# Keep that coverage without making Windows wait for the shards, and select
-# the oracle whenever the Linux shards are selected.
-SELECT_WITH = {"selfhost-windows": ["selfhost"], "selfhost": ["selfhost-ir-oracle"]}
+# Keep that coverage without making Windows wait for the shards. Whenever the
+# Linux shards run, select their oracle and the cross-host proof ledger check.
+SELECT_WITH = {"selfhost-windows": ["selfhost"], "selfhost": ["selfhost-ir-oracle", "selfhost-proofs"]}
 
 # Changes to a stale input must exercise the same acceptance, gates and
 # fresh-runner audit on each native platform, even for a bench-only PR.
