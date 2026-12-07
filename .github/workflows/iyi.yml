@@ -87,6 +87,10 @@ on:
         description: "The darwin jobs on GitHub's macos-15, not the project's Mac runners"
         type: boolean
         default: false
+      seed_run:
+        description: "Workflow run supplying the self-built compiler seed"
+        type: string
+        default: ""
   schedule:
     # 02:17 UTC: off the hour, when every other scheduled workflow starts.
     - cron: "17 2 * * *"
@@ -6192,6 +6196,7 @@ jobs:
       - name: The self-host gates
         env:
           SELFHOST_ARTIFACT_DIR: ${{ runner.temp }}/selfhost-elf
+          IYI_FP_SEED_OUT: ${{ runner.temp }}/seed
           SELFHOST_GATE_LOGS: ${{ runner.temp }}/selfhost-gate-logs
           SELFHOST_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           # Two gates at a time, the second in a checkout of its own
@@ -6203,6 +6208,22 @@ jobs:
         run: |
           bindir="$("$LLVM_CONFIG" --bindir)"
           LLVM_MC="$bindir/llvm-mc" LLVM_OBJDUMP="$bindir/llvm-objdump" bash bench/selfhost_gates.sh --shard ${{ matrix.shard }}/9
+
+      - name: Locate the fixed point shard
+        id: seed_shard
+        run: |
+          seed=$(bash bench/selfhost_gates.sh --list | awk '$3 == "selfhost_fixed_point_exercise" { print $1 }')
+          test -n "$seed"
+          echo "owns=$([ "$seed" = '${{ matrix.shard }}' ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Preserve the fixed point seed
+        if: ${{ steps.seed_shard.outputs.owns == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iyi-seed-${{ env.SELFHOST_HOST }}
+          path: ${{ runner.temp }}/seed
+          if-no-files-found: error
+          retention-days: 30
 
       - name: Locate the AArch64 ELF artifact shard
         id: elf_shard
@@ -6312,6 +6333,7 @@ jobs:
       # gives en_US.UTF-8's, which puts `x_y.iyi` before `x.iyi`.
       - name: The self-host gates
         env:
+          IYI_FP_SEED_OUT: ${{ runner.temp }}/seed
           SELFHOST_GATE_LOGS: ${{ runner.temp }}/selfhost-gate-logs
           SELFHOST_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           # One gate at a time on darwin. GitHub's macos-15 has three cores
@@ -6324,6 +6346,24 @@ jobs:
           LC_ALL: C
         run: LLVM_CONFIG="$LLVM_STATIC/bin/llvm-config" LLVM_MC="$LLVM_STATIC/bin/llvm-mc" LLVM_OBJDUMP="$LLVM_STATIC/bin/llvm-objdump" bash bench/selfhost_gates.sh --shard ${{ matrix.shard }}/9
 
+      - name: Locate the fixed point shard
+        id: seed_shard
+        env:
+          LC_ALL: C
+        run: |
+          seed=$(bash bench/selfhost_gates.sh --list | awk '$3 == "selfhost_fixed_point_exercise" { print $1 }')
+          test -n "$seed"
+          echo "owns=$([ "$seed" = '${{ matrix.shard }}' ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+
+      - name: Preserve the fixed point seed
+        if: ${{ steps.seed_shard.outputs.owns == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: iyi-seed-${{ env.SELFHOST_HOST }}
+          path: ${{ runner.temp }}/seed
+          if-no-files-found: warn
+          retention-days: 30
+
       - name: Preserve complete compiler component logs
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -6332,6 +6372,58 @@ jobs:
           path: ${{ runner.temp }}/selfhost-gate-logs
           if-no-files-found: error
           retention-days: 7
+
+  selfbuilt:
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'selfbuilt') }}
+    permissions: {contents: read, actions: read, id-token: write}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {host: linux-x86_64, runner: ubuntu-24.04}
+          - {host: darwin-arm64, runner: macos-15}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    name: "iyi's tests on the compile tool the port built itself, ${{ matrix.host }}: no hosted compiler, and not iyi test"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # This checks the current runner before setup, so it runs every time instead of replaying an earlier proof.
+      - name: No Crystal and no hosted compiler here
+        run: |
+          if command -v crystal >/dev/null 2>&1; then
+            echo "crystal is on PATH" >&2
+            exit 1
+          fi
+          test ! -e .build/crystal
+          test ! -e .build/iyi
+          echo "no crystal on PATH, no .build/crystal, no .build/iyi"
+
+      # The seed is another run's artifact, fetched over the network and checked against its digest: not wrapped.
+      - name: The seed, from an earlier run
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          IYI_SEED_RUN: ${{ inputs.seed_run || vars.IYI_SEED_RUN || '' }}
+        run: python3 bench/seed_fetch.py --host ${{ matrix.host }} --out "$RUNNER_TEMP/seed"
+
+      - uses: jwaldrip/stoop@f2ab95ad580f942b5666125c54469ccce980796d # v0.6.1
+        with:
+          scope: selfbuilt-${{ matrix.host }}
+
+      # Reads the checkout and the seed, writes under RUNNER_TEMP, and opens no socket. macOS runs untraced.
+      # The outer shell execs the traced command and makes its script visible to the tree's reachability check.
+      - name: The branch's compile tool, built from the seed and by itself, then every test
+        run: |
+          bash -c 'exec stoop run -- bash bench/selfbuilt_tests.sh --seed "$1" --work "$2"' _ \
+            "$RUNNER_TEMP/seed/iyi-compile-native" "$RUNNER_TEMP/selfbuilt"
+
+      - name: Windows
+        if: matrix.host == 'linux-x86_64'
+        run: |
+          echo "EXCLUDED: windows-x86_64: selfbuilt covers Linux and macOS; a Windows seed is not published and named tests on a Windows-built tool are unproven"
 
   selfhost-windows:
     needs: [plan, selfhost-ir-oracle]
@@ -6543,7 +6635,7 @@ jobs:
             windows-native, windows-native-gates, windows-native-surfaces, windows-std,
             windows-std-platforms, windows-std-siblings, windows-gates, windows-compiler-specs,
             npm-recipe, wasi-run, wasm32-collector, wasm-freestanding, binary, clean-room, vscode, heap22, darwin-heap22, windows-heap22,
-            selfhost, selfhost-ir-oracle, selfhost-darwin, selfhost-windows, selfhost-linux-arm64, darwin-build]
+            selfhost, selfhost-ir-oracle, selfhost-darwin, selfhost-windows, selfhost-linux-arm64, selfbuilt, darwin-build]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
