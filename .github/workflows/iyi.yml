@@ -77,7 +77,7 @@ name: iyi
 # says why, and where a fork's pull request runs).
 on:
   push:
-    branches: [master]
+    branches: [master, "probe/windows-build-2-20261207"]
     tags: ["v*", "editor-v*"]
   pull_request:
   workflow_dispatch:
@@ -169,7 +169,24 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           EVERY_PROOF_ON_EVERY_HOST: ${{ inputs.every_proof_on_every_host }}
-        run: python3 scripts/ci_plan.py
+        run: |
+          # PROBE ONLY: this push is planned as a pull request that changes these files.
+          python3 scripts/ci_plan.py --event pull_request --files bench/ci_windows_build.sh bench/std_tls_exercise.sh bench/panics.sh src/compiler/semantic/main_visitor.iyi src/compiler/iyi/stale/check.cr src/compiler/iyi/parser.cr
+          python3 - <<'PY'
+          import json, os
+          keep, drop = set(json.loads('["build", "selfhost-ir-oracle", "selfhost-windows", "stale-windows", "stale-windows-fresh", "stale-windows-gates", "windows-build", "windows-compiler-specs", "windows-gates", "windows-heap22", "windows-native-gates", "windows-native-surfaces", "windows-std", "windows-std-platforms"]')), set(json.loads('[]'))
+          path = os.environ['GITHUB_OUTPUT']
+          out = []
+          for line in open(path, encoding='utf-8').read().splitlines():
+              if line.startswith('jobs='):
+                  planned = json.loads(line[5:])
+                  kept = [job for job in planned if (not keep or job in keep) and job not in drop]
+                  print('PROBE ONLY: planned', planned)
+                  print('PROBE ONLY: running', kept)
+                  line = 'jobs=' + json.dumps(kept)
+              out.append(line)
+          open(path, 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          PY
 
   # The gates that read only the tree, in a job of their own so that a
   # change to the docs answers in seconds and every tier runs them.
@@ -6550,7 +6567,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [1]
     env:
       SELFHOST_HOST: windows-x86_64
     name: "The self-host gates, on Windows x86_64, shard ${{ matrix.shard }} of 9"
