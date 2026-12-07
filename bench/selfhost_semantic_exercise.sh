@@ -1427,6 +1427,13 @@ prove_mutation "super lookup re-ranks declaration-ordered overloads" "$SEM_MAIN"
         end
       end' \
   -- check_super_order_diverge || status=1
+if ! mutation_ran; then
+  if ! "$WORK/dump_hosted$EXE" "$(native_path "$REPO/bench/fixtures/sem_expr_super_forward_overload.iyi")" --expr > "$WORK/super-oracle.ast" 2>/dev/null ||
+     ! grep -Fq 'target_def: choose: String' "$WORK/super-oracle.ast"; then
+    echo "INVALID: super lookup baseline did not select the expected target"
+    status=1
+  fi
+fi
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
 
 prove_mutation "ordinary lookup re-ranks declaration-ordered overloads" "$SEM_MAIN" \
@@ -1452,6 +1459,13 @@ prove_mutation "ordinary lookup re-ranks declaration-ordered overloads" "$SEM_MA
         ordered.insert(at, candidate)
       end' \
   -- check_ordinary_order_diverge || status=1
+if ! mutation_ran; then
+  if ! "$WORK/dump_hosted$EXE" "$(native_path "$REPO/bench/fixtures/sem_expr_ordinary_forward_overload.iyi")" --expr > "$WORK/ordinary-oracle.ast" 2>/dev/null ||
+     ! grep -Fq 'target_def: ordinary_choose: String' "$WORK/ordinary-oracle.ast"; then
+    echo "INVALID: ordinary lookup baseline did not select the expected target"
+    status=1
+  fi
+fi
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
 
 prove_mutation "union receiver multiple dispatch bypasses return type merge" "$SEM_MAIN" \

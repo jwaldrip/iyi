@@ -179,6 +179,10 @@ done
 echo "== 4. mutations: each must be caught by a check that fails on the mutated source"
 mut_run=0
 mut_caught=0
+mut_deferred=0
+record_mutation_result() {
+  if mutation_ran; then mut_caught=$((1 + mut_caught)); else mut_deferred=$((1 + mut_deferred)); fi
+}
 mut_limited=0
 
 check_typed_macro_fixture() {
@@ -220,34 +224,34 @@ elif [ "$HOST_ID" = darwin-arm64 ]; then
 mut_run=$((mut_run + 1))
 prove_mutation "a local def fails to stop macro lookup" "$REPO/src/compiler/semantic/top_level.iyi" \
   'return true if @defs.has_key?(call.name)' 'return true if false' \
-  -- check_typed_macro_fixture macro_def_shadows_toplevel && mut_caught=$((mut_caught + 1)) || status=1
+  -- check_typed_macro_fixture macro_def_shadows_toplevel && record_mutation_result || status=1
 
 mut_run=$((mut_run + 1))
 prove_mutation "macro overload ignores required argument count" "$REPO/src/compiler/semantic/top_level.iyi" \
   '    return false if named.nil? && call.args.size < min' '    nil' \
-  -- check_typed_macro_fixture macro_lookup_arity && mut_caught=$((mut_caught + 1)) || status=1
+  -- check_typed_macro_fixture macro_lookup_arity && record_mutation_result || status=1
 
 mut_run=$((mut_run + 1))
 prove_mutation "ancestor list loses its parents" "$REPO/src/compiler/semantic/macro_bindings.iyi" \
   '    owner.parents.each do |parent|
       add_ancestor(parent, facts)' '    owner.parents.each do |parent|
       nil' \
-  -- check_typed_macro_fixture macro_typenode_ancestors && mut_caught=$((mut_caught + 1)) || status=1
+  -- check_typed_macro_fixture macro_typenode_ancestors && record_mutation_result || status=1
 
 mut_run=$((mut_run + 1))
 prove_mutation "the enclosing type loses its methods" "$REPO/src/compiler/semantic/macro_bindings.iyi" \
   '      collect_methods(owner.as(ModuleType), facts.methods)' '      nil' \
-  -- check_typed_macro_fixture macro_typenode_ancestors && mut_caught=$((mut_caught + 1)) || status=1
+  -- check_typed_macro_fixture macro_typenode_ancestors && record_mutation_result || status=1
 
 mut_run=$((mut_run + 1))
 prove_mutation "ancestor methods are omitted" "$REPO/src/compiler/macros/methods.iyi" \
   '            ancestor.methods.each { |item| ancestor_facts.methods << item }' '            nil' \
-  -- check_typed_macro_fixture macro_typenode_ancestors && mut_caught=$((mut_caught + 1)) || status=1
+  -- check_typed_macro_fixture macro_typenode_ancestors && record_mutation_result || status=1
 
 mut_run=$((mut_run + 1))
 prove_mutation "typeof fails to restore local types" "$REPO/src/compiler/semantic/type_nodes.iyi" \
   '    visitor.vars[name] = t' '    nil' \
-  -- check_typed_macro_fixture macro_typeof_prelude && mut_caught=$((mut_caught + 1)) || status=1
+  -- check_typed_macro_fixture macro_typeof_prelude && record_mutation_result || status=1
 else
   while IFS= read -r mutation; do
     mut_limited=$((mut_limited + 1))
@@ -274,13 +278,17 @@ mut_run=$((mut_run + 1))
 if prove_mutation "the typed pipeline takes the host's flags for the target" "$COMPILER_SRC" \
     '    flags = MacroTargetFlags.for_triple(triple, @config.release ? ["release"] : [] of String)' \
     '    flags = MacroTargetFlags.host(@config.release ? ["release"] : [] of String)' -- check_target_flags; then
-  mut_caught=$((mut_caught + 1))
+  record_mutation_result
 else
   status=1
 fi
 
-echo "  Mutation summary: $mut_caught/$mut_run attempted caught; $mut_limited host-limited"
-if [ "$mut_caught" -ne "$mut_run" ]; then status=1; fi
+if [ "$mut_deferred" -gt 0 ]; then
+  echo "  Mutation summary: $mut_caught/$mut_run attempted caught; $mut_deferred left to $MUTATION_DEFER_TO; $mut_limited host-limited"
+else
+  echo "  Mutation summary: $mut_caught/$mut_run attempted caught; $mut_limited host-limited"
+fi
+if [ "$((mut_caught + mut_deferred))" -ne "$mut_run" ]; then status=1; fi
 
 echo
 if [ "$status" -eq 0 ]; then

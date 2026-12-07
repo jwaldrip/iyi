@@ -337,23 +337,27 @@ echo
 echo '== 4. Mutation proofs on every supported host'
 mutations=0
 caught=0
+deferred=0
+record_mutation_result() {
+  if mutation_ran; then caught=$((1 + caught)); else deferred=$((1 + deferred)); fi
+}
 prove_mutation 'an OR condition incorrectly narrows its left operand' \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
   '        @type_filters = TypeFilters.or_filters(cond_type_filters, else_type_filters)' \
   '        @type_filters = cond_type_filters' \
-  -- check_body_mutation 'check_choice(' 'Var (Item | Nil)' && caught=$((caught + 1)) || status=1
+  -- check_body_mutation 'check_choice(' 'Var (Item | Nil)' && record_mutation_result || status=1
 mutations=$((mutations + 1))
 prove_mutation 'a negated condition does not invert its filter' \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
   '      @type_filters = TypeFilters.invert(@type_filters)' \
   '      @type_filters = TypeFilters.invert(TypeFilters.invert(@type_filters))' \
-  -- check_body_mutation 'check_negation(' 'Var Nil' && caught=$((caught + 1)) || status=1
+  -- check_body_mutation 'check_negation(' 'Var Nil' && record_mutation_result || status=1
 mutations=$((mutations + 1))
 prove_mutation 'merging a non-nil union with Nil drops Nil' \
   "$REPO/src/compiler/types/merge.iyi" \
   '    if second.nil_type? && first.is_a?(UnionType) && union_includes?(first.as(UnionType), second)' \
   '    if second.nil_type? && first.is_a?(UnionType)' \
-  -- check_body_mutation 'check_merge(' 'If (Int32 | String | Nil)' && caught=$((caught + 1)) || status=1
+  -- check_body_mutation 'check_merge(' 'If (Int32 | String | Nil)' && record_mutation_result || status=1
 mutations=$((mutations + 1))
 prove_mutation 'revert lazy logical expansion and lose nested OR types' \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
@@ -371,32 +375,32 @@ prove_mutation 'revert lazy logical expansion and lose nested OR types' \
   '      @literal_expander.root = node
       tree = node.transform(@literal_expander)
       @literal_expander.root = nil' \
-  -- check_body_mutation 'check_nested(' 'Or (Bool | Item)' && caught=$((caught + 1)) || status=1
+  -- check_body_mutation 'check_nested(' 'Or (Bool | Item)' && record_mutation_result || status=1
 mutations=$((mutations + 1))
 prove_mutation 'an assignment that has no type keeps the type the local had' \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
   '        name = node.target.as(Var).name
         @vars.delete(name)' \
   '        name = node.target.as(Var).name' \
-  -- check_body_mutation 'check_dead_arm(' 'Var Leaf' && caught=$((caught + 1)) || status=1
+  -- check_body_mutation 'check_dead_arm(' 'Var Leaf' && record_mutation_result || status=1
 mutations=$((mutations + 1))
 prove_mutation 'an assignment that has no type in the then branch makes the merged local nilable' \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
   '          elsif then_unreachable || then_untyped.has_key?(name)' \
   '          elsif then_unreachable' \
-  -- check_body_mutation 'check_dead_then(' 'Var Item' && caught=$((caught + 1)) || status=1
+  -- check_body_mutation 'check_dead_then(' 'Var Item' && record_mutation_result || status=1
 mutations=$((mutations + 1))
 prove_mutation 'an assignment that has no type in the else branch makes the merged local nilable' \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
   '          elsif else_unreachable || else_untyped.has_key?(name)' \
   '          elsif else_unreachable' \
-  -- check_body_mutation 'check_dead_else(' 'Var Leaf' && caught=$((caught + 1)) || status=1
+  -- check_body_mutation 'check_dead_else(' 'Var Leaf' && record_mutation_result || status=1
 mutations=$((mutations + 1))
 prove_mutation 'an assignment of another local that has no type keeps this one from becoming nilable' \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
   '          elsif else_unreachable || else_untyped.has_key?(name)' \
   '          elsif else_unreachable || !else_untyped.empty?' \
-  -- check_body_mutation 'check_dead_other(' 'Var (Leaf | Nil)' && caught=$((caught + 1)) || status=1
+  -- check_body_mutation 'check_dead_other(' 'Var (Leaf | Nil)' && record_mutation_result || status=1
 mutations=$((mutations + 1))
 prove_mutation 'a local whose assignment in a loop has no type is gone after the loop' \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
@@ -404,20 +408,20 @@ prove_mutation 'a local whose assignment in a loop has no type is gone after the
           after_while[name] = bcv
         elsif wv' \
   '        elsif wv' \
-  -- check_body_mutation 'check_dead_loop(' 'Var Nil' && caught=$((caught + 1)) || status=1
+  -- check_body_mutation 'check_dead_loop(' 'Var Nil' && record_mutation_result || status=1
 mutations=$((mutations + 1))
 prove_mutation 'revert Union generic instantiation to an ordinary class instance' \
   "$REPO/src/compiler/types/type_system.iyi" \
   '    if generic_type == @program.types["Union"]?' \
   '    if false && generic_type == @program.types["Union"]?' \
-  -- check_type_mutation && caught=$((caught + 1)) || status=1
+  -- check_type_mutation && record_mutation_result || status=1
 mutations=$((mutations + 1))
 # lookup_arm_levels tells CallMatch.attempt the block was checked, so this line is the only block test on a call arm.
 prove_mutation 'a call arm takes a def that yields for a call without a block' \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
   '        next unless CallMatch.yields?(definition) == !call_node.block.nil?' \
   '        next unless true' \
-  -- check_body_mutation 'check_block_arm(' 'Call Int32' && caught=$((caught + 1)) || status=1
+  -- check_body_mutation 'check_block_arm(' 'Call Int32' && record_mutation_result || status=1
 mutations=$((mutations + 1))
 for field in entry-oracle entry-matched body-oracle body-matched; do
   case "$field" in
@@ -432,7 +436,8 @@ for field in entry-oracle entry-matched body-oracle body-matched; do
   mutations=$((mutations + 1))
 done
 echo "  mutations: $caught/$mutations caught"
-[ "$mutations" -eq 19 ] && [ "$caught" -eq 19 ] || status=1
+if [ "$deferred" -gt 0 ]; then echo "  $deferred mutations left to $MUTATION_DEFER_TO"; fi
+[ "$mutations" -eq 19 ] && [ "$((caught + deferred))" -eq 19 ] || status=1
 
 echo
 if [ "$status" -eq 0 ]; then

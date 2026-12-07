@@ -257,6 +257,7 @@ echo
 echo "== 3. Guarded mutation proofs: verifying the gate goes red when a file regresses"
 
 mutations_caught=0
+mutations_deferred=0
 mutations_run=0
 
 # A lower phase is a caught mutation only if the mutated input was refused
@@ -307,7 +308,11 @@ run_proof() {
     return
   fi
   if prove_mutation "$1" "$target" "$3" "$4" -- check_at_or_above_floor "$target" "$5" "$4"; then
-    mutations_caught=$((mutations_caught + 1))
+    if mutation_ran; then
+      mutations_caught=$((mutations_caught + 1))
+    else
+      mutations_deferred=$((mutations_deferred + 1))
+    fi
   else
     status=1
   fi
@@ -365,12 +370,20 @@ range_refusal_at_hosted() {
 mutations_run=$((mutations_run + 1))
 if prove_mutation "main code in a generic type's body finds the type's own parameters" "$REPO/src/compiler/semantic/main_visitor.iyi" \
      '      unbound_in(node, generic.as(GenericClassType).type_vars, outer)' '      unbound_in(node, [] of String, outer)' -- range_refusal_at_hosted; then
-  mutations_caught=$((mutations_caught + 1))
+  if mutation_ran; then
+    mutations_caught=$((mutations_caught + 1))
+  else
+    mutations_deferred=$((mutations_deferred + 1))
+  fi
 else
   status=1
 fi
-echo "  Mutation summary: $mutations_caught/$mutations_run regressions caught"
-if [ "$mutations_caught" -ne "$mutations_run" ]; then status=1; fi
+if [ "$mutations_deferred" -gt 0 ]; then
+  echo "  Mutation summary: $mutations_caught/$mutations_run regressions caught; $mutations_deferred left to $MUTATION_DEFER_TO"
+else
+  echo "  Mutation summary: $mutations_caught/$mutations_run regressions caught"
+fi
+if [ "$((mutations_caught + mutations_deferred))" -ne "$mutations_run" ]; then status=1; fi
 
 echo
 if [ "$status" -eq 0 ]; then

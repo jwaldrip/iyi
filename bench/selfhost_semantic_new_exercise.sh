@@ -171,30 +171,35 @@ check_new_diverge() {
 echo
 echo "== 3. Guarded mutation proofs (patch, rebuild, the gate must fail)"
 MUTATIONS_RUN=0
+MUTATIONS_DEFERRED=0
 
 prove_mutation "allocate's type not given the instance type" "$MAIN_VISITOR_FILE" \
   "          set_type(node, instance)" \
   "          set_type(node, sc)" \
   -- check_new_diverge || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "generated new drops its finalizer" "$NEW_FILE" \
   "  exps << If.new(RespondsTo.new(Var.new(\"_\"), \"finalize\"), Call.new(Path.global(\"GC\"), \"add_finalizer\", [Var.new(\"_\")] of ASTNode))" \
   "  exps << Nop.new" \
   -- check_new_diverge || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "generated new passes its arguments in the wrong order" "$NEW_FILE" \
   "      new_vars << passed" \
   "      new_vars.insert(0, passed)" \
   -- check_new_diverge || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "explicit initialize is left public" "$NEW_FILE" \
   "    if ex.original.visibility == Visibility::Public" \
   "    if false" \
   -- check_new_diverge || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 # The binding moved out of MainVisitor#restriction_type into ArgRestriction.lookup_bound, which
 # restriction_type now calls: the mutation follows the code that answers the question (the instance whose own
@@ -204,88 +209,106 @@ prove_mutation "a generic receiver does not bind its type parameters in a restri
   "    if false && node.is_a?(Path)" \
   -- check_new_diverge || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 prove_mutation "a generic class inherits its default new instead of owning one" "$NEW_FILE" \
   '  generic = type.is_a?(GenericClassType)' \
   '  generic = false' \
   -- check_new_diverge || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 prove_mutation "a generic receiver does not bind its type parameters in a lookup" "$MAIN_VISITOR_FILE" \
   $'if instance = receiver_instance(owner)\n      found = ArgRestriction.lookup_bound(type_node_system(@program), @current_type, node, instance)' \
   $'if instance = receiver_instance(owner)\n      found = LookupError.new("unbound")' \
   -- check_new_diverge || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "a generic receiver does not bind its type parameters in a restriction" "$MATCH_FILE" \
   "restriction = ArgRestriction.of_bound(ts, defining, arg, owner, bound, self_type)" \
   "restriction = ArgRestriction.of_bound(ts, defining, arg, nil, bound, self_type)" \
   -- check_new_diverge || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "a generic child copies initializers beyond the first ancestor" "$NEW_FILE" \
   '  inits = first_initializer_defs(type)' \
   '  inits = MethodLookup.all_defs(type, "initialize", [] of Def)' \
   -- check_new_diverge || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "the generated new methods are not redone after more declarations" "$NEW_FILE" \
   '  return if program.new_methods_epoch == program.shape_epoch && program.new_expansions.empty?' \
   '  return if program.new_methods_epoch >= 0_i64 && program.new_expansions.empty?' \
   -- check_cache_stale || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "a rerun's new takes the protected visibility define_new_methods gave its initialize" "$TOP_LEVEL_FILE" \
   '    return Visibility::Public if @defaulted_protected.includes?(initialize.node_id)' \
   '    return Visibility::Public if false' \
   -- check_cache_stale || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "the call-lookup levels are kept across a shape change" "$TOP_LEVEL_FILE" \
   '    if @arm_levels_epoch != @shape_epoch' \
   '    if @arm_levels_epoch < 0_i64' \
   -- check_cache_stale || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "adding a def does not change the shape" "$TOP_LEVEL_FILE" \
   $'  def add_def(a_def : Def) : Nil\n    @program.bump_shape\n' \
   $'  def add_def(a_def : Def) : Nil\n' \
   -- check_cache_stale || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "an impl's trait is instantiated in the parents without a shape change" "$TOP_LEVEL_FILE" \
   $'      parents[index] = hook.as(TypeHook).instantiate_type(generic, args)\n      bump_shape\n' \
   $'      parents[index] = hook.as(TypeHook).instantiate_type(generic, args)\n' \
   -- check_cache_stale || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "a file scope is looked up only by the name in the location" "$MAIN_VISITOR_FILE" \
   '      if imports.nil? || defs.nil?' \
   '      if false' \
   -- check_cache_stale || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "an imported def's owner is kept in the levels every file shares" "$MAIN_VISITOR_FILE" \
   '          levels = [scope_owner] of Type' \
   '          levels << scope_owner' \
   -- check_cache_stale || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "a second import of a called name is never asked for a match" "$MAIN_VISITOR_FILE" \
   '          chosen = resolve_import_clash(name, call.args, call, imported, other) if call.name == name' \
   '          chosen = imported if call.name == name' \
   -- check_cache_stale || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 prove_mutation "a generic instance's kept name is returned whatever its arguments are now" "$TYPES_FILE" \
   '              break if cached_args[i] != @type_args[i].devirtualize.arg_full_name' \
   '              break if false' \
   -- check_cache_stale || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+if ! mutation_ran; then MUTATIONS_DEFERRED=$((MUTATIONS_DEFERRED + 1)); fi
 
 echo "  $MUTATIONS_RUN mutation proofs run"
 
 echo
 if [ "$status" -eq 0 ]; then
-  echo "OK: the port's new methods agree with the hosted front end on every fixture and mutation is caught"
+  if [ "$MUTATIONS_DEFERRED" -gt 0 ]; then
+    echo "OK: the port's new methods agree with the hosted front end on every fixture; $((MUTATIONS_RUN - MUTATIONS_DEFERRED)) mutations caught here, $MUTATIONS_DEFERRED left to $MUTATION_DEFER_TO"
+  else
+    echo "OK: the port's new methods agree with the hosted front end on every fixture and mutation is caught"
+  fi
 else
   echo "FAILED: the port's new methods diverge from the hosted front end (see above)"
 fi

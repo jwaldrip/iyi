@@ -234,8 +234,8 @@ PY
 
 # A mutation is decisive only when a measured ratio crosses its ceiling, not
 # when a build, a result comparison or the noise check fails.
-check_pinned_allocator() {
-  local mut="$WORK/pin" name rc
+check_allocator_baseline() {
+  local mut="$WORK/pin"
   [ -f "$WORK/runtime.json" ] || return 2
   mkdir -p "$mut"
   "$PY" - "$WORK/runtime.json" "$mut/baseline.json" <<'PY' || return 2
@@ -250,6 +250,10 @@ PY
     cat "$mut/baseline.log"
     return 2
   fi
+}
+check_pinned_allocator() {
+  local mut="$WORK/pin" name rc
+  check_allocator_baseline || return $?
   if ! build "$IYI" "$SOURCE" "$mut/iyi-stage1" "$mut/stage1.log" --release; then cat "$mut/stage1.log"; return 2; fi
   : >"$mut/pairs.tsv"
   for name in arith fannkuch; do
@@ -532,6 +536,9 @@ echo "== 7. mutation proofs"
 if [ "$counters" -eq 1 ]; then
   prove_mutation "pinned allocator regresses runtime" "$REPO/src/compiler/native/regalloc.iyi" \
     $'  if choice.nil?\n    return true' $'  if choice.nil?\n    return false' -- check_pinned_allocator || fail "allocator mutation was not proven"
+  if ! mutation_ran; then
+    check_allocator_baseline || fail "allocator mutation baseline was not proven"
+  fi
 else
   host_limited "the allocator mutation proof is judged by ratios, which need cycle counts"
 fi

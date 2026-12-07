@@ -802,11 +802,16 @@ fi
 echo "== 5. mutation proofs"
 mut_checked=0
 mut_caught=0
+mut_deferred=0
 mut_limited=0
 prove_whole_mutation() {
   mut_checked=$((mut_checked + 1))
   if prove_mutation "$@"; then
-    mut_caught=$((mut_caught + 1))
+    if mutation_ran; then
+      mut_caught=$((mut_caught + 1))
+    else
+      mut_deferred=$((mut_deferred + 1))
+    fi
     return 0
   fi
   return 1
@@ -1202,7 +1207,11 @@ else
     '    return CallConv::C if @ir.target.msvc? && (name.starts_with?(".2A.") || name.starts_with?(".7E.")) # msvc-def-names' -- check_windows_hello bridge || status=1
   [ "$status" -eq 0 ] || fail "an x86_64 Windows run mutation was not caught"
 fi
-echo "mutation summary: $mut_caught/$mut_checked attempted caught; $mut_limited host-limited"
+if [ "$mut_deferred" -gt 0 ]; then
+  echo "mutation summary: $mut_caught/$mut_checked attempted caught; $mut_deferred left to $MUTATION_DEFER_TO; $mut_limited host-limited"
+else
+  echo "mutation summary: $mut_caught/$mut_checked attempted caught; $mut_limited host-limited"
+fi
 
 [ ! -e "$NATIVE_SIGNATURE_FAILURE_FILE" ] || fail "a native executable failed signature verification"
 echo
