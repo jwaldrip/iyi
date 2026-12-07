@@ -47,6 +47,7 @@
 #   IYI_FP_SRC=<path>    the fixed source path, a symlink to this checkout (default <work>/src; not on Windows)
 #   IYI_FP_WORK=<dir>    where the stages and samples are written, emptied first and kept (default: a fresh temporary
 #                        directory, removed at exit)
+#   IYI_FP_SEED_OUT=<dir> keep stage two and its metadata there when stages two and three are byte-identical
 #   IYI_FP_SAMPLES=0     skip the samples comparison
 #   IYI_FP_PROOF=0       skip the mutation proof
 #
@@ -291,6 +292,65 @@ stage 3 "$WORK/s2/$NAME"
 
 verdict=0
 compare "$WORK/s2/$NAME" "$WORK/s3/$NAME" || verdict=1
+
+if [ "$verdict" = 0 ] && [ -n "${IYI_FP_SEED_OUT:-}" ]; then
+  if [ -z "$PY" ]; then
+    echo "SEED NOT KEPT: Python is required" >&2
+    exit 2
+  fi
+  "$PY" - "$(native "$WORK/s2/$NAME")" "$(native "$WORK/s3/$NAME")" \
+    "$(native "$IYI_FP_SEED_OUT")" "$IYI_FP_SEED_OUT" "$HOST_ID" "$(native "$REPO")" \
+    "${GITHUB_RUN_ID:-}" "$(native "$WORK/s1/$NAME")" ${TARGET_ARGS[@]+"${TARGET_ARGS[@]}"} <<'PY' || exit 2
+import hashlib
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+import tempfile
+
+stage2, stage3, output, display_output, host, repo, run_id, tool, *target = sys.argv[1:]
+
+def hashes(path, algorithms):
+    digests = [hashlib.new(name) for name in algorithms]
+    with open(path, "rb") as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b""):
+            for digest in digests:
+                digest.update(chunk)
+    return [digest.hexdigest() for digest in digests]
+
+try:
+    commit = subprocess.check_output(["git", "-C", repo, "rev-parse", "HEAD"], text=True).strip()
+    os.makedirs(output, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=output) as temporary:
+        binary = os.path.join(temporary, "iyi-compile-native")
+        shutil.copy2(stage2, binary)
+        sha256, stage2_md5 = hashes(binary, ("sha256", "md5"))
+        (stage3_md5,) = hashes(stage3, ("md5",))
+        metadata = {
+            "host": host,
+            "commit": commit,
+            "run_id": run_id,
+            "sha256": sha256,
+            "bytes": os.path.getsize(binary),
+            "stage2_md5": stage2_md5,
+            "stage3_md5": stage3_md5,
+            "command": shlex.join([tool, "src/compiler/tools/compile_native.iyi", "-o", stage2]
+                                  + target + ["--pipeline", "typed", "--prelude", "--probe-phase"]),
+            "iyi_path": os.path.join(repo, "src"),
+        }
+        with open(os.path.join(temporary, "seed.json"), "w", encoding="utf-8") as destination:
+            json.dump(metadata, destination)
+            destination.write("\n")
+        os.replace(binary, os.path.join(output, "iyi-compile-native"))
+        os.replace(os.path.join(temporary, "seed.json"), os.path.join(output, "seed.json"))
+    print(f"seed: stage two kept at {display_output}/iyi-compile-native (sha256 {sha256})")
+except (OSError, subprocess.CalledProcessError) as error:
+    print(f"SEED NOT KEPT: {error}", file=sys.stderr)
+    sys.exit(2)
+PY
+fi
 
 if [ "$verdict" = 0 ] && [ -n "$SELF_SIZE" ] && [ "${IYI_FP_PROOF:-1}" != 0 ]; then
   echo "== mutation proof: every executable the compiler writes ends with the running compiler's size"

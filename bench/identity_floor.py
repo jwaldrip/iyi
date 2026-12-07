@@ -111,6 +111,9 @@ ALLOWED_PATHS: list[tuple[str, str]] = [
 
 # Lines that name Crystal legitimately inside a file that is otherwise iyi's.
 ALLOWED_LINES: list[tuple[str, str]] = [
+    (r"^      - name: No Crystal and no hosted compiler here$", "the self-built job names the other compiler it excludes"),
+    (r"^          if command -v crystal >/dev/null 2>&1; then$", "the self-built job checks for the other compiler on PATH"),
+    (r'^            echo "crystal is on PATH" >&2$', "the self-built job reports the other compiler on PATH"),
     (r"--crystal", "the compatibility mode's own flag"),
     (r"Crystal library effects are not classified", "stale testing refusal reason for crystal compatibility mode"),
     (r"shared Crystal entrypoint for stale gates|native Crystal launcher", "the Crystal launcher (bin/crystal) a stale gate or spec must start, named as the program it runs"),
