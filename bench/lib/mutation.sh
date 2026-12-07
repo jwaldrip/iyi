@@ -18,6 +18,12 @@
 #   - MUTATION_SKIP=1 in the environment -> no file is touched, prints
 #     "    NOT RUN (MUTATION_SKIP=1, ...): <label>", returns 1. A gate run that
 #     way shows its fixtures quickly and always ends red.
+#   - MUTATION_DEFER_TO=<host> leaves proofs to that host unless this host
+#     and gate list the label (or *) in bench/selfhost_gates.hostproofs.
+#     The patch must still change the temporary file; the source is untouched.
+#   - MUTATION_LEDGER=<file> records caught and deferred proofs as tab-separated
+#     host, gate, verdict, label and target rows. MUTATION_GATE names the gate
+#     and defaults to the script's basename without .sh.
 #
 # The check runs as a background job in its own process group. The file is
 # restored, and the copy aside removed, through traps on EXIT, INT and TERM,
@@ -36,6 +42,39 @@ _PM_MONITOR=0
 _PM_SAVED_EXIT=""
 _PM_SAVED_INT=""
 _PM_SAVED_TERM=""
+_PM_DEFAULT_GATE="${0##*/}"
+_PM_DEFAULT_GATE="${_PM_DEFAULT_GATE%.sh}"
+_PM_PROOFS_KEY=""
+_PM_HOST_PROOFS=""
+
+# The list is read once for a host and gate, not once for every proof.
+mutation_defers() {
+  [ -n "${MUTATION_DEFER_TO:-}" ] && [ -n "${HOST_ID:-}" ] &&
+    [ "$MUTATION_DEFER_TO" != "$HOST_ID" ] || return 1
+  local gate="${MUTATION_GATE:-$_PM_DEFAULT_GATE}" key list
+  key="$HOST_ID"$'\t'"$gate"
+  if [ "$key" != "$_PM_PROOFS_KEY" ]; then
+    list="${BASH_SOURCE[0]%/*}/../selfhost_gates.hostproofs"
+    [ -r "$list" ] || return 1
+    _PM_HOST_PROOFS="$(awk -F '\t' -v host="$HOST_ID" -v gate="$gate" \
+      '$0 !~ /^#/ && $1 == host && $2 == gate { sub(/\r$/, "", $3); print $3 }' "$list")" || return 1
+    _PM_PROOFS_KEY="$key"
+  fi
+  case $'\n'"$_PM_HOST_PROOFS"$'\n' in
+    *$'\n'"$1"$'\n'*|*$'\n''*'$'\n'*) return 1 ;;
+  esac
+  return 0
+}
+
+# Record only proofs that were caught or left to another host.
+mutation_record() {
+  [ -n "${MUTATION_LEDGER:-}" ] || return 0
+  local target="-"
+  [ "$1" != deferred ] || target="$MUTATION_DEFER_TO"
+  printf '%s\t%s\t%s\t%s\t%s\n' "${HOST_ID:-}" \
+    "${MUTATION_GATE:-$_PM_DEFAULT_GATE}" "$1" "$2" "$target" >> "$MUTATION_LEDGER"
+}
+
 
 _prove_mutation_restore() {
   if [ -n "$_PM_CHILD" ]; then
@@ -138,6 +177,13 @@ _prove_mutation_run() {
     exit 3
   fi
 
+  if mutation_defers "$label"; then
+    rm -f "$patched"
+    echo "    deferred to $MUTATION_DEFER_TO: $label"
+    mutation_record deferred "$label"
+    return $?
+  fi
+
   backup="$(mktemp)"
   cp "$file" "$backup"
   log="$(mktemp)"
@@ -160,6 +206,10 @@ _prove_mutation_run() {
 
   if [ "$rc" -eq 1 ]; then
     echo "    caught: $label"
+    if ! mutation_record caught "$label"; then
+      rm -f "$log"
+      return 1
+    fi
     awk '/^decisive: / { print "      " $0; exit }' "$log"
     rm -f "$log"
     return 0

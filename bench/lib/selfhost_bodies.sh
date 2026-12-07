@@ -83,7 +83,7 @@ body_prove() {
   local prover="$1"
   shift
   local original=("$@")
-  if [ "${MUTATION_SKIP:-0}" = 1 ]; then
+  if [ "${MUTATION_SKIP:-0}" = 1 ] || mutation_defers "${original[0]}"; then
     "$prover" "${original[@]}"
     return $?
   fi
