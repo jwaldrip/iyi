@@ -1,4 +1,4 @@
-module dep
+module app/dep
 
 pub struct Dog
   def initialize
