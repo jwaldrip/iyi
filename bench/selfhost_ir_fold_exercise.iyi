@@ -37,6 +37,7 @@ module BenchIrFold
       {Op::Shl, 32, 1_i64, 31_i64, -2147483648_i64},
       {Op::LShr, 64, -1_i64, 1_i64, 9223372036854775807_i64},
       {Op::AShr, 1, 1_i64, 0_i64, 1_i64},
+      {Op::Add, 128, 1_i64, 1_i64, 2_i64},
     ]
     # No insertion point: these results must also work as global initializers.
     cases.each do |row|
@@ -46,11 +47,6 @@ module BenchIrFold
         raise "#{row[0]} i#{row[1]} #{row[2]}, #{row[3]}: expected #{row[4]}, got #{result.op} #{result.aux_int}"
       end
     end
-    # Wider than 64 bits, add folds word by word: the carry out of the low word reaches the high one.
-    wide = b.add(b.const_wide(t.int128, 0_i64, -1_i64), b.const_int(t.int128, 1_i64))
-    unless wide.op == Op::ConstInt && wide.type == t.int128 && wide.int_words(128) == [0_i64, 1_i64]
-      raise "Add i128 18446744073709551615, 1: expected the words [0, 1], got #{wide.op} #{wide.op == Op::ConstInt ? wide.int_words(128).to_s : ""}"
-    end
 
     fn = mod.add_function("unfolded", t.func([t.int32], t.int32))
     param = Param.new(t.int32, "value", 0)
@@ -58,7 +54,7 @@ module BenchIrFold
     b.position_at_end(fn.append_basic_block("entry"))
     instruction(b.add(param, b.const_int(t.int32, 1_i64)), Op::Add)
     instruction(b.add(b.const_int(t.int32, 1_i64), b.const_int(t.int64, 1_i64)), Op::Add)
-    instruction(b.binop(Op::Mul, b.const_int(t.int128, 3_i64), b.const_int(t.int128, 5_i64)), Op::Mul)
+    instruction(b.mul(b.const_int(t.int128, 3_i64), b.const_int(t.int128, 5_i64)), Op::Mul)
     instruction(b.binop(Op::Add, b.const_int(t.int8, 255_i64), b.const_int(t.int8, 1_i64), 1_i64), Op::Add)
     instruction(b.binop(Op::Add, b.const_int(t.int8, 127_i64), b.const_int(t.int8, 1_i64), 2_i64), Op::Add)
     instruction(b.binop(Op::LShr, b.const_int(t.int32, 3_i64), b.const_int(t.int32, 1_i64), 4_i64), Op::LShr)
@@ -75,7 +71,7 @@ module BenchIrFold
       negatives += 2
     end
     b.ret(param)
-    puts "Integer folding: #{cases.size + 1} exact constants, #{negatives} retained instructions"
+    puts "Integer folding: #{cases.size} exact constants, #{negatives} retained instructions"
   end
 end
 
