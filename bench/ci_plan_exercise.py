@@ -39,6 +39,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
+import time
+import http.client
+import http.server
 import urllib.error
 import urllib.parse
 from collections import Counter
@@ -340,10 +344,11 @@ PORT_INPUT = re.compile(
 STEP_TEST_INPUT = re.compile(r"(?:^|\s)[\"']?(?:\./)?test[/\\]")
 
 
-def fast_port_violations(jobs, bench, sources, make_text=None):
-    """V2: the fast tier must not read the port or iyi's own tests."""
+def fast_port_violations(jobs, bench, sources, make_text=None, readers=None):
+    """Find unlisted readers of the port or iyi's own tests."""
     reach = planner.Reach(jobs, bench)
-    fast = (set(planner.FAST) - {"docs", "format"}) & set(jobs)
+    fast = ((set(planner.FAST) - {"docs", "format"}) if readers is None
+            else (set(jobs) - set(readers) - planner.NOT_PLANNED)) & set(jobs)
     violations = []
 
     def scan(label, text, step=False):
@@ -385,6 +390,51 @@ def fast_port_violations(jobs, bench, sources, make_text=None):
     return violations
 
 
+def documentation_violations(jobs, bench, paths):
+    # Python docstrings name related scripts but do not execute them. Strip
+    # those before walking the same caller graph the planner uses.
+    cleaned = {}
+    for name, text in bench.items():
+        if name.endswith(".py"):
+            try:
+                parsed = ast.parse(text)
+                lines = text.splitlines(keepends=True)
+                for node in ast.walk(parsed):
+                    if (isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef))
+                            and node.body and isinstance(node.body[0], ast.Expr)
+                            and isinstance(node.body[0].value, ast.Constant)
+                            and isinstance(node.body[0].value.value, str)):
+                        doc = node.body[0]
+                        lines[doc.lineno - 1:doc.end_lineno] = ["\n"] * (doc.end_lineno - doc.lineno + 1)
+                text = "".join(lines)
+            except SyntaxError:
+                pass
+        cleaned[name] = text
+    if not paths:
+        return []
+    reach = planner.Reach(jobs, cleaned)
+    pattern = re.compile(r"(?<![A-Za-z0-9_./-])(?:"
+                         + "|".join(re.escape(path) for path in sorted(paths, key=len, reverse=True))
+                         + r")(?![A-Za-z0-9_./-])")
+    cache = {}
+    violations = []
+    for job, steps in reach.jobs.items():
+        if job == "docs":
+            continue
+        texts = [(f"steps:{job}", steps)]
+        texts += [(name, reach.scripts[name]) for name in script_paths(reach, job) if name in reach.scripts]
+        for name, text in texts:
+            if name not in cache:
+                if name == "selfhost_formatter_exercise.sh":
+                    # This path is passed to the planner, not read from disk.
+                    text = "\n".join(line for line in text.splitlines() if line.strip() != 'outside = "README.md"')
+                cache[name] = set(pattern.findall(text))
+            for path in cache[name]:
+                if job != "vscode" or not path.startswith("editors/vscode/"):
+                    violations.append(f"{path}: {job}, {name}")
+    return violations
+
+
 real_bench = planner.bench_texts()
 for event in ("push", "schedule"):
     selected, reason = planner.plan(actual_jobs, event, "refs/heads/master", [], real_bench)
@@ -402,6 +452,23 @@ check("V2: the fast tier does not read the port or iyi tests", not v2, "\n".join
 
 def probe_jobs(command):
     return planner.parse_jobs("jobs:\n  iyi:\n    steps:\n      - run: " + command + "\n")
+
+
+all_port = fast_port_violations(actual_jobs, real_bench, (), readers=planner.PORT_READERS)
+check("every job outside the declared port readers avoids the port and its tests", not all_port, "\n".join(all_port))
+tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=ROOT).decode("utf-8").split("\0")
+doc_paths = [path for path in tracked if path and planner.is_doc(path)
+             and not path.startswith(("src/", "bench/")) and path not in planner.UNCLASSIFIED_DOCS]
+doc_reads = documentation_violations(actual_jobs, real_bench, doc_paths)
+check("classified documentation is not read by other jobs or their scripts", not doc_reads, "\n".join(doc_reads))
+check("the documentation guard detects a direct non-docs reader",
+      bool(documentation_violations(probe_jobs("cat README.md"), {}, ["README.md"])))
+check("the documentation guard detects a non-docs reader through a script",
+      bool(documentation_violations(probe_jobs("bash bench/reader.sh"), {"reader.sh": "cat README.md\n"},
+                                    ["README.md"])))
+check("the port guard detects a non-fast unlisted reader",
+      bool(fast_port_violations(probe_jobs("./bin/iyi build src/compiler/x.iyi"), {}, (),
+                                readers=planner.PORT_READERS)))
 
 
 gate_name = "selfhost_" + "x_exercise.sh"
@@ -506,14 +573,8 @@ producer_assignment = next(node for node in ast.parse(verdict_python).body
                            if isinstance(node, ast.Assign)
                            and any(isinstance(target, ast.Name) and target.id == "producers" for target in node.targets))
 verdict_producers = ast.literal_eval(producer_assignment.value)
-workflow_producers = {}
-for consumer, job in actual_jobs.items():
-    if consumer in planner.NOT_PLANNED:
-        continue
-    for producer in job["needs"]:
-        if producer not in planner.NOT_PLANNED:
-            workflow_producers.setdefault(producer, set()).add(consumer)
-check("the verdict's producer map matches the workflow's actual needs",
+workflow_producers = planner.producer_map(actual_jobs)
+check("the planner and verdict producer map match the workflow's actual needs",
       verdict_producers == workflow_producers, (verdict_producers, workflow_producers))
 
 
@@ -1237,7 +1298,7 @@ class FakeHistory:
         elif "/workflows/" in path and path.endswith("/runs"):
             runs = [self.runs[rid] for rid in self.included]
             data = {"total_count": len(runs), "workflow_runs": runs}
-        elif "/attempts/1/jobs" in path:
+        elif "/attempts/1/jobs" in path or (path.endswith("/jobs") and query.get("filter") == ["all"]):
             rid = path.split("/runs/")[1].split("/")[0]
             page = int(query.get("page", ["1"])[0]) - 1
             data = self.pages[rid][page]
@@ -1259,6 +1320,7 @@ with tempfile.TemporaryDirectory() as directory:
     git = FixtureGit(directory)
     base = git.commit(None, {".github/workflows/iyi.yml": "trusted workflow\n",
                              "scripts/ci_plan.py": "trusted planner\n", "README.md": "base\n",
+                             ".gitattributes": "*.sh text eol=lf\n",
                              "bench/selfhost_gates.sh": "dealer\n",
                              "bench/selfhost_gates.weights": "native_link_exercise 100\n",
                              "bench/selfhost_gates.memory": "native_link_exercise 100\n",
@@ -1272,6 +1334,148 @@ with tempfile.TemporaryDirectory() as directory:
 
     def fixture(included=(middle_id,)):
         return FakeHistory(git, base, heads, head3, merge, included)
+
+    def delta_fixture(path):
+        changed = git.commit(head2, {path: "changed input\n"})
+        changed_merge = git.merge(base, changed)
+        fake = fixture()
+        fake.current_head, fake.current_merge = changed, changed_merge
+        fake.context["sha"] = changed_merge
+        fake.event["before"], fake.event["after"] = head2, changed
+        fake.event["pull_request"]["head"]["sha"] = changed
+        fake.current["head_sha"] = changed
+        return fake
+
+    all_jobs = set(actual_jobs) - planner.NOT_PLANNED
+    def changed_reach(path):
+        if hasattr(planner, "remembered_reach"):
+            return planner.remembered_reach(actual_jobs, real_bench, [path])
+        return planner.plan(actual_jobs, "pull_request", "refs/pull/309/merge", [path], real_bench)[0]
+
+    for path in ("Makefile.win", "src/std/string.iyi", ".gitattributes", "test/.gitattributes",
+                 "src/compiler/PIPELINE.md", "new-input"):
+        check(f"input classification: {path} invalidates every unit", changed_reach(path) == all_jobs,
+              sorted(all_jobs - changed_reach(path)))
+    floor = changed_reach("bench/dependency_floor.sh")
+    check("input classification: a floor reruns its readers only",
+          floor == {"darwin", "docs", "samples-surfaces", "windows-native"}, sorted(floor))
+    check("input classification: README reruns only docs", changed_reach("README.md") == {"docs"},
+          sorted(changed_reach("README.md")))
+    port = changed_reach("src/compiler/parser.iyi")
+    check("input classification: port readers run while unrelated fast jobs carry",
+          set(planner.SELFHOST) | {"docs", "format", "windows-gates"} <= port
+          and not port & (set(planner.FAST) - {"docs", "format"}), sorted(port))
+    check("input classification: markdown under test reaches the port readers",
+          changed_reach("test/notes.md") == port, sorted(changed_reach("test/notes.md")))
+    producer = changed_reach("bench/concurrency_exercise.iyi")
+    check("input classification: a changed producer reruns all of its consumers",
+          {"cross-objects", "cross-run", "windows-probe", "windows-collector", "windows-runtime",
+           "wasi-run"} <= producer, sorted(producer))
+    out = delta_fixture("Makefile.win").lookup(baseline={"selfhost-windows"})
+    check("a Makefile.win delta reruns all nine Windows legs",
+          all("reason" in row for row in out["units"].values()), out)
+    out = delta_fixture("src/std/string.iyi").lookup(baseline=pass_baseline)
+    check("a src/std delta carries no previous unit",
+          all("reason" in row for row in out["units"].values()), out)
+    out = delta_fixture(".gitattributes").lookup(baseline=pass_baseline)
+    check("a root .gitattributes change rejects the historical anchor",
+          all("reason" in row for row in out["units"].values()) and out["stop_reason"] == "protected-change", out)
+    out = delta_fixture("nested/.gitattributes").lookup(baseline=pass_baseline)
+    check("a nested .gitattributes change rejects the historical anchor",
+          all("reason" in row for row in out["units"].values()) and out["stop_reason"] == "protected-change", out)
+    out = delta_fixture("src/compiler/PIPELINE.md").lookup(baseline=pass_baseline)
+    check("a compiler documentation delta carries no previous unit",
+          all("reason" in row for row in out["units"].values()), out)
+    for path, label in (("bench/dependency_floor.sh", "floor"), ("README.md", "README")):
+        out = delta_fixture(path).lookup(baseline=pass_baseline | {"docs"})
+        check(f"a {label} delta reruns its docs reader and carries an unaffected Linux leg",
+              "reason" in out["units"]["docs"]
+              and out["units"]["selfhost[5/9]"].get("run_id") == int(middle_id), out)
+    out = delta_fixture("src/compiler/parser.iyi").lookup(baseline=pass_baseline | {"iyi"})
+    check("a port delta reruns self-host legs while preserving an unaffected fast pass",
+          "reason" in out["units"]["selfhost[5/9]"]
+          and out["units"]["build"].get("run_id") == int(middle_id), out)
+
+    def newer_attempt(status, conclusion, rerun=False):
+        fake = fixture((recent_id, middle_id))
+        plan_row = fake.plan_row(recent_id)
+        row = copy.deepcopy(fake.job(recent_id, 146489420260))
+        row.update(status=status, conclusion=conclusion)
+        rows = [plan_row, row]
+        if rerun:
+            second = copy.deepcopy(row)
+            second.update(id=199998, run_attempt=2, status="completed", conclusion="success")
+            rows.append(second)
+        fake.pages[recent_id] = [{"total_count": len(rows), "jobs": rows}]
+        fake.runs[recent_id].update(status="completed" if rerun else "in_progress",
+                                    run_attempt=2 if rerun else 1)
+        return fake.lookup(baseline={"selfhost"})
+
+    for label, status, conclusion, rerun, blocked in [
+        ("a later successful rerun cannot erase the earlier failure", "completed", "failure", True, True),
+        ("an in-progress newer run's failed leg blocks an older pass", "completed", "failure", False, True),
+        ("an in-progress newer run's running leg permits an older pass", "in_progress", None, False, False),
+    ]:
+        out = newer_attempt(status, conclusion, rerun)
+        row = out["units"]["selfhost[5/9]"]
+        check(label, row.get("reason") == "newer-failure" if blocked else row.get("run_id") == int(middle_id), row)
+
+    served = []
+
+    class BrokenHistoryHandler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            served.append(self.path)
+            slow = self.path == "/slow"
+            self.send_response(200)
+            self.send_header("X-RateLimit-Remaining", "900")
+            self.send_header("Content-Length" if slow else "Transfer-Encoding", "20" if slow else "chunked")
+            self.end_headers()
+            try:
+                if slow:
+                    for _ in range(20):
+                        self.wfile.write(b"x")
+                        self.wfile.flush()
+                        time.sleep(0.08)
+                else:
+                    self.wfile.write(b'A\r\n{"jobs":')
+                    self.wfile.flush()
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+
+        def log_message(self, *args):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), BrokenHistoryHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        for kind in ("truncated", "slow"):
+            fake = fixture()
+            fixture_get = fake.get
+            transport = planner.PassTransport("fixture-token")
+            url = f"http://127.0.0.1:{server.server_port}/{kind}"
+            def broken_get(target, timeout, limit):
+                if f"/runs/{middle_id}/" in target and "/jobs" in target:
+                    return transport.get(url, timeout, limit)
+                return fixture_get(target, timeout, limit)
+            fake.get = broken_get
+            start = time.monotonic()
+            try:
+                out = fake.lookup(deadline_seconds=0.5)
+                elapsed = time.monotonic() - start
+                baseline = all("reason" in row for row in out["units"].values())
+                for mode in ("shadow", "on"):
+                    composed = planner.compose_passes(pass_baseline, actual_jobs, out, mode)
+                    baseline &= set(composed["jobs"]) == pass_baseline and result_test(composed).returncode == 0
+                ok = (f"/{kind}" in served and baseline
+                      and (kind != "slow" or (out["stop_reason"] == "deadline" and elapsed < 1.2)))
+                detail = (out["stop_reason"], round(elapsed, 3), served)
+            except Exception as error:
+                ok, detail = False, repr(error)
+            check(f"{kind} history body leaves a passing baseline plan within the deadline", ok, detail)
+    finally:
+        server.shutdown()
+        server.server_close()
 
     fake = fixture()
     out = fake.lookup()
@@ -1411,6 +1615,19 @@ with tempfile.TemporaryDirectory() as directory:
             outcomes[flag] = ({key: json.loads(entries[key]) for key in
                                ("baseline_jobs", "jobs", *planner.SHARD_OUTPUTS.values(), "verdict")},
                               text.getvalue(), summary_path.read_text(encoding="utf-8"), errors.getvalue())
+        def truncated_files(*args):
+            raise http.client.IncompleteRead(b"", 10)
+        planner.pull_request_files = truncated_files
+        output_path.write_text("", encoding="utf-8")
+        text, errors = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(text), contextlib.redirect_stderr(errors):
+            planner.main()
+        entries = dict(line.split("=", 1) for line in output_path.read_text(encoding="utf-8").splitlines())
+        full = {key: json.loads(entries[key]) for key in
+                ("baseline_jobs", "jobs", *planner.SHARD_OUTPUTS.values(), "verdict")}
+        check("a truncated pull-request file response leaves a passing full plan",
+              set(full["jobs"]) == all_jobs and result_test(full).returncode == 0
+              and "could not read pull request files" in errors.getvalue(), (full, errors.getvalue()))
     finally:
         planner.pass_record, planner.PassTransport, planner.pull_request_files, planner.remembered_passes = saved_functions
         sys.argv = saved_argv
@@ -1505,6 +1722,9 @@ with tempfile.TemporaryDirectory() as directory:
             pass
 
         def read(self, limit):
+            if getattr(self, "read_done", False):
+                return b""
+            self.read_done = True
             return b"fixture log"
 
     observed = {}
@@ -1531,6 +1751,44 @@ with tempfile.TemporaryDirectory() as directory:
     check("a signed log redirect never receives the GitHub token",
           observed == {"api_token": True, "redirect_token": False, "timeout": 4}
           and body == b"fixture log" and headers["X-RateLimit-Remaining"] == "900", observed)
+
+    class RedirectBody:
+        closed = False
+
+        def close(self):
+            self.closed = True
+
+        def read(self):
+            raise AssertionError("redirect body must not be drained")
+
+    class RedirectParent:
+        called = False
+
+        def open(self, request, timeout):
+            self.called = True
+            self.timeout = timeout
+            self.token = request.has_header("Authorization")
+            return "redirected"
+
+    redirect = planner._PassRedirect(time.monotonic() + 1)
+    redirect.parent = RedirectParent()
+    request = urllib.request.Request("https://api.github.com/log")
+    request.add_unredirected_header("Authorization", "Bearer fixture-token")
+    body = RedirectBody()
+    redirected = redirect.http_error_302(request, body, 302, "found",
+                                         {"location": "https://storage.example.invalid/log"})
+    check("a redirect spends only remaining time and does not drain or forward credentials",
+          redirected == "redirected" and body.closed and 0 < redirect.parent.timeout <= 1
+          and not redirect.parent.token)
+    expired = planner._PassRedirect(time.monotonic() - 1)
+    expired.parent = RedirectParent()
+    try:
+        expired.http_error_302(request, RedirectBody(), 302, "found",
+                               {"location": "https://storage.example.invalid/log"})
+        deadline_stopped = False
+    except planner.PassFatal as error:
+        deadline_stopped = str(error) == "deadline" and not expired.parent.called
+    check("an expired redirect deadline stops before the next request", deadline_stopped)
 
     def refused(label, mutate, expected=None):
         fake = fixture()
@@ -1593,7 +1851,7 @@ with tempfile.TemporaryDirectory() as directory:
             "source-merge-parents")
     for fault in (401, 403, 429, "timeout"):
         refused(f"history failure {fault} discards credits",
-                lambda f, fault=fault: f.faults.update({"/attempts/1/jobs": fault}))
+                lambda f, fault=fault: f.faults.update({"/jobs?filter=all": fault}))
     fake = fixture()
     out = fake.lookup(request_budget=4)
     check("the exact request budget fails wide", out["requests"] == 4
@@ -1606,7 +1864,7 @@ with tempfile.TemporaryDirectory() as directory:
         fake.pages[recent_id] = [{"total_count": 2, "jobs": [plan_row, success]}]
         fake.runs[recent_id].update(status="completed", conclusion="cancelled")
         if fault != "budget":
-            fake.faults[f"/runs/{middle_id}/attempts/1/jobs"] = fault
+            fake.faults[f"/runs/{middle_id}/jobs?filter=all"] = fault
         out = fake.lookup(request_budget=4 if fault == "budget" else 14)
         check(f"{fault} after a tentative credit discards it",
               all("reason" in unit for unit in out["units"].values())
@@ -1671,6 +1929,21 @@ with tempfile.TemporaryDirectory() as directory:
     check("a malicious old planner is rejected before its fabricated clean log",
           out["stop_reason"] == "protected-change" and out["requests"] == 2
           and not any("/jobs" in url for url in fake.urls), out)
+
+    bad_head = git.commit(head1, {"nested/.gitattributes": "* -text\n"})
+    clean_head = git.commit(bad_head, {"nested/.gitattributes": None})
+    fixed_head = git.commit(clean_head, {"later.md": "later\n"})
+    bad_merge = git.merge(base, fixed_head)
+    fake = fixture()
+    fake.current_head, fake.current_merge = fixed_head, bad_merge
+    fake.context["sha"] = bad_merge
+    fake.event["before"], fake.event["after"] = clean_head, fixed_head
+    fake.event["pull_request"]["head"]["sha"] = fixed_head
+    fake.current["head_sha"] = fixed_head
+    fake.runs[middle_id]["head_sha"] = bad_head
+    out = fake.lookup()
+    check("a source with changed nested attributes cannot supply a pass after they are restored",
+          out["stop_reason"] == "protected-change" and not any("/jobs" in url for url in fake.urls), out)
 
     advanced = git.commit(base, {".github/workflows/iyi.yml": "changed upstream workflow\n"})
     advanced_merge = git.merge(advanced, head3)

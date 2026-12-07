@@ -56,10 +56,12 @@ JSON list, `jobs=`, when that is set.
 """
 import argparse
 import fnmatch
+import http.client
 import itertools
 import json
 import os
 import subprocess
+import string
 import re
 import sys
 import time
@@ -106,6 +108,11 @@ PORT_ONLY = {
     "the compiler written in iyi": lambda p: p.startswith("src/compiler/") and p.endswith((".iyi", ".ir")),
     "iyi's own tests": lambda p: p.startswith("test/"),
 }
+
+# The conservative reach scan also reaches doc_numbers.py from Windows measurements.
+PORT_READERS = set(SELFHOST) | {"format", "docs", "windows-gates"}
+# measured_numbers.py reads these on Windows as well as in the docs job.
+UNCLASSIFIED_DOCS = {"AI_FIRST.md", "BENCHMARKS.md", "GC_DESIGN.md", "SPEC.md"}
 
 # These jobs read paths beyond the bench scripts their steps reach.
 READ_BY = [
@@ -217,7 +224,7 @@ def pull_request_files(event_path, token, repository, quota=None):
                     or ("previous_filename" in entry and not isinstance(entry["previous_filename"], str))
                     for entry in batch)):
                 raise ValueError("invalid pull request files page")
-        except (OSError, TypeError, ValueError):
+        except (http.client.HTTPException, OSError, TypeError, ValueError):
             if quota is not None:
                 quota.update(unknown=True, remaining=None)
             raise
@@ -390,6 +397,55 @@ def close_over_needs(jobs, selected):
     return selected
 
 
+def producer_map(jobs):
+    """Map each producer to the jobs that consume its current-run result."""
+    producers = {}
+    for consumer, job in jobs.items():
+        if consumer in NOT_PLANNED:
+            continue
+        for producer in job["needs"]:
+            if producer not in NOT_PLANNED:
+                producers.setdefault(producer, set()).add(consumer)
+    return producers
+
+
+def remembered_reach(jobs, bench, paths, reach=None):
+    """Return jobs whose inputs or transitive producers are changed by paths."""
+    every = set(jobs) - NOT_PLANNED
+    selected = set()
+    for path in paths:
+        if path in UNCLASSIFIED_DOCS or path.rsplit("/", 1)[-1] == ".gitattributes":
+            return every
+        if any(matches(path) for matches in PORT_ONLY.values()):
+            affected = set(PORT_READERS)
+        elif is_doc(path) and not path.startswith(("src/", "bench/")):
+            affected = {"docs"}
+            if path.startswith("editors/vscode/"):
+                affected.add("vscode")
+        elif path.startswith("bench/"):
+            if reach is None:
+                reach = Reach(jobs, bench)
+            affected = reach.running_jobs(path)
+            for _, matches, readers in READ_BY:
+                if matches(path):
+                    affected.update(readers)
+            if not affected:
+                return every
+        else:
+            return every
+        selected.update(affected)
+        if is_stale(path):
+            selected.update(STALE_JOBS)
+    selected &= every
+    producers = producer_map(jobs)
+    pending = list(selected)
+    while pending:
+        for consumer in producers.get(pending.pop(), set()) - selected:
+            selected.add(consumer)
+            pending.append(consumer)
+    return selected
+
+
 def touches_ci(files):
     return any(f.startswith(".github/") or f == "scripts/ci_plan.py" for f in files)
 
@@ -412,7 +468,7 @@ def base_workflow(event_path, token, repository, quota=None):
         with urllib.request.urlopen(request, timeout=30) as response:
             observe_rate(quota, response.headers)
             return response.read().decode("utf-8")
-    except (OSError, UnicodeDecodeError):
+    except (http.client.HTTPException, OSError, UnicodeDecodeError):
         if quota is not None:
             quota.update(unknown=True, remaining=None)
         return None
@@ -668,8 +724,16 @@ class PassGit:
         return result.returncode == 0
 
     def protected(self, revision):
-        return self.run("ls-tree", "-r", "-z", "--full-tree", revision, "--",
-                        ".github", "scripts/ci_plan.py").stdout
+        tree = self.run("ls-tree", "-r", "-z", "--full-tree", revision).stdout
+        entries = []
+        for entry in tree.split(b"\0"):
+            if not entry:
+                continue
+            path = entry.split(b"\t", 1)[-1]
+            if (path.startswith(b".github/") or path == b"scripts/ci_plan.py"
+                    or path.rsplit(b"/", 1)[-1] == b".gitattributes"):
+                entries.append(entry)
+        return b"\0".join(entries) + (b"\0" if entries else b"")
 
     def protected_agree(self, base, head, anchor):
         bases = self.text("merge-base", "--all", base, head).splitlines()
@@ -820,7 +884,8 @@ def pass_job_names(jobs):
 
 
 class _PassRedirect(urllib.request.HTTPRedirectHandler):
-    def __init__(self):
+    def __init__(self, deadline):
+        self.deadline = deadline
         self.headers = None
 
     def redirect_request(self, request, fp, code, msg, headers, newurl):
@@ -828,6 +893,28 @@ class _PassRedirect(urllib.request.HTTPRedirectHandler):
             raise PassError("log-redirect")
         self.headers = headers
         return super().redirect_request(request, fp, code, msg, headers, newurl)
+
+    def http_error_302(self, request, fp, code, msg, headers):
+        location = headers.get("location") or headers.get("uri")
+        if not location:
+            return None
+        location = urllib.parse.quote(location, encoding="iso-8859-1", safe=string.punctuation)
+        newurl = urllib.parse.urljoin(request.full_url, location)
+        redirected = self.redirect_request(request, fp, code, msg, headers, newurl)
+        if redirected is None:
+            return None
+        visited = getattr(request, "redirect_dict", {})
+        if visited.get(newurl, 0) >= self.max_repeats or len(visited) >= self.max_redirections:
+            raise urllib.error.HTTPError(request.full_url, code, self.inf_msg + msg, headers, fp)
+        visited[newurl] = visited.get(newurl, 0) + 1
+        redirected.redirect_dict = visited
+        fp.close()
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise PassFatal("deadline")
+        return self.parent.open(redirected, timeout=remaining)
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
 
 
 class PassTransport:
@@ -837,14 +924,36 @@ class PassTransport:
         self.token = token
 
     def get(self, url, timeout, limit):
-        redirect = _PassRedirect()
+        deadline = time.monotonic() + timeout
+        redirect = _PassRedirect(deadline)
         request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
         request.add_unredirected_header("Authorization", f"Bearer {self.token}")
-        with urllib.request.build_opener(redirect).open(request, timeout=timeout) as response:
-            body = response.read(limit + 1)
-            if len(body) > limit:
-                raise PassError("response-too-large")
-            return body, redirect.headers if redirect.headers is not None else response.headers
+        try:
+            with urllib.request.build_opener(redirect).open(request, timeout=timeout) as response:
+                chunks, size = [], 0
+                reader = getattr(response, "read1", response.read)
+                while True:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise PassFatal("deadline")
+                    raw = getattr(getattr(response, "fp", None), "raw", None)
+                    sock = getattr(raw, "_sock", None)
+                    if sock is not None:
+                        sock.settimeout(remaining)
+                    chunk = reader(min(65536, limit + 1 - size))
+                    if not chunk:
+                        if getattr(response, "length", None) not in (None, 0):
+                            raise http.client.IncompleteRead(b"".join(chunks), response.length)
+                        break
+                    chunks.append(chunk)
+                    size += len(chunk)
+                    if size > limit:
+                        raise PassError("response-too-large")
+                if time.monotonic() >= deadline:
+                    raise PassFatal("deadline")
+                return b"".join(chunks), redirect.headers if redirect.headers is not None else response.headers
+        except TimeoutError as error:
+            raise PassFatal("deadline") from error
 
 
 class PassLookup:
@@ -864,10 +973,12 @@ class PassLookup:
         try:
             body, headers = self.transport.get(url, min(4, seconds), limit)
         except urllib.error.HTTPError as error:
-            if error.code in (401, 403, 429):
-                raise PassFatal(f"http-{error.code}") from error
-            raise PassError(f"http-{error.code}") from error
-        except (TimeoutError, urllib.error.URLError, OSError) as error:
+            raise PassFatal(f"http-{error.code}") from error
+        except PassFatal:
+            raise
+        except PassError as error:
+            raise PassFatal(str(error)) from error
+        except Exception as error:
             raise PassFatal("http-timeout-or-error") from error
         if self.deadline <= time.monotonic():
             raise PassFatal("deadline")
@@ -899,7 +1010,7 @@ def _job_rows(lookup, actions, run, cutoff, names, templates):
     rows = []
     total = None
     for page in (1, 2):
-        data = lookup.json(f"{actions}/runs/{run['id']}/attempts/1/jobs?per_page=100&page={page}")
+        data = lookup.json(f"{actions}/runs/{run['id']}/jobs?filter=all&per_page=100&page={page}")
         if not isinstance(data, dict) or type(data.get("total_count")) is not int or not isinstance(data.get("jobs"), list):
             raise PassFatal("jobs-page-shape")
         if total is None:
@@ -914,33 +1025,43 @@ def _job_rows(lookup, actions, run, cutoff, names, templates):
             break
     if len(rows) != total:
         raise PassError("jobs-incomplete")
-    seen_ids, by_name, template_jobs = set(), {}, set()
+    seen_ids, seen_names, by_name, template_jobs, failures = set(), set(), {}, set(), set()
     for row in rows:
         if not isinstance(row, dict) or not _positive_int(row.get("id")):
             raise PassError("job-row")
-        if row["id"] in seen_ids or row.get("run_id") != run["id"] or row.get("run_attempt") != 1:
+        attempt = row.get("run_attempt")
+        if (row["id"] in seen_ids or row.get("run_id") != run["id"]
+                or not _positive_int(attempt) or attempt > run["run_attempt"]):
             raise PassError("job-identity")
         seen_ids.add(row["id"])
         if row.get("head_sha") != run["head_sha"] or not isinstance(row.get("name"), str):
             raise PassError("job-head")
         display = row["name"]
-        if display in templates:
-            if row.get("status") != "completed" or row.get("conclusion") != "skipped" or row.get("steps") != []:
-                raise PassError("matrix-template-row")
-            if templates[display] in template_jobs:
-                raise PassError("duplicate-template")
-            template_jobs.add(templates[display])
-            continue
-        if display not in names or display in by_name:
+        key = (attempt, display)
+        if key in seen_names:
             raise PassError("unknown-or-duplicate-job")
+        seen_names.add(key)
         if not isinstance(row.get("steps"), list):
             raise PassError("job-steps")
-        by_name[display] = row
-    for display in by_name:
-        unit = names[display]
-        if unit.split("[", 1)[0] in template_jobs:
+        if display in templates:
+            template = templates[display]
+            if row.get("conclusion") in ("failure", "timed_out"):
+                failures.update(unit for unit in names.values() if unit.split("[", 1)[0] == template)
+            elif (row.get("status"), row.get("conclusion")) not in (
+                    ("completed", "skipped"), ("queued", None), ("in_progress", None)):
+                raise PassError("matrix-template-row")
+            template_jobs.add((attempt, template))
+            continue
+        if display not in names:
+            raise PassError("unknown-or-duplicate-job")
+        if row.get("conclusion") in ("failure", "timed_out"):
+            failures.add(names[display])
+        if attempt == 1:
+            by_name[display] = row
+    for attempt, display in seen_names:
+        if display in names and (attempt, names[display].split("[", 1)[0]) in template_jobs:
             raise PassError("mixed-matrix-template")
-    return by_name
+    return by_name, failures
 
 
 def _row_outcome(row, cutoff):
@@ -979,7 +1100,7 @@ def _compatible_config(unit, jobs, current, source):
     return all(current[k] == source[k] for k in fields)
 
 
-def _source_metadata(run, current, record, cutoff):
+def _same_pr_metadata(run, current, record, cutoff):
     if not isinstance(run, dict) or not _positive_int(run.get("id")):
         raise PassFatal("run-row")
     try:
@@ -991,10 +1112,11 @@ def _source_metadata(run, current, record, cutoff):
         raise PassFatal("run-row-fields") from error
     if (not _positive_int(number) or not _positive_int(attempt) or not _positive_int(workflow_id)
             or not _positive_int(repository_id) or not _positive_int(head_repository_id)
-            or not isinstance(branch, str) or not _sha(head) or not isinstance(associations, list)):
+            or not isinstance(branch, str) or not _sha(head) or not isinstance(associations, list)
+            or not isinstance(status, str)):
         raise PassFatal("run-row-fields")
-    if (run["id"] == record["run_id"] or number >= current["run_number"] or created >= cutoff
-            or cutoff - created >= RECHECK_AFTER or attempt != 1 or status != "completed"
+    if (run["id"] == record["run_id"] or number >= current["run_number"] or created > cutoff
+            or cutoff - created >= RECHECK_AFTER
             or event != "pull_request" or workflow_id != current["workflow_id"] or path != PASS_PATH
             or repository_id != record["repository_id"] or head_repository_id != record["head_repository_id"]
             or branch != record["head_ref"]):
@@ -1005,6 +1127,12 @@ def _source_metadata(run, current, record, cutoff):
         if associations[0]["number"] != record["pr_number"]:
             return False
     return True
+
+
+def _source_metadata(run, current, record, cutoff):
+    return (_same_pr_metadata(run, current, record, cutoff)
+            and run["run_attempt"] == 1 and run["status"] == "completed"
+            and _time(run["created_at"]) < cutoff)
 
 
 def _source_record_matches(source, current, run):
@@ -1130,14 +1258,21 @@ def remembered_passes(baseline, jobs, bench, event, context, config, transport, 
         for run in runs:
             if not unresolved or inspected == 4:
                 break
-            if not _source_metadata(run, current, current_record, cutoff):
+            if not _same_pr_metadata(run, current, current_record, cutoff):
                 continue
-            if run["head_sha"] == current_record["head_sha"] or not git.ancestor(run["head_sha"], current_record["head_sha"]):
-                continue
-            inspected += 1
             try:
-                git.protected_agree(current_record["base_sha"], run["head_sha"], anchor)
-                rows = _job_rows(lookup, actions, run, cutoff, names, templates)
+                eligible = (_source_metadata(run, current, current_record, cutoff)
+                            and run["head_sha"] != current_record["head_sha"]
+                            and git.ancestor(run["head_sha"], current_record["head_sha"]))
+                if eligible:
+                    git.protected_agree(current_record["base_sha"], run["head_sha"], anchor)
+                rows, failures = _job_rows(lookup, actions, run, cutoff, names, templates)
+                for unit in unresolved & failures:
+                    result[unit] = {"reason": "newer-failure", "run_id": run["id"]}
+                unresolved.difference_update(failures)
+                if not eligible or not unresolved:
+                    continue
+                inspected += 1
                 plan_row = rows.get(job_title("plan", jobs))
                 if _row_outcome(plan_row, cutoff) != "success":
                     raise PassError("plan-not-successful")
@@ -1152,21 +1287,16 @@ def remembered_passes(baseline, jobs, bench, event, context, config, transport, 
                 if any(status == "D" and path.startswith("bench/") and path.count("/") == 1
                        and path[6:] not in bench for status, path in changes):
                     raise PassError("deleted-bench-reach")
-                if reach is None and any(path.startswith(("bench/", "tools/iyi-fetch/", "src/std/"))
-                                         for _, path in changes):
+                if reach is None and any(path.startswith("bench/") for _, path in changes):
                     reach = Reach(jobs, bench)
-                reached, _ = plan(jobs, "pull_request", current_record["merge_ref"],
-                                  [path for _, path in changes], bench, reach=reach)
+                reached = remembered_reach(jobs, bench, [path for _, path in changes], reach)
                 for unit in sorted(unresolved.copy()):
                     job = unit.split("[", 1)[0]
                     if job in reached or not _compatible_config(unit, jobs, current_record, source):
                         continue
                     displays = expected[unit]
                     outcomes = [_row_outcome(rows.get(display), cutoff) for display in displays]
-                    if any(outcome in ("failure", "timed_out") for outcome in outcomes):
-                        result[unit] = {"reason": "newer-failure", "run_id": run["id"]}
-                        unresolved.remove(unit)
-                    elif all(outcome == "success" for outcome in outcomes):
+                    if all(outcome == "success" for outcome in outcomes):
                         evidence_rows = [rows[display] for display in sorted(displays)]
                         result[unit] = {
                             "run_id": run["id"], "attempt": 1, "head_sha": source["head_sha"],
@@ -1190,7 +1320,7 @@ def remembered_passes(baseline, jobs, bench, event, context, config, transport, 
         return done("settled" if not unresolved else "candidate-limit" if inspected == 4 else "history-exhausted")
     except PassFatal as error:
         return done(str(error), True)
-    except (PassError, KeyError, TypeError, ValueError) as error:
+    except Exception as error:
         return done(str(error) or "invalid-input", True)
 
 
@@ -1378,7 +1508,7 @@ def main():
         try:
             files = pull_request_files(os.environ["GITHUB_EVENT_PATH"], os.environ["GITHUB_TOKEN"],
                                        os.environ["GITHUB_REPOSITORY"], quota)
-        except (KeyError, OSError, TypeError, ValueError):
+        except (http.client.HTTPException, KeyError, OSError, TypeError, ValueError):
             files = None
             print("ci_plan: could not read pull request files, so every job runs", file=sys.stderr)
 
@@ -1420,7 +1550,7 @@ def main():
     try:
         composed = compose_passes(baseline, jobs, lookup, mode, record["tree_sha"] if record else None,
                                   deadline=lookup_deadline)
-    except (KeyError, TypeError, ValueError, PassError):
+    except Exception:
         lookup = {"units": {unit: {"reason": "composition-error"} for unit in proof_units(baseline)},
                   "requests": lookup.get("requests", 0), "stop_reason": "composition-error"}
         composed = compose_passes(baseline, jobs, lookup, "shadow")
