@@ -134,6 +134,11 @@ jobs:
       actions: read
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
+      baseline_jobs: ${{ steps.plan.outputs.baseline_jobs }}
+      selfhost_shards: ${{ steps.plan.outputs.selfhost_shards }}
+      selfhost_darwin_shards: ${{ steps.plan.outputs.selfhost_darwin_shards }}
+      selfhost_windows_shards: ${{ steps.plan.outputs.selfhost_windows_shards }}
+      verdict: ${{ steps.plan.outputs.verdict }}
       # Where the release darwin jobs run, as their `runs-on` reads it (the
       # darwin job's comment says why): the project's Mac runners for this
       # repository's own runs, and GitHub's macos-15 for a fork's pull
@@ -153,7 +158,14 @@ jobs:
         name: Plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci_plan.py
+          CI_REMEMBERED_PASSES: ${{ vars.CI_REMEMBERED_PASSES }}
+          CI_SELFHOST_LANES: ${{ vars.SELFHOST_LANES || '2' }}
+          CI_SELFHOST_LANES_DARWIN: ${{ vars.SELFHOST_LANES_DARWIN || '1' }}
+          # The plan records the runner choices above. The exercise holds the
+          # two expressions here to the job outputs the darwin jobs use.
+          CI_DARWIN_RUNNER: ${{ (github.repository == 'iyilang/iyi' && vars.DARWIN_GITHUB_HOSTED != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && !inputs.darwin_github_hosted) && '["self-hosted","macOS","ARM64"]' || '"macos-15"' }}
+          CI_DARWIN_DEBUG_RUNNER: ${{ (github.repository == 'iyilang/iyi' && vars.DARWIN_DEBUG_JOBS_ON_MACS == 'true' && vars.DARWIN_GITHUB_HOSTED != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && !inputs.darwin_github_hosted) && '["self-hosted","macOS","ARM64"]' || '"macos-15"' }}
+        run: python3 -I -S scripts/ci_plan.py
 
   # The gates that read only the tree, in a job of their own so that a
   # change to the docs answers in seconds and every tier runs them.
@@ -6160,7 +6172,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: ${{ fromJSON(needs.plan.outputs.selfhost_shards) }}
     env:
       SELFHOST_HOST: linux-x86_64
     container:
@@ -6249,7 +6261,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: ${{ fromJSON(needs.plan.outputs.selfhost_darwin_shards) }}
     name: "The self-host gates, on darwin arm64, shard ${{ matrix.shard }} of 9"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -6348,7 +6360,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: ${{ fromJSON(needs.plan.outputs.selfhost_windows_shards) }}
     env:
       SELFHOST_HOST: windows-x86_64
     name: "The self-host gates, on Windows x86_64, shard ${{ matrix.shard }} of 9"
@@ -6539,9 +6551,9 @@ jobs:
           path: editors/vscode/*.vsix
           retention-days: 7
 
-  # One check requires every selected job to succeed. Only jobs the plan
-  # left out may be skipped. The planner must succeed and supply its job
-  # list; scripts/ci_plan.py also checks that needs includes every job.
+  # Every baseline unit runs here or names an earlier pass. The result checks
+  # that partition, current-run producers, and every selected job's outcome.
+  # scripts/ci_plan.py also checks that result needs every job.
   result:
     needs: [plan, docs, build, format, iyi, stale-rg3, stale-callpath, stale-equivalence, stale-fresh,
             stale-darwin, stale-darwin-gates, stale-darwin-fresh, stale-windows, stale-windows-gates, stale-windows-fresh, compiler-specs, stdlib-specs, lsp-positions, samples, samples-surfaces, std,
@@ -6560,13 +6572,123 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
-          printf '%s' "$RESULTS" | python3 -c '
-          import json, sys
-          results = json.load(sys.stdin)
-          selected = set(json.loads(results["plan"]["outputs"]["jobs"]))
-          failed = sorted(
-              {name for name, job in results.items() if job["result"] in ("failure", "cancelled")}
-              | {name for name in selected | {"plan"}
-                 if results.get(name, {}).get("result") != "success"})
-          print("not successful: " + ", ".join(failed) if failed else "every selected job passed")
-          sys.exit(1 if failed else 0)'
+          python3 - <<'PY'
+          import json, os, re, sys
+
+          hosts = {
+              "selfhost": "selfhost_shards",
+              "selfhost-darwin": "selfhost_darwin_shards",
+              "selfhost-windows": "selfhost_windows_shards",
+          }
+          producers = {
+              "build": {"format", "iyi", "stale-rg3", "stale-callpath", "stale-equivalence",
+                        "compiler-specs", "stdlib-specs", "lsp-positions", "samples", "samples-surfaces",
+                        "std", "std-platforms", "std-siblings", "heap22", "targets", "cross-objects",
+                        "selfhost", "selfhost-ir-oracle"},
+              "cross-objects": {"cross-run", "windows-probe", "windows-collector", "windows-runtime", "wasi-run"},
+              "iyi": {"stale-fresh"},
+              "stale-darwin": {"stale-darwin-fresh"},
+              "stale-windows": {"stale-windows-fresh"},
+              "darwin-build": {"darwin", "selfhost-darwin"},
+              "binary": {"npm-recipe", "wasi-run", "wasm32-collector", "wasm-freestanding", "clean-room"},
+              "selfhost-ir-oracle": {"selfhost-windows"},
+              "selfhost": {"selfhost-linux-arm64"},
+          }
+
+          def fail(message):
+              raise ValueError(message)
+
+          def names(value):
+              if not isinstance(value, list) or any(not isinstance(item, str) or not item for item in value):
+                  fail("job list")
+              if len(value) != len(set(value)):
+                  fail("duplicate job")
+              return set(value)
+
+          def units(jobs, arrays):
+              answer = set(jobs) - set(hosts)
+              for host, output in hosts.items():
+                  if host in jobs:
+                      answer.update(f"{host}[{n}/9]" for n in arrays[output])
+              return answer
+
+          def credits(value):
+              if not isinstance(value, list):
+                  fail("credit list")
+              found = set()
+              for item in value:
+                  if not isinstance(item, dict) or set(item) != {"unit", "run_id", "attempt", "head_sha", "merge_sha"}:
+                      fail("credit fields")
+                  unit = item["unit"]
+                  if (not isinstance(unit, str) or unit in found or type(item["run_id"]) is not int
+                          or item["run_id"] <= 0 or type(item["attempt"]) is not int or item["attempt"] != 1
+                          or any(not isinstance(item[k], str) or not re.fullmatch(r"[0-9a-f]{40}", item[k])
+                                 for k in ("head_sha", "merge_sha"))):
+                      fail("credit identity")
+                  found.add(unit)
+              return found
+
+          try:
+              results = json.loads(os.environ["RESULTS"])
+              if not isinstance(results, dict) or results.get("plan", {}).get("result") != "success":
+                  fail("plan did not succeed")
+              outputs = results["plan"]["outputs"]
+              baseline = names(json.loads(outputs["baseline_jobs"]))
+              selected = names(json.loads(outputs["jobs"]))
+              if not baseline <= (set(results) - {"plan"}) or not selected <= baseline:
+                  fail("unknown or unselected job")
+              arrays = {}
+              for host, output in hosts.items():
+                  values = json.loads(outputs[output])
+                  if (not isinstance(values, list) or any(type(n) is not int or n < 1 or n > 9 for n in values)
+                          or values != sorted(set(values)) or bool(values) != (host in selected)):
+                      fail("host shards")
+                  arrays[output] = values
+              verdict = json.loads(outputs["verdict"])
+              if (not isinstance(verdict, dict)
+                      or set(verdict) != {"version", "mode", "carried", "would_carry", "reasons",
+                                          "requests", "stop_reason", "elf_owner"}
+                      or type(verdict["version"]) is not int or verdict["version"] != 1
+                      or verdict["mode"] not in ("on", "shadow")
+                      or type(verdict["requests"]) is not int or not 0 <= verdict["requests"] <= 14
+                      or not isinstance(verdict["stop_reason"], str) or not verdict["stop_reason"]):
+                  fail("verdict fields")
+              carried, would = credits(verdict["carried"]), credits(verdict["would_carry"])
+              if (verdict["mode"] == "shadow" and carried) or (verdict["mode"] == "on" and would):
+                  fail("verdict mode")
+              all_shards = {output: list(range(1, 10)) for output in hosts.values()}
+              baseline_units = units(baseline, all_shards)
+              fresh = units(selected, arrays)
+              if fresh & carried or fresh | carried != baseline_units or not would <= baseline_units:
+                  fail("coverage partition")
+              if (not isinstance(verdict["reasons"], dict) or set(verdict["reasons"]) != baseline_units
+                      or any(not isinstance(reason, str) or not reason for reason in verdict["reasons"].values())):
+                  fail("reason codes")
+              for producer, consumers in producers.items():
+                  if selected & consumers and producer not in selected:
+                      fail("missing producer " + producer)
+              owner = verdict["elf_owner"]
+              if owner is not None and (type(owner) is not int or owner not in range(1, 10)):
+                  fail("ELF owner")
+              if "selfhost-linux-arm64" in selected:
+                  linux = arrays["selfhost_shards"]
+                  if (owner is None and linux != list(range(1, 10))) or (owner is not None and owner not in linux):
+                      fail("missing ELF producer")
+              for unit in carried:
+                  job = unit.split("[", 1)[0]
+                  if job not in selected and results.get(job, {}).get("result") != "skipped":
+                      fail("carried job also ran")
+              failed = sorted(
+                  {name for name, job in results.items() if job["result"] in ("failure", "cancelled")}
+                  | {name for name in selected | {"plan"}
+                     if results.get(name, {}).get("result") != "success"})
+              for key, label in (("carried", "carried over"), ("would_carry", "would carry over")):
+                  for item in verdict[key]:
+                      print(f"{label}: {item['unit']} from run {item['run_id']} attempt {item['attempt']}, "
+                            f"head {item['head_sha']}")
+              print("not successful: " + ", ".join(failed) if failed else "every selected job passed")
+              sys.exit(1 if failed else 0)
+          except (KeyError, TypeError, ValueError, json.JSONDecodeError) as error:
+              print("invalid plan: " + str(error))
+              sys.exit(1)
+          PY

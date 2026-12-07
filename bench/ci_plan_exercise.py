@@ -28,8 +28,11 @@ self-host job must run the shards of the count the driver deals, and
 shard. A deal that drops a gate or puts one in two is refused by the same
 check. It runs no gate.
 """
+import ast
+import contextlib
 import copy
 import importlib.util
+import io
 import json
 import os
 import re
@@ -475,6 +478,15 @@ expected_debug = (release_runner.group(1).replace(
 check("the debug runner adds only its opt-in to the release runner's protections",
       bool(release_runner and debug_runner and condition in release_runner.group(1)
            and debug_runner.group(1) == expected_debug))
+record_release = re.search(r"^          CI_DARWIN_RUNNER: (.+)$", plan_text, re.M)
+record_debug = re.search(r"^          CI_DARWIN_DEBUG_RUNNER: (.+)$", plan_text, re.M)
+check("recorded darwin runner choices use the actual job output expressions",
+      bool(record_release and record_debug and release_runner and debug_runner
+           and record_release.group(1) == release_runner.group(1)
+           and record_debug.group(1) == debug_runner.group(1)))
+check("recorded lane counts use the same repository variables and defaults as the gates",
+      "CI_SELFHOST_LANES: ${{ vars.SELFHOST_LANES || '2' }}" in plan_text
+      and "CI_SELFHOST_LANES_DARWIN: ${{ vars.SELFHOST_LANES_DARWIN || '1' }}" in plan_text)
 for job in ("stale-darwin", "stale-darwin-gates", "stale-darwin-fresh",
             "darwin-std-siblings", "darwin-std", "darwin-heap22"):
     check(f"{job} uses the debug runner",
@@ -489,18 +501,84 @@ for line in result_lines[result_lines.index("        run: |") + 1:]:
         break
     command_lines.append(line[10:])
 result_command = "\n".join(command_lines)
-for what, selected, verdicts, passes in [
-    ("selected success permits unselected skips", ["probe"], {"probe": "success", "unused": "skipped"}, True),
-    ("a selected skip blocks the result", ["probe"], {"probe": "skipped"}, False),
-    ("a missing selected job blocks the result", ["probe"], {}, False),
-    ("a skipped plan blocks the result", ["probe"], {"plan": "skipped", "probe": "success"}, False),
-    ("an intentionally empty plan can pass", [], {"unused": "skipped"}, True),
+verdict_python = result_command.split("<<'PY'\n", 1)[1].rsplit("\nPY", 1)[0]
+producer_assignment = next(node for node in ast.parse(verdict_python).body
+                           if isinstance(node, ast.Assign)
+                           and any(isinstance(target, ast.Name) and target.id == "producers" for target in node.targets))
+verdict_producers = ast.literal_eval(producer_assignment.value)
+workflow_producers = {}
+for consumer, job in actual_jobs.items():
+    if consumer in planner.NOT_PLANNED:
+        continue
+    for producer in job["needs"]:
+        if producer not in planner.NOT_PLANNED:
+            workflow_producers.setdefault(producer, set()).add(consumer)
+check("the verdict's producer map matches the workflow's actual needs",
+      verdict_producers == workflow_producers, (verdict_producers, workflow_producers))
+
+
+def empty_lookup(baseline):
+    return {"units": {unit: {"reason": "no-pass"} for unit in planner.proof_units(set(baseline))},
+            "requests": 0, "stop_reason": "history-exhausted"}
+
+
+def result_test(composed, statuses=None, remove=()):
+    outputs = {key: json.dumps(composed[key]) for key in
+               ("baseline_jobs", "jobs", *planner.SHARD_OUTPUTS.values(), "verdict")}
+    results = {name: {"result": "skipped"} for name in actual_jobs["result"]["needs"] if name != "plan"}
+    for name in composed["jobs"]:
+        results[name] = {"result": "success"}
+    results["plan"] = {"result": "success", "outputs": outputs}
+    for name, state in (statuses or {}).items():
+        results[name]["result"] = state
+    for name in remove:
+        results.pop(name, None)
+    return subprocess.run(["bash", "-c", result_command], cwd=ROOT, capture_output=True, text=True,
+                          env={**os.environ, "RESULTS": json.dumps(results)})
+
+
+normal = planner.compose_passes({"docs"}, actual_jobs, empty_lookup({"docs"}), "shadow")
+for what, composed, statuses, remove, passes in [
+    ("selected success permits unselected skips", normal, {}, (), True),
+    ("a selected skip blocks the result", normal, {"docs": "skipped"}, (), False),
+    ("a missing selected job blocks the result", normal, {}, ("docs",), False),
+    ("a skipped plan blocks the result", normal, {"plan": "skipped"}, (), False),
+    ("an intentionally empty plan can pass",
+     planner.compose_passes(set(), actual_jobs, empty_lookup(set()), "shadow"), {}, (), True),
+    ("an unselected failed need blocks the result", normal, {"build": "failure"}, (), False),
+    ("an unselected cancelled need blocks the result", normal, {"build": "cancelled"}, (), False),
 ]:
-    results = {name: {"result": verdict} for name, verdict in verdicts.items()}
-    results.setdefault("plan", {"result": "success"})["outputs"] = {"jobs": json.dumps(selected)}
-    ran = subprocess.run(["bash", "-c", result_command], cwd=ROOT, capture_output=True, text=True,
-                         env={**os.environ, "RESULTS": json.dumps(results)})
+    ran = result_test(composed, statuses, remove)
     check(what, (ran.returncode == 0) == passes, ran.stdout + ran.stderr)
+
+credit = {"unit": "docs", "run_id": 123, "attempt": 1, "head_sha": "a" * 40, "merge_sha": "b" * 40}
+omitted = copy.deepcopy(normal)
+omitted["jobs"] = []
+omitted["verdict"]["mode"] = "on"
+ran = result_test(omitted)
+check("missing unit coverage blocks the result", ran.returncode != 0, ran.stdout + ran.stderr)
+omitted["verdict"]["carried"] = [credit, credit]
+ran = result_test(omitted)
+check("a duplicate carried unit blocks the result", ran.returncode != 0, ran.stdout + ran.stderr)
+omitted["verdict"]["carried"] = [credit]
+ran = result_test(omitted, {"docs": "success"})
+check("a carried atomic job that also ran blocks the result", ran.returncode != 0, ran.stdout + ran.stderr)
+overlap = copy.deepcopy(normal)
+overlap["verdict"].update(mode="on", carried=[credit])
+ran = result_test(overlap)
+check("a carried unit also scheduled blocks the result", ran.returncode != 0, ran.stdout + ran.stderr)
+
+producer = planner.compose_passes({"build", "format"}, actual_jobs, empty_lookup({"build", "format"}), "shadow")
+producer["jobs"].remove("build")
+producer["verdict"].update(mode="on", carried=[{**credit, "unit": "build"}])
+ran = result_test(producer)
+check("a missing same-run artifact producer blocks the result", ran.returncode != 0, ran.stdout + ran.stderr)
+host = planner.compose_passes({"build", "selfhost"}, actual_jobs, empty_lookup({"build", "selfhost"}), "shadow")
+ran = result_test(host, {"selfhost": "skipped"})
+check("a skipped active matrix host blocks the result", ran.returncode != 0, ran.stdout + ran.stderr)
+host["selfhost_shards"] = []
+ran = result_test(host)
+check("a nonempty host with an empty array blocks the result", ran.returncode != 0, ran.stdout + ran.stderr)
 
 if not hasattr(planner, "Reach"):
     check("the planner reads what runs what (`Reach`)", False, f"{PLANNER} has no Reach")
@@ -797,12 +875,11 @@ default = re.search(r"^DEFAULT_SHARDS=(\d+)$", driver.read_text(encoding="utf-8"
 shards = int(default.group(1)) if default else 0
 for job in ["selfhost", "selfhost-darwin", "selfhost-windows"]:
     block = job_block(workflow_text, job)
-    matrix = re.search(r"^        shard: \[([0-9, ]+)\]$", block, re.M)
-    listed = [int(n) for n in matrix.group(1).split(",")] if matrix else []
+    matrix = f"        shard: ${{{{ fromJSON(needs.plan.outputs.{planner.SHARD_OUTPUTS[job]}) }}}}"
     run = re.search(r"bash bench/selfhost_gates\.sh --shard \$\{\{ matrix\.shard \}\}/(\d+)", block)
-    check(f"{job} runs shard K of N for each shard of its matrix, with N the driver's default",
-          shards >= 1 and listed == list(range(1, shards + 1)) and run is not None and int(run.group(1)) == shards,
-          f"matrix {listed}, run {run.group(0) if run else 'none'}, driver default {shards}")
+    check(f"{job} takes its shard array from the plan and runs K of the driver's N",
+          shards == 9 and matrix in block.splitlines() and run is not None and int(run.group(1)) == shards,
+          f"matrix {matrix}, run {run.group(0) if run else 'none'}, driver default {shards}")
     # Lanes: the job says how many gates run at a time and where the other
     # lanes' checkouts go, and a variable can set the count without a commit.
     lanes = re.search(r"^          SELFHOST_LANES: \$\{\{ vars\.(SELFHOST_LANES(?:_DARWIN)?) \|\| '(\d+)' \}\}$", block, re.M)
@@ -1181,7 +1258,11 @@ class FakeHistory:
 with tempfile.TemporaryDirectory() as directory:
     git = FixtureGit(directory)
     base = git.commit(None, {".github/workflows/iyi.yml": "trusted workflow\n",
-                             "scripts/ci_plan.py": "trusted planner\n", "README.md": "base\n"})
+                             "scripts/ci_plan.py": "trusted planner\n", "README.md": "base\n",
+                             "bench/selfhost_gates.sh": "dealer\n",
+                             "bench/selfhost_gates.weights": "native_link_exercise 100\n",
+                             "bench/selfhost_gates.memory": "native_link_exercise 100\n",
+                             "bench/native_link_exercise.sh": "gate\n"})
     head0 = git.commit(base, {"one.md": "old\n"})
     head1 = git.commit(head0, {"two.md": "middle\n"})
     head2 = git.commit(head1, {"three.md": "recent\n"})
@@ -1206,6 +1287,153 @@ with tempfile.TemporaryDirectory() as directory:
           any("page=2" in url for url in fake.urls) and out["requests"] == 5, fake.urls)
     check("every unit is accounted for without changing baseline selection",
           set(out["units"]) == planner.proof_units(pass_baseline), out["units"])
+
+    # Synthetic credits isolate scheduling from the historical run's outcomes.
+    scheduling_baseline = planner.close_over_needs(actual_jobs, {
+        "selfhost-windows", "selfhost-darwin", "selfhost-linux-arm64"})
+    evidence = {**leg5, "jobs": []}
+    synthetic = {"units": {unit: copy.deepcopy(evidence) for unit in planner.proof_units(scheduling_baseline)},
+                 "requests": 5, "stop_reason": "fixture"}
+    synthetic["units"]["selfhost[5/9]"] = leg5
+    synthetic["units"]["selfhost-windows[3/9]"] = {"reason": "fixture-fresh"}
+    synthetic["units"]["selfhost-linux-arm64"] = {"reason": "fixture-fresh"}
+    shadow = planner.compose_passes(scheduling_baseline, actual_jobs, synthetic, "shadow", git.tree(merge), git.directory)
+    enabled = planner.compose_passes(scheduling_baseline, actual_jobs, synthetic, "on", git.tree(merge), git.directory)
+    check("shadow and on calculate the same credits before scheduling",
+          shadow["verdict"]["would_carry"] == enabled["verdict"]["carried"]
+          and not shadow["verdict"]["carried"] and not enabled["verdict"]["would_carry"])
+    check("shadow preserves every baseline job and all three complete matrices",
+          set(shadow["jobs"]) == scheduling_baseline
+          and all(shadow[output] == list(range(1, 10)) for output in planner.SHARD_OUTPUTS.values()), shadow)
+    check("enabled scheduling keeps the ELF owner and distinct partial host arrays",
+          enabled["selfhost_shards"] == [5] and enabled["selfhost_windows_shards"] == [3]
+          and enabled["selfhost_darwin_shards"] == [] and "selfhost-darwin" not in enabled["jobs"]
+          and enabled["verdict"]["elf_owner"] == 5, enabled)
+    check("a fresh Windows leg and ELF consumer reinstate their current-run producers",
+          {"selfhost-ir-oracle", "build", "selfhost-linux-arm64"} <= set(enabled["jobs"])
+          and enabled["verdict"]["reasons"]["selfhost[5/9]"] == "required-by:selfhost-linux-arm64", enabled)
+    for label, composed in (("shadow", shadow), ("enabled", enabled)):
+        ran = result_test(composed)
+        check(f"the real result body accepts the {label} partition", ran.returncode == 0, ran.stdout + ran.stderr)
+    overlap = copy.deepcopy(enabled)
+    overlap["selfhost_shards"].append(6)
+    ran = result_test(overlap)
+    check("a carried shard scheduled again blocks the real result", ran.returncode != 0, ran.stdout + ran.stderr)
+    covered = copy.deepcopy(synthetic)
+    covered["units"]["selfhost-linux-arm64"] = copy.deepcopy(evidence)
+    covered_plan = planner.compose_passes(scheduling_baseline, actual_jobs, covered, "on",
+                                         git.tree(merge), git.directory)
+    check("credited Linux shards cover a fresh Windows leg without forcing Linux execution",
+          covered_plan["selfhost_shards"] == [] and "selfhost" not in covered_plan["jobs"]
+          and "selfhost-ir-oracle" in covered_plan["jobs"], covered_plan)
+    ran = result_test(covered_plan)
+    check("the real result accepts a credited Linux companion", ran.returncode == 0, ran.stdout + ran.stderr)
+    sample_baseline = planner.close_over_needs(actual_jobs, {"samples"})
+    sample_lookup = {"units": {unit: copy.deepcopy(evidence) for unit in planner.proof_units(sample_baseline)},
+                     "requests": 0, "stop_reason": "fixture"}
+    sample_lookup["units"]["samples"] = {"reason": "fixture-fresh"}
+    sample_plan = planner.compose_passes(sample_baseline, actual_jobs, sample_lookup, "on")
+    check("the other sample half may be covered by a credit",
+          "samples" in sample_plan["jobs"] and "samples-surfaces" not in sample_plan["jobs"]
+          and any(row["unit"] == "samples-surfaces" for row in sample_plan["verdict"]["carried"]), sample_plan)
+    ran = result_test(sample_plan)
+    check("the real result accepts the credited sample half", ran.returncode == 0, ran.stdout + ran.stderr)
+    ambiguous = copy.deepcopy(synthetic)
+    ambiguous["units"]["selfhost[6/9]"] = leg5
+    ambiguous_plan = planner.compose_passes(scheduling_baseline, actual_jobs, ambiguous, "on",
+                                            git.tree(merge), git.directory)
+    check("ambiguous ELF owners force all Linux shards",
+          ambiguous_plan["verdict"]["elf_owner"] is None
+          and ambiguous_plan["selfhost_shards"] == list(range(1, 10)), ambiguous_plan)
+    changed_deal = git.commit(head3, {"bench/selfhost_gates.weights": "native_link_exercise 101\n"})
+    changed_tree = git.tree(git.merge(base, changed_deal))
+    conservative = planner.compose_passes(scheduling_baseline, actual_jobs, synthetic, "on",
+                                           changed_tree, git.directory)
+    check("a changed dealer input forces every Linux shard for the ELF consumer",
+          conservative["verdict"]["elf_owner"] is None
+          and conservative["selfhost_shards"] == list(range(1, 10)), conservative)
+    new_gate = git.commit(head3, {"bench/native_added_exercise.sh": "gate\n"})
+    membership = planner.compose_passes(scheduling_baseline, actual_jobs, synthetic, "on",
+                                        git.tree(git.merge(base, new_gate)), git.directory)
+    check("changed gate membership forces every Linux shard",
+          membership["verdict"]["elf_owner"] is None
+          and membership["selfhost_shards"] == list(range(1, 10)), membership)
+    timed_out = planner.compose_passes(scheduling_baseline, actual_jobs, synthetic, "on",
+                                       git.tree(merge), git.directory, planner.time.monotonic() - 1)
+    check("an expired owner-check deadline forces every Linux shard",
+          timed_out["verdict"]["elf_owner"] is None
+          and timed_out["selfhost_shards"] == list(range(1, 10)), timed_out)
+
+    fake = fixture()
+    fake.git.checkout(merge)
+    event_path = git.directory / "event.json"
+    event_path.write_text(json.dumps(fake.event), encoding="utf-8")
+    output_path, summary_path = git.directory / "outputs.txt", git.directory / "summary.txt"
+    environment = {
+        "GITHUB_EVENT_PATH": str(event_path), "GITHUB_EVENT_NAME": "pull_request",
+        "GITHUB_REPOSITORY": "iyilang/iyi", "GITHUB_REPOSITORY_ID": str(repository_id),
+        "GITHUB_WORKFLOW_REF": "iyilang/iyi/.github/workflows/iyi.yml@refs/pull/309/merge",
+        "GITHUB_REF": "refs/pull/309/merge", "GITHUB_SHA": merge, "GITHUB_RUN_ID": "999999",
+        "GITHUB_RUN_NUMBER": "9999", "GITHUB_RUN_ATTEMPT": "1", "GITHUB_TOKEN": "fixture-token",
+        "GITHUB_OUTPUT": str(output_path), "GITHUB_STEP_SUMMARY": str(summary_path),
+        "CI_DARWIN_RUNNER": pass_config["darwin_runner"], "CI_DARWIN_DEBUG_RUNNER": pass_config["darwin_debug_runner"],
+        "CI_SELFHOST_LANES": pass_config["selfhost_lanes"],
+        "CI_SELFHOST_LANES_DARWIN": pass_config["selfhost_lanes_darwin"],
+    }
+    saved_environment = {key: os.environ.get(key) for key in (*environment, "CI_REMEMBERED_PASSES")}
+    saved_argv = sys.argv
+    saved_functions = (planner.pass_record, planner.PassTransport, planner.pull_request_files, planner.remembered_passes)
+    record_fn, _, _, lookup_fn = saved_functions
+
+    def fixture_files(event_path, token, repository, quota):
+        quota["remaining"] = 900
+        return ["src/compiler/fixture.iyi"]
+
+    def fixture_record(event, context, config, directory=ROOT, deadline=None):
+        return record_fn(event, context, config, git.directory, deadline)
+
+    planner.pass_record = fixture_record
+    planner.PassTransport = lambda token: fake
+    planner.pull_request_files = fixture_files
+    planner.remembered_passes = lambda *args: lookup_fn(*args, directory=git.directory)
+    os.environ.update(environment)
+    sys.argv = [str(PLANNER), "--event", "pull_request"]
+    outcomes = {}
+    try:
+        for flag in ("off", "on"):
+            os.environ["CI_REMEMBERED_PASSES"] = flag
+            output_path.write_text("", encoding="utf-8")
+            summary_path.write_text("", encoding="utf-8")
+            text, errors = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(text), contextlib.redirect_stderr(errors):
+                planner.main()
+            entries = dict(line.split("=", 1) for line in output_path.read_text(encoding="utf-8").splitlines())
+            outcomes[flag] = ({key: json.loads(entries[key]) for key in
+                               ("baseline_jobs", "jobs", *planner.SHARD_OUTPUTS.values(), "verdict")},
+                              text.getvalue(), summary_path.read_text(encoding="utf-8"), errors.getvalue())
+    finally:
+        planner.pass_record, planner.PassTransport, planner.pull_request_files, planner.remembered_passes = saved_functions
+        sys.argv = saved_argv
+        for key, value in saved_environment.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+    off_output, off_log, off_summary, off_error = outcomes["off"]
+    on_output, on_log, on_summary, on_error = outcomes["on"]
+    check("the Actions plan records its actual checkout before looking up history",
+          planner.parse_pass_record(off_log.encode())["merge_sha"] == merge
+          and not off_error and not on_error, (off_log, off_error, on_error))
+    check("the same Actions input stays full in shadow and subtracts only in on mode",
+          off_output["baseline_jobs"] == on_output["baseline_jobs"] == off_output["jobs"]
+          and len(on_output["verdict"]["carried"]) > 0
+          and off_output["verdict"]["would_carry"] == on_output["verdict"]["carried"], outcomes)
+    check("the plan log and summary show their respective carried lines",
+          "would carry over:" in off_log and "would carry over:" in off_summary
+          and "carried over:" in on_log and "carried over:" in on_summary)
+    for label, composed in (("Actions shadow", off_output), ("Actions on", on_output)):
+        ran = result_test(composed)
+        check(f"the real result body accepts the {label} outputs", ran.returncode == 0, ran.stdout + ran.stderr)
 
     check("a Darwin build earns credit on the recorded runner",
           out["units"]["darwin-build"].get("run_id") == int(middle_id), out["units"]["darwin-build"])

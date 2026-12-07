@@ -782,14 +782,20 @@ def pass_job_names(jobs):
             if not matrix:
                 raise PassError("matrix-missing")
             declared = {}
-            for line in matrix.group(1).splitlines():
-                match = re.fullmatch(r"        ([A-Za-z_][A-Za-z0-9_]*):\s*\[([^\]]*)\]\s*", line)
-                if not match:
-                    raise PassError("matrix-clause")
-                axis, values = match.groups()
-                if axis in declared:
-                    raise PassError("matrix-duplicate-axis")
-                declared[axis] = [v.strip().strip("'\"") for v in values.split(",")]
+            lines = matrix.group(1).splitlines()
+            dynamic = (f"        shard: ${{{{ fromJSON(needs.plan.outputs.{SHARD_OUTPUTS[name]}) }}}}"
+                       if name in SHARDED_PASSES else None)
+            if dynamic is not None and lines == [dynamic]:
+                declared = {"shard": [str(n) for n in range(1, 10)]}
+            else:
+                for line in lines:
+                    match = re.fullmatch(r"        ([A-Za-z_][A-Za-z0-9_]*):\s*\[([^\]]*)\]\s*", line)
+                    if not match:
+                        raise PassError("matrix-clause")
+                    axis, values = match.groups()
+                    if axis in declared:
+                        raise PassError("matrix-duplicate-axis")
+                    declared[axis] = [v.strip().strip("'\"") for v in values.split(",")]
             if declared != axes:
                 raise PassError("matrix-axes")
             variables = re.findall(r"\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", title)
@@ -1119,7 +1125,7 @@ def remembered_passes(baseline, jobs, bench, event, context, config, transport, 
             git.deepen(current_record["merge_sha"])
             anchor = current_anchor()
         unresolved = set(units)
-        reach = Reach(jobs, bench)
+        reach = None
         inspected = 0
         for run in runs:
             if not unresolved or inspected == 4:
@@ -1146,6 +1152,9 @@ def remembered_passes(baseline, jobs, bench, event, context, config, transport, 
                 if any(status == "D" and path.startswith("bench/") and path.count("/") == 1
                        and path[6:] not in bench for status, path in changes):
                     raise PassError("deleted-bench-reach")
+                if reach is None and any(path.startswith(("bench/", "tools/iyi-fetch/", "src/std/"))
+                                         for _, path in changes):
+                    reach = Reach(jobs, bench)
                 reached, _ = plan(jobs, "pull_request", current_record["merge_ref"],
                                   [path for _, path in changes], bench, reach=reach)
                 for unit in sorted(unresolved.copy()):
@@ -1185,6 +1194,147 @@ def remembered_passes(baseline, jobs, bench, event, context, config, transport, 
         return done(str(error) or "invalid-input", True)
 
 
+ELF_STEP = "Preserve the AArch64 ELF image and provenance"
+SHARD_OUTPUTS = {
+    "selfhost": "selfhost_shards",
+    "selfhost-darwin": "selfhost_darwin_shards",
+    "selfhost-windows": "selfhost_windows_shards",
+}
+
+
+def _elf_deal_inputs(git, tree):
+    """The dealer's files and the regular gate names in a tested tree."""
+    raw = git.run("ls-tree", "-r", "-z", "--full-tree", tree, "--", "bench").stdout
+    fixed, members = {}, set()
+    for entry in raw.split(b"\0"):
+        if not entry:
+            continue
+        try:
+            metadata, path = entry.split(b"\t", 1)
+            mode, kind, sha = metadata.split(b" ")
+            name = path.decode("utf-8", "strict")
+        except (ValueError, UnicodeDecodeError) as error:
+            raise PassError("elf-tree-entry") from error
+        if name in ("bench/selfhost_gates.sh", "bench/selfhost_gates.weights", "bench/selfhost_gates.memory"):
+            if kind != b"blob" or mode not in (b"100644", b"100755"):
+                raise PassError("elf-dealer-file")
+            fixed[name] = (mode, sha)
+        if re.fullmatch(r"bench/(?:selfhost|native)_.*_exercise\.sh", name):
+            if kind != b"blob" or mode not in (b"100644", b"100755"):
+                raise PassError("elf-gate-kind")
+            members.add(name)
+    if len(fixed) != 3:
+        raise PassError("elf-dealer-file")
+    return fixed, members
+
+
+def elf_owner(evidence, current_tree, directory=ROOT, deadline=None):
+    """Use an admitted successful Linux step only when its deal is unchanged."""
+    if not _sha(current_tree):
+        return None
+    try:
+        candidates = []
+        for unit, source in evidence.items():
+            match = re.fullmatch(r"selfhost\[([1-9])/9\]", unit)
+            if match and any(step.get("name") == ELF_STEP and step.get("status") == "completed"
+                             and step.get("conclusion") == "success"
+                             for row in source["jobs"] for step in row["steps"]):
+                candidates.append((int(match.group(1)), source["tree_sha"]))
+        if not candidates:
+            return None
+        git = PassGit(directory, deadline if deadline is not None else time.monotonic() + 4)
+        current = _elf_deal_inputs(git, current_tree)
+        trees, owners = {}, set()
+        for owner, tree in candidates:
+            if not _sha(tree):
+                return None
+            if tree not in trees:
+                trees[tree] = _elf_deal_inputs(git, tree)
+            if trees[tree] != current:
+                return None
+            owners.add(owner)
+        return next(iter(owners)) if len(owners) == 1 else None
+    except (PassError, KeyError, TypeError, ValueError):
+        return None
+
+
+def compose_passes(baseline, jobs, lookup, mode, current_tree=None, directory=ROOT, deadline=None):
+    """Make the fresh units and verdict, closing fresh jobs over real needs."""
+    baseline = set(baseline)
+    units = proof_units(baseline)
+    if mode not in ("on", "shadow") or set(lookup["units"]) != units:
+        raise PassError("composition-input")
+    evidence = {unit: row for unit, row in lookup["units"].items() if "reason" not in row}
+    owner = elf_owner(evidence, current_tree, directory, deadline) if "selfhost-linux-arm64" in baseline else None
+    fresh = units - evidence.keys()
+    reasons = {unit: row["reason"] if "reason" in row else "candidate"
+               for unit, row in lookup["units"].items()}
+    while True:
+        running_jobs = {unit.split("[", 1)[0] for unit in fresh}
+        needed = {}
+        for consumer in sorted(running_jobs):
+            for producer in jobs[consumer]["needs"]:
+                if producer in NOT_PLANNED:
+                    continue
+                if producer not in baseline:
+                    raise PassError("producer-outside-baseline")
+                if consumer == "selfhost-linux-arm64" and producer == "selfhost":
+                    required = ({f"selfhost[{owner}/9]"} if owner is not None
+                                else proof_units({"selfhost"}))
+                else:
+                    required = proof_units({producer})
+                for unit in required - fresh:
+                    needed.setdefault(unit, f"required-by:{consumer}")
+        if not needed:
+            break
+        fresh.update(needed)
+        reasons.update(needed)
+    carried_units = units - fresh
+
+    def credit(unit):
+        row = evidence[unit]
+        return {"unit": unit, "run_id": row["run_id"], "attempt": row["attempt"],
+                "head_sha": row["head_sha"], "merge_sha": row["merge_sha"]}
+
+    proposed = [credit(unit) for unit in sorted(carried_units)]
+    actual_fresh = fresh if mode == "on" else units
+    actual_jobs = {unit.split("[", 1)[0] for unit in actual_fresh}
+    arrays = {output: [shard for shard in range(1, 10) if f"{job}[{shard}/9]" in actual_fresh]
+              for job, output in SHARD_OUTPUTS.items()}
+    verdict = {"version": 1, "mode": mode, "carried": proposed if mode == "on" else [],
+               "would_carry": proposed if mode == "shadow" else [], "reasons": reasons,
+               "requests": lookup["requests"], "stop_reason": lookup["stop_reason"],
+               "elf_owner": owner}
+    return {"baseline_jobs": sorted(baseline), "jobs": sorted(actual_jobs), **arrays, "verdict": verdict}
+
+
+def action_context(event, environment):
+    """The run and effective job inputs, or no context when not in Actions."""
+    try:
+        repository = environment["GITHUB_REPOSITORY"]
+        workflow = environment["GITHUB_WORKFLOW_REF"].split("@", 1)[0]
+        if workflow != f"{repository}/{PASS_PATH}":
+            raise PassError("workflow-ref")
+        context = {"repository": repository, "repository_id": int(environment["GITHUB_REPOSITORY_ID"]),
+                   "workflow_path": PASS_PATH, "event_name": environment["GITHUB_EVENT_NAME"],
+                   "ref": environment["GITHUB_REF"], "sha": environment["GITHUB_SHA"],
+                   "run_id": int(environment["GITHUB_RUN_ID"]), "run_number": int(environment["GITHUB_RUN_NUMBER"]),
+                   "run_attempt": int(environment["GITHUB_RUN_ATTEMPT"])}
+        config = {"darwin_runner": environment["CI_DARWIN_RUNNER"],
+                  "darwin_debug_runner": environment["CI_DARWIN_DEBUG_RUNNER"],
+                  "selfhost_lanes": environment["CI_SELFHOST_LANES"],
+                  "selfhost_lanes_darwin": environment["CI_SELFHOST_LANES_DARWIN"]}
+        return context, config, pass_record(event, context, config)
+    except (KeyError, TypeError, ValueError, PassError) as error:
+        raise PassError("actions-context") from error
+
+
+def carry_line(credit, shadow=False):
+    prefix = "would carry over" if shadow else "carried over"
+    return (f"{prefix}: {credit['unit']} from run {credit['run_id']} attempt {credit['attempt']}, "
+            f"head {credit['head_sha']}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--event", default=os.environ.get("GITHUB_EVENT_NAME"))
@@ -1212,11 +1362,22 @@ def main():
     if unread:
         sys.exit(f"ci_plan: `result` does not need {', '.join(unread)}")
 
+    event, context, config, record = None, None, None, None
+    if args.event == "pull_request" and os.environ.get("GITHUB_EVENT_NAME") == args.event:
+        try:
+            with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as event_file:
+                event = json.load(event_file)
+            context, config, record = action_context(event, os.environ)
+            print(encode_pass_record(record))
+        except (KeyError, OSError, TypeError, ValueError, PassError):
+            print("ci_plan: checkout could not be recorded; remembered passes are disabled", file=sys.stderr)
+
+    quota = {}
     files = args.files
     if files is None and args.event == "pull_request":
         try:
             files = pull_request_files(os.environ["GITHUB_EVENT_PATH"], os.environ["GITHUB_TOKEN"],
-                                       os.environ["GITHUB_REPOSITORY"])
+                                       os.environ["GITHUB_REPOSITORY"], quota)
         except (KeyError, OSError, TypeError, ValueError):
             files = None
             print("ci_plan: could not read pull request files, so every job runs", file=sys.stderr)
@@ -1227,10 +1388,11 @@ def main():
             base_text = Path(args.base_workflow).read_text(encoding="utf-8")
         else:
             base_text = base_workflow(os.environ.get("GITHUB_EVENT_PATH"), os.environ.get("GITHUB_TOKEN"),
-                                      os.environ.get("GITHUB_REPOSITORY"))
+                                      os.environ.get("GITHUB_REPOSITORY"), quota)
         ci_jobs = changed_ci_jobs(jobs, base_text)
 
-    selected, reason = plan(jobs, args.event, args.ref, files, bench_texts(), ci_jobs)
+    bench = bench_texts()
+    selected, reason = plan(jobs, args.event, args.ref, files, bench, ci_jobs)
     if ci_jobs is not None:
         reason += f"; {len(ci_jobs)} jobs differ from the base branch's workflow"
     if args.event == "schedule":
@@ -1246,18 +1408,48 @@ def main():
                 hours = int(age.total_seconds() // 3600)
                 selected, reason = set(), (f"{args.sha[:9]} passed the full set on master {hours} hours ago, "
                                            f"and a nightly run of it waits until that is {RECHECK_AFTER.days} days")
-    ordered = sorted(selected)
+    baseline = set(selected)
+    mode = ("on" if os.environ.get("CI_REMEMBERED_PASSES") == "on"
+            and isinstance(event, dict) and event.get("action") == "synchronize" else "shadow")
+    lookup = {"units": {unit: {"reason": "history-unavailable"} for unit in proof_units(baseline)},
+              "requests": 0, "stop_reason": "history-unavailable"}
+    lookup_deadline = time.monotonic() + 20
+    if record is not None and os.environ.get("GITHUB_TOKEN"):
+        lookup = remembered_passes(baseline, jobs, bench, event, context, config,
+                                   PassTransport(os.environ["GITHUB_TOKEN"]), quota.get("remaining"))
+    try:
+        composed = compose_passes(baseline, jobs, lookup, mode, record["tree_sha"] if record else None,
+                                  deadline=lookup_deadline)
+    except (KeyError, TypeError, ValueError, PassError):
+        lookup = {"units": {unit: {"reason": "composition-error"} for unit in proof_units(baseline)},
+                  "requests": lookup.get("requests", 0), "stop_reason": "composition-error"}
+        composed = compose_passes(baseline, jobs, lookup, "shadow")
+    ordered = composed["jobs"]
+    verdict = composed["verdict"]
     print(f"{reason}: {len(ordered)} of {len(jobs) - len(NOT_PLANNED)} jobs")
     for name in ordered:
         print(f"  {name}")
-    skipped = sorted(set(jobs) - selected - NOT_PLANNED)
+    skipped = sorted(set(jobs) - baseline - NOT_PLANNED)
     if skipped:
         print(f"skipped: {', '.join(skipped)}")
+    print(f"remembered passes: {verdict['requests']} requests, {verdict['stop_reason']}")
+    for unit, why in sorted(verdict["reasons"].items()):
+        if why.startswith("required-by:"):
+            print(f"required: {unit} ({why})")
+    lines = ([carry_line(item) for item in verdict["carried"]]
+             + [carry_line(item, True) for item in verdict["would_carry"]])
+    for line in lines:
+        print(line)
 
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a", encoding="utf-8") as f:
-            f.write(f"jobs={json.dumps(ordered)}\n")
+            for key in ("baseline_jobs", "jobs", *SHARD_OUTPUTS.values(), "verdict"):
+                f.write(f"{key}={json.dumps(composed[key], separators=(',', ':'))}\n")
+            for key, environment in (("darwin_runner", "CI_DARWIN_RUNNER"),
+                                     ("darwin_debug_runner", "CI_DARWIN_DEBUG_RUNNER")):
+                if environment in os.environ:
+                    f.write(f"{key}={os.environ[environment]}\n")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:
@@ -1265,6 +1457,8 @@ def main():
             f.write("".join(f"- `{name}`\n" for name in ordered))
             if skipped:
                 f.write(f"\nSkipped: {', '.join(f'`{n}`' for n in skipped)}\n")
+            if lines:
+                f.write("\n" + "\n".join(lines) + "\n")
 
 
 if __name__ == "__main__":
