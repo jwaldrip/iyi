@@ -19,12 +19,11 @@
 #                          exits, which is the same bargain `iyi build`
 #                          makes
 #
-# A worker is retired when the wire goes quiet (`RETIRE_IDLE`) or after
-# `RETIRE_AFTER` requests, never while a request of its own or a change's
-# verdict is in flight — so the code lens that runs the person's program
-# is not killed half-way, and the replacement is warmed while nobody is
-# typing. Its successor is handed the buffers with `iyi/adopt` and asked
-# for the focused file's verdict, which is the state the dead one had.
+# A worker is replaced when the wire goes quiet (`RETIRE_IDLE`) or it
+# exceeds its memory or request budget. A busy predecessor drains its
+# existing requests and verdicts while a successor accepts new frames.
+# The successor adopts the open buffers and warms the focused file when
+# the wire next goes quiet.
 #
 # This is the shape `iyi daemon` already uses for builds — analyse once,
 # fork per build, let the child's exit do the freeing (IV.1d) — and the
@@ -38,9 +37,9 @@
 #     worker's death is reported to whoever was waiting, its successor
 #     starts on the next request, and the person keeps typing.
 #   * the server the worker runs is *exactly* today's server. The proxy
-#     parses four notifications and two requests and relays everything
-#     else as bytes — malformed frames included, so the protocol's
-#     refusals still come from the one place that implements them.
+#     tracks the session state and routes requests between workers.
+#     Malformed frames still reach the worker, so protocol refusals come
+#     from the server that implements them.
 require "json"
 require "./text"
 require "./reader"
@@ -83,18 +82,19 @@ module Iyi::Lsp
     # is paid out of the silence rather than out of the next keystroke.
     RETIRE_IDLE = 2.seconds
 
-    # The proxy's own requests ride ids no client would send, and their
-    # answers are dropped rather than forwarded.
+    # Proxy-owned ids distinguish its requests and worker requests sent
+    # to the client from ids the client chose for its own requests.
     PRIVATE_ID = "iyi/proxy:"
 
     # One worker: the process, what it owes, and what it has cost.
     private class Worker
       getter process : Process
-      # The ids forwarded to it and not yet answered. A worker with
-      # something in flight is never retired — the code lens that runs
-      # the person's program is a request too, and killing it half-way
-      # would be the proxy losing work to save memory.
+      # The client's requests this worker still has to answer.
       getter outstanding = Set(String).new
+      # Requests the worker made of the client, awaiting its reply.
+      getter client_requests = Set(String).new
+      # Buffer lifetimes captured when this worker starts draining.
+      getter generations = {} of String => Int64
       property answered = 0
       # Resident megabytes, as it last said. Zero where the platform has
       # no cheap way to ask.
@@ -122,7 +122,7 @@ module Iyi::Lsp
       end
 
       def idle? : Bool
-        @outstanding.empty? && @verdicts.empty?
+        @outstanding.empty? && @client_requests.empty? && @verdicts.empty?
       end
 
       # Has it cost enough to be worth the fifth of a second its
@@ -134,6 +134,9 @@ module Iyi::Lsp
     end
 
     @worker : Worker?
+    # A spent worker finishes its existing work while its successor
+    # accepts new traffic. Only one predecessor may drain at a time.
+    @draining : Worker?
     # uri => text, applied the same way the worker applies it.
     @documents = {} of String => String
     # The handshake, kept verbatim: a fresh worker is the same server
@@ -159,6 +162,9 @@ module Iyi::Lsp
     # pairing it with whatever the buffer holds now would hand over a
     # text that never compiled.
     @versions = {} of String => Int64
+    # Versions can be reused after a close and reopen of the same URI.
+    @generations = {} of String => Int64
+    @generation = 0_i64
     @clean = {} of String => String
     # The focused buffer and its text when the last worker died, which
     # its successors are not warmed on (`warm`).
@@ -202,6 +208,11 @@ module Iyi::Lsp
     # A client's `workspace/diagnostic` in flight, by id: its params, and
     # the items answered so far by the workers that carried it (`pulled`).
     @pulls = {} of String => {JSON::Any?, Hash(String, JSON::Any)}
+    # A partial workspace pull waits here if the drain slot is occupied
+    # and its worker still owes other answers.
+    @continued_pulls = {} of String => {Worker, JSON::Any?, Hash(String, JSON::Any)}
+    # Client-visible request id => issuing worker and its original id.
+    @client_requests = {} of String => {Worker, JSON::Any}
 
     def run : Nil
       spawn do
@@ -221,8 +232,21 @@ module Iyi::Lsp
       end
 
       while @running
+        finish_drain
+        continue_pulls
         # Frames the burst-gathering below took off the wire and did not
         # use come first; nothing may overtake them.
+        # Answers and footprint reports may pass pending client frames.
+        # Otherwise a sustained input burst starves the retirement signal
+        # while the worker continues compiling everything already queued.
+        unless @pending.empty?
+          select
+          when packet = @answers.receive
+            receive_answer(packet)
+            next
+          else
+          end
+        end
         if body = @pending.shift?
           dispatch(body)
           next
@@ -233,13 +257,7 @@ module Iyi::Lsp
           break unless body
           dispatch(body)
         when packet = @answers.receive
-          worker, body = packet
-          next unless worker.same?(@worker)
-          if body
-            answer(worker, body)
-          else
-            bury(worker)
-          end
+          receive_answer(packet)
         when timeout(RETIRE_IDLE)
           # A worker that owes something and has died without its pipe
           # closing: a process it started still holds that pipe (on
@@ -248,6 +266,10 @@ module Iyi::Lsp
           # when that process ends (`dead?`).
           if (worker = @worker) && !worker.idle? && dead?(worker)
             bury(worker)
+            next
+          end
+          if (draining = @draining) && dead?(draining)
+            bury(draining)
             next
           end
           # Nothing on either side for two seconds: the person is
@@ -278,10 +300,23 @@ module Iyi::Lsp
       if worker = @worker
         stop(worker)
       end
+      if draining = @draining
+        stop(draining)
+      end
       @outbox.close
     end
 
     # ── The editor's frames ──────────────────────────────────────────────
+
+    private def receive_answer(packet : {Worker, Bytes?}) : Nil
+      worker, body = packet
+      return unless worker.same?(@worker) || worker.same?(@draining)
+      if body
+        answer(worker, body)
+      else
+        bury(worker)
+      end
+    end
 
     private def dispatch(body : Bytes) : Nil
       message = parse(body)
@@ -296,6 +331,25 @@ module Iyi::Lsp
       method = table.try(&.["method"]?).try(&.as_s?)
       params = table.try(&.["params"]?)
       id = table.try(&.["id"]?)
+
+      # A dead predecessor can still have its pipe held by a child. Check
+      # it on traffic too, not only after an idle timeout.
+      if (draining = @draining) && dead?(draining)
+        bury(draining)
+      end
+      if method == "$/cancelRequest" &&
+         (cancel_id = params.try(&.as_h?).try(&.["id"]?)) && !cancel_id.raw.nil?
+        key = cancel_id.to_json
+        if @continued_pulls.delete(key)
+          @pulls.delete(key)
+          cancelled(key)
+          return
+        end
+        if (draining = @draining) && draining.outstanding.includes?(key)
+          bury(draining) unless write_frame(draining, body)
+          return
+        end
+      end
 
       # The proxy reads what it has to keep and nothing else. Every
       # frame still reaches the worker below, so a method this case
@@ -317,6 +371,8 @@ module Iyi::Lsp
         if document && (uri = document["uri"]?.try(&.as_s?)) &&
            (text = document["text"]?.try(&.as_s?))
           @documents[uri] = text
+          @generation += 1
+          @generations[uri] = @generation
           @versions[uri] = document["version"]?.try(&.as_i64?) || 0_i64
           @focus = uri
           opened = uri
@@ -365,6 +421,10 @@ module Iyi::Lsp
           # didChange cannot.
           post(one_change(newest, changes), nil)
           @documents[uri] = text
+          unless @generations.has_key?(uri)
+            @generation += 1
+            @generations[uri] = @generation
+          end
           @versions[uri] = newest.dig?("textDocument", "version").try(&.as_i64?) ||
                            (@versions[uri]? || 0_i64) + 1
           owe(uri, newest.dig?("textDocument", "version").try(&.as_i64?))
@@ -382,9 +442,11 @@ module Iyi::Lsp
           # did not compile was handed to a successor seeded with the
           # text from before it was closed.
           @versions.delete(uri)
+          @generations.delete(uri)
           @clean.delete(uri)
           @focus = nil if @focus == uri
           @worker.try &.verdicts.delete(uri)
+          @draining.try &.verdicts.delete(uri)
         end
       when "workspace/diagnostic"
         # Kept to be carried on in a successor where this worker stops at
@@ -392,6 +454,12 @@ module Iyi::Lsp
         @pulls[id.to_json] = {params, {} of String => JSON::Any} if id && !id.raw.nil?
       when "shutdown"
         @shut_down = true
+        @continued_pulls.each_key { |key| refuse(key, nil) }
+        @continued_pulls.clear
+        if draining = @draining
+          stop(draining)
+          bury(draining)
+        end
       when "exit"
         # The protocol's own rule: 0 after a `shutdown`, 1 for an `exit`
         # that skipped it. The worker is told too, so it exits for the
@@ -409,8 +477,20 @@ module Iyi::Lsp
       # gets the protocol's refusal rather than silence. `result` or
       # `error` is what tells the two apart.
       answering = table ? (table.has_key?("result") || table.has_key?("error")) : false
-      # The client answering the proxy's own request (`watch_files`): the
-      # worker asked nothing, and is not told.
+      if answering && id && (pending = @client_requests.delete(id.to_json))
+        issuer, original_id = pending
+        issuer.client_requests.delete(id.to_json)
+        if issuer.same?(@worker) || issuer.same?(@draining)
+          reply = original_id.to_json == id.to_json ? body : replace_id(table.not_nil!, original_id)
+          if dead?(issuer) || !write_frame(issuer, reply)
+            bury(issuer)
+          else
+            reply_barrier(issuer)
+          end
+        end
+        return
+      end
+      # The client's reply to `watch_files` belongs only to the proxy.
       return if answering && id.try(&.as_s?).try(&.starts_with?(PRIVATE_ID))
       post(body, id, request: !answering)
       # The worker publishes a didOpen's verdict at the version the frame
@@ -591,68 +671,78 @@ module Iyi::Lsp
       bury(worker, retry: body, id: id, request: request)
     end
 
+    # Writing a reply to the pipe does not mean the worker has read it.
+    # A private request behind it keeps a draining worker alive until its
+    # response proves the earlier frame was handled.
+    private def reply_barrier(worker : Worker) : Nil
+      id = private_id
+      worker.outstanding << id.to_json
+      frame = JSON.build do |json|
+        json.object do
+          json.field "jsonrpc", "2.0"
+          json.field "id", id
+          json.field "method", "iyi/proxy/barrier"
+        end
+      end
+      bury(worker) unless write_frame(worker, frame.to_slice)
+    end
+
     # ── The worker's frames ──────────────────────────────────────────────
 
     private def answer(worker : Worker, body : Bytes) : Nil
       table = parse(body).try(&.as_h?)
 
-      # The worker saying what it has cost. Not LSP and not the client's
-      # business: it is the retirement signal, and it stops here.
       if table && table["method"]?.try(&.as_s?) == "iyi/footprint"
-        worker.footprint = table["params"]["megabytes"].as_i
-        # The worker says what it cost after it has written its answer,
-        # so the first word after its first answer is what that answer's
-        # compile cost. A replayed handshake is answered to nobody and
-        # does not count (`hand_over`).
-        worker.settled = worker.footprint if worker.answered_once && worker.settled.zero?
-        retire(warm_now: false) if worker.idle? && worker.spent?
+        # The predecessor's cost cannot decide the successor's retirement.
+        if worker.same?(@worker)
+          worker.footprint = table["params"]["megabytes"].as_i
+          worker.settled = worker.footprint if worker.answered_once && worker.settled.zero?
+          reconsider(worker)
+        end
         return
       end
 
       unless table && (id = table["id"]?) && (table.has_key?("result") || table.has_key?("error"))
-        # A notification — diagnostics, progress, a log line — or a
-        # request the server is making of the client. Whoever the worker
-        # is, the client hears it.
-        #
-        # A clean verdict is also the one thing that says a text
-        # compiled, and the successor needs one to answer a cursor
-        # question in a buffer that has stopped compiling. Taken only
-        # where the version it names is the version this proxy holds:
-        # a verdict about a version already typed past says nothing
-        # about what the buffer is now. See `@clean`.
-        if table && table["method"]?.try(&.as_s?) == "textDocument/publishDiagnostics" &&
-           (params = table["params"]?) &&
-           (uri = params["uri"]?.try(&.as_s?)) &&
-           params["diagnostics"]?.try(&.as_a?).try(&.empty?) &&
-           params["version"]?.try(&.as_i64?) == @versions[uri]? &&
-           (held = @documents[uri]?)
-          @clean[uri] = held
+        method = table.try(&.["method"]?).try(&.as_s?)
+        if method == "textDocument/publishDiagnostics"
+          params = table.try(&.["params"]?).try(&.as_h?)
+          uri = params.try(&.["uri"]?).try(&.as_s?)
+          version = params.try(&.["version"]?).try(&.as_i64?)
+          if uri
+            worker.verdicts.delete(uri) if version && worker.verdicts[uri]? == version
+            # A draining worker may finish a version that the editor has
+            # already changed or closed. The successor owes newer changes.
+            return if worker.same?(@draining) &&
+                      (version.nil? || version != @versions[uri]? ||
+                      worker.generations[uri]? != @generations[uri]?)
+            if version && version == @versions[uri]? &&
+               params.try(&.["diagnostics"]?).try(&.as_a?).try(&.empty?) &&
+               (held = @documents[uri]?)
+              @clean[uri] = held
+            end
+          elsif worker.same?(@draining)
+            return
+          end
+        elsif method && (server_id = table.try(&.["id"]?)) && !server_id.raw.nil?
+          # Namespace every worker request. Workers can reuse the same id,
+          # and a reply to a dead worker must never reach its successor.
+          visible_id = JSON::Any.new(private_id)
+          key = visible_id.to_json
+          body = replace_id(table.not_nil!, visible_id)
+          @client_requests[key] = {worker, server_id}
+          worker.client_requests << key
         end
-        # The verdict a change was owed (`Worker#verdicts`). The memory
-        # bound passes over a worker that owes one, and retires it once
-        # it has said it.
-        if table && table["method"]?.try(&.as_s?) == "textDocument/publishDiagnostics" &&
-           (uri = table["params"]?.try(&.["uri"]?).try(&.as_s?)) &&
-           (owed = worker.verdicts[uri]?) && table["params"]["version"]?.try(&.as_i64?) == owed
-          worker.verdicts.delete(uri)
-          @outbox.send body
-          retire(warm_now: false) if worker.idle? && worker.spent?
-          return
-        end
+        # Progress and log notifications remain useful while work drains.
         @outbox.send body
+        reconsider(worker)
         return
       end
 
-      # An answer carrying `id: null` is the protocol's shape for "the id
-      # was inside the frame I could not parse" (-32700). Nobody can be
-      # waiting on an id that was never read, and the client is waiting
-      # all the same, so it goes through: the rule below is about ids,
-      # and this is the absence of one.
+      # Parse errors carry a null id and must reach the client.
       if id.raw.nil?
         @outbox.send body
         return
       end
-
       key = id.to_json
       waited = worker.outstanding.delete(key)
       worker.answered_once = true if waited
@@ -660,25 +750,19 @@ module Iyi::Lsp
         return unless merged = pulled(worker, key, pull, table, body)
         body = merged
       end
-      # An answer to a question the client did not ask: the proxy's own
-      # warm-up, or a replayed `initialize` whose answer the client
-      # already has. Dropping it is the whole trick that lets a worker be
-      # replaced mid-session — the client's stream is the stream it would
-      # have had from one process that never died.
+      # Replay and warm-up answers were not requested by the client.
       if waited && !key.starts_with?(%("#{PRIVATE_ID}))
         worker.answered += 1
         @outbox.send body
       end
-      retire(warm_now: false) if worker.idle? && worker.spent?
+      reconsider(worker)
     end
 
     # The answer to a client's workspace pull, from every worker that
     # carried it: the items this one judged added to the ones before it.
-    # Nil where the pull goes on in a successor - this worker stopped at
-    # its bound (`iyi/partial`) with nothing else in flight, and is
-    # retired here. Each successor is handed the ids judged so far, and
-    # answers those files `unchanged`, which the client has never had:
-    # the full item from the worker that judged them is the one kept.
+    # A partial answer is carried on the current worker if its author is
+    # draining. Otherwise it waits for a successor, without killing other
+    # requests that worker still owes.
     private def pulled(worker : Worker, key : String, pull : {JSON::Any?, Hash(String, JSON::Any)},
                        table : Hash(String, JSON::Any), body : Bytes) : Bytes?
       params, judged = pull
@@ -691,13 +775,15 @@ module Iyi::Lsp
         next if judged[uri]?.try(&.["kind"]?).try(&.as_s?) == "full"
         judged[uri] = item
       end
-      if result["iyi/partial"]?.try(&.as_bool?) && worker.idle?
-        retire(warm_now: false)
-        if (successor = @worker) && !successor.same?(worker)
+      if result["iyi/partial"]?.try(&.as_bool?)
+        if @shut_down
+          refuse(key, nil)
+        else
           @pulls[key] = pull
-          post(continued_pull(key, params, judged), JSON.parse(key))
-          return
+          @continued_pulls[key] = {worker, params, judged}
+          continue_pulls
         end
+        return
       end
       JSON.build do |json|
         json.object do
@@ -712,6 +798,27 @@ module Iyi::Lsp
           end
         end
       end.to_slice
+    end
+
+    # One outstanding client pull remains one answer across workers. A
+    # second busy predecessor cannot be created while the first drains.
+    private def continue_pulls : Nil
+      return if @shut_down
+      while pair = @continued_pulls.first?
+        key, continuation = pair
+        worker, params, judged = continuation
+        if worker.same?(@worker)
+          return if @draining && !worker.idle?
+          retire(warm_now: false)
+          if worker.same?(@worker)
+            @continued_pulls.delete(key)
+            refuse(key, nil)
+            next
+          end
+        end
+        @continued_pulls.delete(key)
+        post(continued_pull(key, params, judged), JSON.parse(key))
+      end
     end
 
     # The client's pull again, as the client sent it, with the files
@@ -753,24 +860,58 @@ module Iyi::Lsp
     # the dead worker never read (*retry*) goes to its successor as it
     # came, a client's answer to a server request still unregistered.
     private def bury(worker : Worker, retry : Bytes? = nil, id : JSON::Any? = nil, request : Bool = true) : Nil
-      return unless worker.same?(@worker)
+      current = worker.same?(@worker)
+      draining = worker.same?(@draining)
+      return unless current || draining
       status = worker.process.wait rescue nil
-      @worker = nil
-      # The text the person is in when a worker dies is the likeliest to
-      # have killed it, and `warm` would compile it again first thing in
-      # every successor: a buffer of 600 open parentheses (a stack
-      # overflow) took down the worker that answered each request after
-      # it, and every request in the session, about any file, answered
-      # -32603 "did not survive" for as long as it was focused.
-      if (focus = @focus) && (held = @documents[focus]?)
-        @fatal = {focus, held}
+      worker.client_requests.each { |key| @client_requests.delete(key) }
+      if current
+        @worker = nil
+        # Do not warm the same focused text after it killed a worker.
+        if (focus = @focus) && (held = @documents[focus]?)
+          @fatal = {focus, held}
+        end
+      else
+        @draining = nil
       end
       worker.outstanding.each do |key|
         next if key.starts_with?(%("#{PRIVATE_ID}))
         next if retry && id && key == id.to_json
         refuse(key, status)
       end
+      if draining && !@shut_down
+        worker.verdicts.each do |uri, version|
+          next unless (text = @documents[uri]?) && @versions[uri]? == version
+          next if @worker.try(&.verdicts[uri]?) == version
+          # The successor adopted this text without publishing it. Ask it
+          # for the verdict the dead predecessor could not deliver.
+          frame = JSON.build do |json|
+            json.object do
+              json.field "jsonrpc", "2.0"
+              json.field "method", "textDocument/didChange"
+              json.field "params" do
+                json.object do
+                  json.field "textDocument" do
+                    json.object do
+                      json.field "uri", uri
+                      json.field "version", version
+                    end
+                  end
+                  json.field "contentChanges" do
+                    json.array { json.object { json.field "text", text } }
+                  end
+                end
+              end
+            end
+          end
+          post(frame.to_slice, nil)
+          owe(uri, version)
+        end
+      end
       post(retry, id, request) if retry
+      if draining && (current_worker = @worker)
+        reconsider(current_worker)
+      end
     end
 
     # Whether the worker has exited, asked of the process rather than of
@@ -791,10 +932,9 @@ module Iyi::Lsp
 
     # ── Retirement ───────────────────────────────────────────────────────
 
-    # Replace the worker. Only ever called with nothing in flight, so
-    # nothing is interrupted and nothing is lost: the successor is handed
-    # the buffers and asked for the focused file's verdict, which is the
-    # state its predecessor had.
+    # Replace the current worker without interrupting its requests.
+    # An idle predecessor stops; a busy predecessor drains. The successor
+    # adopts the open buffers before it receives new frames.
     #
     # The successor is started *before* the predecessor is stopped, and
     # a failure to start is a retirement that does not happen rather than
@@ -804,11 +944,8 @@ module Iyi::Lsp
     # have taken the editor down with an exception where before there was
     # one warm process that needed nothing from the disk.
     #
-    # A retirement on the memory bound happens between two requests, with
-    # the next one likely already on the wire: its successor is handed the
-    # buffers now and warmed at the next quiet (`@warm_pending`), because
-    # a warm-up sent first is a compile the next request waits behind -
-    # 0.8 s for an unchanged workspace pull that compiles nothing.
+    # A successor on the memory bound is warmed at the next quiet
+    # (`@warm_pending`), so a warm-up does not delay the next request.
     #
     # Past `shutdown` nothing is retired: there is no keystroke left to
     # save a compile for. The refusal of every request but `exit` lives in
@@ -818,6 +955,9 @@ module Iyi::Lsp
     private def retire(warm_now : Bool = true) : Nil
       return if @shut_down
       return unless old = @worker
+      # An idle current worker can be replaced even while an older one
+      # drains; a busy one must wait for the single drain slot.
+      return if @draining && !old.idle?
       if ENV["IYI_LSP_MEMORY_TRACE"]?
         STDERR.puts "lsp-memory-event time_unix_ms=#{Time.utc.to_unix_ms} pid=#{Process.pid} event=retire_start old_pid=#{old.process.pid} reported_peak_mib=#{old.footprint} warm_now=#{warm_now}"
         STDERR.flush
@@ -834,12 +974,35 @@ module Iyi::Lsp
         STDERR.flush
       end
       @worker = successor
-      stop(old)
+      if old.idle?
+        stop(old)
+      else
+        @draining = old
+        old.generations.merge!(@generations)
+      end
       if ENV["IYI_LSP_MEMORY_TRACE"]?
-        STDERR.puts "lsp-memory-event time_unix_ms=#{Time.utc.to_unix_ms} pid=#{Process.pid} event=retire_stopped old_pid=#{old.process.pid} new_pid=#{successor.process.pid}"
+        STDERR.puts "lsp-memory-event time_unix_ms=#{Time.utc.to_unix_ms} pid=#{Process.pid} event=#{old.idle? ? "retire_stopped" : "retire_draining"} old_pid=#{old.process.pid} new_pid=#{successor.process.pid}"
         STDERR.flush
       end
       hand_over(successor, warm_now)
+    end
+
+    private def reconsider(worker : Worker) : Nil
+      return unless worker.same?(@worker) && worker.spent?
+      retire(warm_now: false) if worker.idle? || @draining.nil?
+    end
+
+    private def finish_drain : Nil
+      return unless worker = @draining
+      if dead?(worker)
+        bury(worker)
+      elsif worker.idle?
+        @draining = nil
+        stop(worker)
+        if current = @worker
+          reconsider(current)
+        end
+      end
     end
 
     # A worker, or nil if this binary can no longer be started.
@@ -998,6 +1161,31 @@ module Iyi::Lsp
       JSON.parse(String.new(body))
     rescue
       nil
+    end
+
+    private def replace_id(table : Hash(String, JSON::Any), id : JSON::Any) : Bytes
+      JSON.build do |json|
+        json.object do
+          table.each do |name, value|
+            json.field(name) { (name == "id" ? id : value).to_json(json) }
+          end
+        end
+      end.to_slice
+    end
+
+    private def cancelled(key : String) : Nil
+      @outbox.send(JSON.build do |json|
+        json.object do
+          json.field "jsonrpc", "2.0"
+          json.field "id" { json.raw key }
+          json.field "error" do
+            json.object do
+              json.field "code", -32800
+              json.field "message", "the client cancelled the request"
+            end
+          end
+        end
+      end.to_slice)
     end
 
     # What a client waiting on a dead worker is told. The status is in

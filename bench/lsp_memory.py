@@ -687,7 +687,7 @@ def workspace_gate(argv, measured, direct):
              detail + f", bound {bound} MB ({made})")
 
 
-def editor_session(argv, direct):
+def editor_session(argv, direct, keys=300, gap=0.03):
     """Pipeline the requests an editor sends on each keystroke.
 
     Unlike typing_session, the client reads answers while it keeps typing.
@@ -696,7 +696,6 @@ def editor_session(argv, direct):
     the same answer and a fresh session can independently check its last
     verdict and hover.
     """
-    keys, gap = 300, 0.03
     ceiling, rest_ceiling = 1200, PACED_CEILING_MB
     methods = ("textDocument/semanticTokens/full", "textDocument/inlayHint",
                "textDocument/codeLens", "textDocument/documentSymbol",
