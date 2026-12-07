@@ -4,3 +4,12 @@ spec/compiler/codegen/iyi_case_equality_spec.cr	it "matches a range arm by inclu
 spec/compiler/codegen/iyi_object_type_id_spec.cr	it "dispatches a case over a recursive union once the value arms narrow it to generic instances" do	A	test/language/type_id_dispatch_test.iyi	dispatches a case over a recursive union once the value arms narrow it to generic instances
 spec/compiler/codegen/iyi_object_type_id_spec.cr	it "dispatches a virtual call over an instantiated generic's subclass" do	A	test/language/type_id_dispatch_test.iyi	dispatches a virtual call over an instantiated generic's subclass
 spec/compiler/codegen/iyi_object_type_id_spec.cr	it "writes nothing ahead of a program's output when it names both streams" do	A	test/language/type_id_dispatch_test.iyi	writes nothing ahead of a program's output when it names both streams
+spec/compiler/semantic/iyi_spec.cr	it "accepts `uninitialized` in a module marked @[Unsafe]" do	B	test/language/unsafe_uninitialized_test.iyi	accepts `uninitialized` in a module marked @[Unsafe]
+spec/compiler/semantic/iyi_spec.cr	it "allows an import naming exported names" do	B	test/language/exported_import/import_test.iyi	allows an import naming exported names
+spec/compiler/semantic/iyi_spec.cr	it "covers a subclass's copy of the class variable" do	B	test/language/inherited_class_variable_test.iyi	covers a subclass's copy of the class variable
+spec/compiler/semantic/iyi_spec.cr	it "exports an alias" do	B	test/language/exported_alias_test.iyi	exports an alias
+spec/compiler/semantic/iyi_spec.cr	it "keeps a `return` in initialize once every field is assigned" do	B	test/language/initialize_return_test.iyi	keeps a `return` in initialize once every field is assigned
+spec/compiler/semantic/iyi_spec.cr	it "leaves an unexported def to infer, which is the point of the mark" do	B	test/language/unexported_inference_test.iyi	leaves an unexported def to infer, which is the point of the mark
+spec/compiler/semantic/iyi_spec.cr	it "leaves the methods of an exported type alone" do	B	test/language/exported_trait_methods_test.iyi	leaves the methods of an exported type alone
+spec/compiler/semantic/iyi_spec.cr	it "puts a module's own functions in scope for a generic type declared in it" do	B	test/language/module_generic_scope_test.iyi	puts a module's own functions in scope for a generic type declared in it
+spec/compiler/semantic/iyi_spec.cr	it "puts a module's own functions in scope for the types declared in it" do	B	test/language/module_scope_test.iyi	puts a module's own functions in scope for the types declared in it

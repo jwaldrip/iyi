@@ -803,48 +803,6 @@ describe "Semantic: iyi" do
   end
 
   describe "module header" do
-    it "puts a module's own functions in scope for the types declared in it" do
-      # An iyi module is a compilation unit, so its `def`s are functions in
-      # lexical scope. Crystal modules do not work this way, which is what the
-      # next spec pins down.
-      assert_no_errors <<-CODE
-        module app/thing
-
-        def helper
-          1
-        end
-
-        struct T
-          def go : Int32
-            helper
-          end
-        end
-
-        T.new.go
-        CODE
-    end
-
-    it "puts a module's own functions in scope for a generic type declared in it" do
-      # `Box(Int32)` is a generic instance, which is not a named type: the
-      # walk out to the module stopped at it, and only a generic type's
-      # methods could not call their own module's functions.
-      assert_no_errors <<-CODE
-        module app/thing
-
-        def helper
-          1
-        end
-
-        struct Box(T)
-          def go : Int32
-            helper
-          end
-        end
-
-        Box(Int32).new.go
-        CODE
-    end
-
     it "leaves a Crystal module scoping exactly as it was" do
       assert_error <<-CODE, "undefined local variable or method 'helper'"
         module Thing
@@ -3222,25 +3180,6 @@ describe "Semantic: iyi" do
         CODE
     end
 
-    it "keeps a `return` in initialize once every field is assigned" do
-      # `std/regex`'s `RxRuns` stops there when the automaton does not apply.
-      assert_no_errors <<-CODE, filename: "x.iyi"
-        class Box
-          @value : Int32
-          @name : String
-
-          def initialize(early : Bool)
-            @value = 1
-            @name = "named"
-            return if early
-            @value = 2
-          end
-        end
-
-        Box.new(true)
-        CODE
-    end
-
     # iyi: a module's initialisation may not fail (SPEC.md III.5). Already
     # rejected before this, but through Crystal's rule about `return` — which
     # is what the expansion happens to be made of, and explains nothing.
@@ -3816,20 +3755,6 @@ describe "Semantic: iyi" do
         CODE
     end
 
-    it "leaves an unexported def to infer, which is the point of the mark" do
-      assert_no_errors <<-CODE
-        module app/thing
-
-        def twice(x)
-          x + x
-        end
-
-        pub def four : Int32
-          twice(2)
-        end
-        CODE
-    end
-
     # `pub` is what another module may name, and two kinds of declaration
     # were missing from it. An `alias` is a name for a type - half of what
     # the `validator` shard's surface is - and an `annotation` is applied
@@ -3837,18 +3762,6 @@ describe "Semantic: iyi" do
     # somebody else's module writes `@[Check::Checker]`. Both were refused
     # by the parser ("can't apply `pub` to ..."), which left a migrated
     # tree unable to export either.
-    it "exports an alias" do
-      assert_no_errors <<-CODE
-        module app/thing
-
-        pub alias Money = Int32
-
-        pub def owed : Money
-          1
-        end
-        CODE
-    end
-
     it "leaves an unexported alias to the module's own body" do
       assert_error <<-CODE, "does not export `Money`"
         module app/thing
@@ -3969,44 +3882,10 @@ describe "Semantic: iyi" do
       error.message.should_not(be_nil).should contain "`import app/bags` is enough to write `Bag`"
     end
 
-    it "allows an import naming exported names" do
-      # `semantic` rather than `assert_type`: a `module app/greeter` header
-      # scopes the whole rest of the source into the module, so the last
-      # expression is inside it and the program's type is the module's, not the
-      # call's. What is being asserted here is that nothing raises.
-      semantic(<<-CODE)
-        module app/greeter
-
-        pub def polite : Int32
-          1
-        end
-
-        pub trait Greet
-          abstract def greet : Int32
-        end
-
-        module Consumer
-          import app/greeter::{polite, Greet}
-
-          def self.go : Int32
-            polite
-          end
-        end
-
-        Consumer.go
-        CODE
-    end
-
-    # An `import app/greeter::*` reaching only the exported names cannot be
-    # written here for the same reason: the header scopes the rest of the
-    # source into the module, so any consumer declared after it is *inside*
-    # the module and sees its names lexically — which is right, R-2 is about
-    # what another module reaches. `samples/iyi/modules.iyi` is a separate
-    # file and is where that half is exercised.
-
-    # `Consumer` is inside app/greeter (see above), so the reason given is
-    # the one for the module's own code; `bench/agent_loop.py` holds the
-    # one another module is given.
+    # These fixtures place `Consumer` inside app/greeter, where it sees the
+    # module's names lexically. `samples/iyi/modules.iyi` exercises a consumer
+    # in a separate file. The errors below describe the module's own code;
+    # `bench/agent_loop.py` holds the one another module is given.
     it "refuses a qualified call to a name the module does not export" do
       assert_error <<-CODE, "App::Greeter does not export 'helper', and a qualified name reaches only what a module exports, from inside it too: write `helper` here"
         module app/greeter
@@ -4045,40 +3924,6 @@ describe "Semantic: iyi" do
         end
 
         Consumer.go
-        CODE
-    end
-
-    it "leaves the methods of an exported type alone" do
-      # The carve-out that matters: only the unit's own body carries `pub`. A
-      # `def` inside a `pub trait` belongs to the trait — `Enumerable#to_a`
-      # writes no `pub` and has to stay callable on every implementer.
-      semantic(<<-CODE)
-        module std/enumerable
-
-        pub trait Container
-          type Elem
-
-          abstract def first : Elem
-
-          def again : Elem
-            first
-          end
-        end
-
-        pub struct Nums
-          def initialize
-          end
-        end
-
-        impl Container for Nums
-          type Elem = Int32
-
-          def first : Int32
-            1
-          end
-        end
-
-        Nums.new.again
         CODE
     end
 
@@ -6226,31 +6071,6 @@ describe "Semantic: iyi" do
             CODE
         end
 
-        # A subclass holds a copy of each class variable it inherits: its
-        # own storage, set by the same initializer. The claim on the
-        # declaration covers the copy, and is proven for it on its own.
-        it "covers a subclass's copy of the class variable" do
-          semantic(reach_stub + ledger + <<-CODE, filename: "x.iyi")
-            class Registry
-              @[SafeReach("set once at startup, then only read")]
-              @@db = Ledger.new
-
-              def rows : Int32
-                @@db.rows
-              end
-            end
-
-            class Local < Registry
-            end
-
-            g = G
-            g.spawn(unit: :new) do
-              Local.new.rows
-              nil
-            end
-            CODE
-        end
-
         it "is refused for a subclass's copy a parallel block writes" do
           assert_error(reach_stub + ledger + <<-CODE, "@[SafeReach] on `@@db` is refused: nothing proves every thread may reach it safely. `@@db.add` in `Local#note` at x.iyi:", filename: "x.iyi")
             class Registry
@@ -6720,14 +6540,6 @@ describe "Semantic: iyi" do
   describe "unsafe code (SPEC.md III.13)" do
     it "refuses `uninitialized` in a module not marked @[Unsafe]" do
       assert_error(<<-CODE, "`uninitialized Int32` is a value nothing has written, and a reference read from it points anywhere, and `x.iyi` is not marked unsafe", filename: "x.iyi")
-        x = uninitialized Int32
-        x
-        CODE
-    end
-
-    it "accepts `uninitialized` in a module marked @[Unsafe]" do
-      semantic(<<-CODE, filename: "x.iyi")
-        @[Unsafe("reads a word before it is written, on purpose")]
         x = uninitialized Int32
         x
         CODE

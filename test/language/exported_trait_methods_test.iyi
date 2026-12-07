@@ -1,0 +1,28 @@
+module test/language/exported_trait_methods_test
+
+pub trait Container
+  type Elem
+
+  abstract def first : Elem
+
+  def again : Elem
+    first
+  end
+end
+
+pub struct Nums
+  def initialize
+  end
+end
+
+impl Container for Nums
+  type Elem = Int32
+
+  def first : Int32
+    1
+  end
+end
+
+test "leaves the methods of an exported type alone" do
+  assert_eq 1, Nums.new.again
+end

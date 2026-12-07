@@ -1,0 +1,11 @@
+module test/language/exported_alias_test
+
+pub alias Money = Int32
+
+pub def owed : Money
+  1
+end
+
+test "exports an alias" do
+  assert_eq 1, owed
+end
