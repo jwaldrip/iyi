@@ -3,10 +3,12 @@ module test/language/generic_multi_test
 trait Show
   abstract def show : Int32
 end
+
 struct Pair(X, Y)
   def initialize(@x : X, @y : Y)
   end
 end
+
 impl Show for Pair(X, Y) forall X, Y
   def show : Int32
     7

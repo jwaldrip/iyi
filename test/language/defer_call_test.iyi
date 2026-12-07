@@ -2,8 +2,10 @@ module test/language/defer_call_test
 
 class Closer
   getter seen : Array(Int32)
+
   def initialize(@seen : Array(Int32))
   end
+
   def close : Nil
     @seen << 2
   end

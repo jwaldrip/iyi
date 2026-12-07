@@ -3,18 +3,22 @@ module test/language/dyn_supertrait_test
 trait Eq
   abstract def eq : Int32
 end
+
 trait Ord : Eq
   def same : Int32
     eq
   end
 end
+
 struct User
 end
+
 impl Eq for User
   def eq : Int32
     7
   end
 end
+
 impl Ord for User
 end
 

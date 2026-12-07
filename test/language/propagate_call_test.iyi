@@ -12,6 +12,7 @@ end
 class Source
   def initialize(@bad : Bool)
   end
+
   def sort : Int32 | SyntaxFailure
     return SyntaxFailure.new if @bad
     7

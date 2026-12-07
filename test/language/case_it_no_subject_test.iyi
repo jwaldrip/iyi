@@ -8,7 +8,7 @@ test "leaves `it` alone in a case with no subject" do
   a = true
   value = case
           when a then it
-          else 0
+          else        0
           end
   assert_eq 23, value
 end

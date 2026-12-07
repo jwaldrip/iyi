@@ -16,8 +16,10 @@ end
 
 class Closer
   getter seen : Array(Int32)
+
   def initialize(@seen : Array(Int32))
   end
+
   def close : Nil
     @seen << 1
   end

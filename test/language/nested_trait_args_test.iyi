@@ -3,8 +3,10 @@ module test/language/nested_trait_args_test
 trait Into(T)
   abstract def into : T
 end
+
 struct User
 end
+
 impl Into(Array(String)) for User
   def into : Array(String)
     ["value"]

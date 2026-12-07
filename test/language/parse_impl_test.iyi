@@ -3,8 +3,10 @@ module test/language/parse_impl_test
 trait Greet
   abstract def greet : Int32
 end
+
 struct User
 end
+
 impl Greet for User
   def greet : Int32
     7

@@ -3,8 +3,8 @@ module test/language/float_whens_test
 def choose(x : Float64) : Int32
   case x
   when 1e400; 1
-  when 2.0; 2
-  else; 0
+  when   2.0; 2
+  else        0
   end
 end
 

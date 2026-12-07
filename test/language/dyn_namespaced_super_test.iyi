@@ -7,18 +7,22 @@ module App
     end
   end
 end
+
 trait Ord : App::Cmp::Eq
   def same : Int32
     eq
   end
 end
+
 struct User
 end
+
 impl App::Cmp::Eq for User
   def eq : Int32
     7
   end
 end
+
 impl Ord for User
 end
 

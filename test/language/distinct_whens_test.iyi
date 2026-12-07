@@ -4,7 +4,7 @@ def choose(x : UInt64) : Int32
   case x
   when 36028797018963967_u64; 1
   when 36028797018963968_u64; 2
-  else; 0
+  else                        0
   end
 end
 

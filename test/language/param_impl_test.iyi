@@ -3,8 +3,10 @@ module test/language/param_impl_test
 trait Into(T)
   abstract def into : T
 end
+
 struct User
 end
+
 impl Into(String) for User
   def into : String
     "value"

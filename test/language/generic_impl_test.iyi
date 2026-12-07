@@ -3,10 +3,12 @@ module test/language/generic_impl_test
 trait Show
   abstract def show : Int32
 end
+
 struct Box(T)
   def initialize(@value : T)
   end
 end
+
 impl Show for Box(T) forall T
   def show : Int32
     7

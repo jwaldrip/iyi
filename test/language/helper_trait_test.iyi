@@ -2,8 +2,10 @@ module test/language/helper_trait_test
 
 trait Greet
 end
+
 struct User
 end
+
 impl Greet for User
 end
 

@@ -3,7 +3,7 @@ module test/language/case_it_when_test
 def value(x : Int32 | String) : String
   case x
   when Int32 then it.to_s
-  else it
+  else            it
   end
 end
 

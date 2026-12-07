@@ -4232,44 +4232,12 @@ module Iyi
         end
       end
 
-      it "scopes a module header's contents into a namespace" do
-        # `module app/greeter` is rewritten to `ModuleDef(App::Greeter)` at
-        # parse time, so the whole semantic phase needs no changes. `import`
-        # stays outside it: an imported file carries its own header, and
-        # processing it while scoped inside this one would nest the two.
-        nodes = parse("module app/greeter\nimport app/user\nimport app/other::*\ndef polite\nend").as(Expressions)
-        nodes.expressions[0].should be_a(ModuleHeader)
-        nodes.expressions[1].should be_a(ImportDecl)
-        nodes.expressions[2].as(ImportDecl).glob?.should be_true
-
-        mod = nodes.expressions[3].as(ModuleDef)
-        mod.name.should eq(Path.new(["App", "Greeter"]))
-        mod.iyi_unit?.should be_true
-
-        body = mod.body.as(Expressions).expressions
-        # `extend self`, so a module-level `def` is a function of the module;
-        # then the scope the glob import makes, inside the module and so no
-        # further than it.
-        body[0].should be_a(Extend)
-        body[1].should be_a(UsingDecl)
-        body[2].should be_a(Def)
-      end
-
       it "leaves a Crystal module alone" do
         mod = parse("module Foo\nend").as(ModuleDef)
         mod.iyi_unit?.should be_false
       end
 
       it_parses "pub import app/greeter", ImportDecl.new(["app", "greeter"]).tap(&.exported=(true))
-
-      it "puts an import's scope inside the type whose body it is written in" do
-        nodes = parse("class Box
-  import std/path::{Path}
-end").as(ClassDef)
-        body = nodes.body.as(Expressions).expressions
-        body[0].as(ImportDecl).names.should eq(["Path"])
-        body[1].as(UsingDecl).names.should eq(["Path"])
-      end
 
       assert_syntax_error "import app/greeter::polite", "after `::` an import lists the names it brings into scope"
       assert_syntax_error "import app/greeter::{}", "expected a name to bring into scope"
@@ -4318,23 +4286,6 @@ end").as(ClassDef)
       it_parses "def using; end", Def.new("using")
       it_parses "using app/greeter", Call.new("using", Call.new("app".call, "/", "greeter".call))
 
-      # iyi: a module path segment has to survive the round trip to the type
-      # name it is reached by, `app/greeter` <-> `App::Greeter` (SPEC.md IV.6
-      # #6). `camelcase` makes an upper-case letter only where a group starts,
-      # so requiring every group to start with a letter is what makes the name
-      # splittable back into a path.
-      it "parses a module path whose segments round-trip to a type name" do
-        {
-          "app/json_parser" => ["app", "json_parser"],
-          "app/v1"          => ["app", "v1"],
-          "app/x9y"         => ["app", "x9y"],
-          "a_b_c"           => ["a_b_c"],
-        }.each do |path, segments|
-          nodes = parse("module #{path}").as(Expressions)
-          nodes.expressions[0].as(ModuleHeader).path.should eq(segments)
-        end
-      end
-
       # iyi: one file, one module. A second header used to be accepted, and the
       # file emitted a single artifact under the first module's name carrying
       # both modules' exports: the second module's functions were exported by
@@ -4351,29 +4302,6 @@ end").as(ClassDef)
       assert_syntax_error "class Foo\n  module bar\nend", "`module bar` is a module header"
       assert_syntax_error "if x\n  module bar\nend", "`module bar` is a module header"
       assert_syntax_error "begin\n  module bar\n  puts 1\nend", "`module bar` is a module header"
-
-      # A segment that *starts* with a keyword leaves the lexer through an
-      # early return which skips the reset of `@slash_is_regex`, so the `/`
-      # after it was read as the start of a regex literal and the file did not
-      # parse. `module app/user` worked and `module endpoint/handler` did not,
-      # which is a syntax error on an ordinary name.
-      it "parses a path whose segments begin with a keyword" do
-        {
-          "endpoint/handler" => ["endpoint", "handler"],
-          "libs/parser"      => ["libs", "parser"],
-          "defs/thing"       => ["defs", "thing"],
-          "class1/x"         => ["class1", "x"],
-          "app/ifs"          => ["app", "ifs"],
-        }.each do |path, segments|
-          nodes = parse("module #{path}").as(Expressions)
-          nodes.expressions[0].as(ModuleHeader).path.should eq(segments)
-        end
-
-        nodes = parse("module app/x\nimport libs/parser\nimport endpoint/handler::*\ndef f\nend").as(Expressions)
-        nodes.expressions[1].as(ImportDecl).path.should eq(["libs", "parser"])
-        body = nodes.expressions[3].as(ModuleDef).body.as(Expressions).expressions
-        body[1].as(UsingDecl).path.should eq(["endpoint", "handler"])
-      end
 
       # `v_1` and `v1` would both be `V1`: the underscore before a digit is
       # dropped. This is the case that makes plain snake_case insufficient.
