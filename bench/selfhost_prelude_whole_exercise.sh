@@ -146,6 +146,7 @@ echo
 echo "== 3. Guarded mutation proofs: verifying the gate goes red when whole prelude regresses"
 
 mutations_caught=0
+mutations_deferred=0
 mutations_run=0
 
 # A lower phase counts only for the exact injected error, never a crash.
@@ -193,7 +194,11 @@ run_proof() {
     return
   fi
   if prove_mutation "$1" "$target" "$3" "$4" -- check_whole_at_or_above_floor "$5" "$target" "$4"; then
-    mutations_caught=$((mutations_caught + 1))
+    if mutation_ran; then
+      mutations_caught=$((mutations_caught + 1))
+    else
+      mutations_deferred=$((mutations_deferred + 1))
+    fi
   else
     status=1
   fi
@@ -207,8 +212,12 @@ run_proof "syntax corruption in concurrency regresses whole prelude below link f
 
 run_proof "syntax corruption in primitives regresses whole prelude below link floor" "primitives.iyi" 'struct Symbol' 'struct %%%' "link"
 
-echo "  Mutation summary: $mutations_caught/$mutations_run regressions caught"
-if [ "$mutations_caught" -ne "$mutations_run" ]; then status=1; fi
+if [ "$mutations_deferred" -gt 0 ]; then
+  echo "  Mutation summary: $mutations_caught/$mutations_run regressions caught; $mutations_deferred left to $MUTATION_DEFER_TO"
+else
+  echo "  Mutation summary: $mutations_caught/$mutations_run regressions caught"
+fi
+if [ "$((mutations_caught + mutations_deferred))" -ne "$mutations_run" ]; then status=1; fi
 
 echo
 if [ "$status" -eq 0 ]; then

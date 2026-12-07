@@ -541,6 +541,72 @@ MUT_INL="$REPO/src/compiler/semantic/inline_macros.iyi"
 MUT_SEM="$REPO/src/compiler/semantic/top_level.iyi"
 MUTATIONS_RUN=0
 
+# These pristine checks were inside mutation callbacks and still belong to this host.
+inline_baseline_for_deferred() {
+  local callback="$1" fixture rel mode expected
+  shift
+  case "$callback" in
+    check_inline_fixtures_diverge)
+      [ "${inline_ledger_checked:-0}" -eq 0 ] || return 0
+      for fixture in "$REPO"/bench/fixtures/seminl_*.iyi "$REPO"/bench/fixtures/seminl_*.fixture; do
+        rel="bench/fixtures/$(basename "$fixture")"
+        if ! "$PORT" --ledger "$REPO_NATIVE/$rel" > "$WORK/base_l.txt" 2>"$WORK/base_l.err" ||
+           ! awk '$1 == "refused_total" { count++; value=$2 } END { exit !(count == 1 && value == 0) }' "$WORK/base_l.txt"; then
+          echo "INVALID MUTATION: baseline ledger does not report zero refusals for $rel"
+          return 1
+        fi
+      done
+      inline_ledger_checked=1
+      ;;
+    check_pending_ivar)
+      if ! "$PORT" --pending-ivar "$WORK_NATIVE/pending_ivar/root.iyi" > "$WORK/pending_base.out" 2>"$WORK/pending_base.err" ||
+         ! grep -Fxq 'S3PendingFuture' "$WORK/pending_base.out"; then
+        echo "INVALID: pending-ivar baseline did not resolve the later type"
+        return 1
+      fi
+      ;;
+    check_lib_parser_mode)
+      fixture="$WORK_NATIVE/lib_parser_mode.iyi"
+      if ! "$ORACLE" "$fixture" > "$WORK/lib_base.oracle" 2>"$WORK/lib_base.oracle.err" ||
+         ! "$PORT" "$fixture" > "$WORK/lib_base.port" 2>"$WORK/lib_base.port.err" ||
+         ! cmp -s "$WORK/lib_base.oracle" "$WORK/lib_base.port"; then
+        echo "INVALID: lib parser baseline does not match the oracle"
+        return 1
+      fi
+      ;;
+    check_constant_scope)
+      fixture="$REPO_NATIVE/bench/fixtures/seminl_reach/const_lower_if.iyi"
+      rm -f "$WORK/const_scope_base.ir"
+      if ! "$WORK/reach_tool$EXE" "$fixture" -o "$WORK_NATIVE/const_scope_base.ir" \
+           --pipeline typed --probe-phase --emit ir > "$WORK/const_scope_base.out" 2>"$WORK/const_scope_base.err" ||
+         [ ! -s "$WORK/const_scope_base.ir" ] || ! grep -Fxq '[phase] verify: pass' "$WORK/const_scope_base.out"; then
+        echo "INVALID: constant-scope baseline did not produce verified IR"
+        return 1
+      fi
+      ;;
+    check_splice_probe)
+      mode="$1"; fixture="$2"; expected="$3"
+      if ! "$PORT" "$mode" "$WORK_NATIVE/$fixture" > "$WORK/splice_base.out" 2>"$WORK/splice_base.err" ||
+         ! grep -Fxq "$expected" "$WORK/splice_base.out"; then
+        echo "INVALID: splicer baseline did not produce $expected"
+        return 1
+      fi
+      ;;
+  esac
+  return 0
+}
+
+prove_mutation() {
+  local original=("$@") callback
+  while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do shift; done
+  [ "$#" -gt 1 ] || { _prove_mutation_run first "${original[@]}"; return $?; }
+  shift
+  callback="$1"; shift
+  _prove_mutation_run first "${original[@]}" || return $?
+  if ! mutation_ran; then inline_baseline_for_deferred "$callback" "$@" || return 1; fi
+  return 0
+}
+
 prove_mutation "number literals lose non-default kind suffixes" "$REPO/src/compiler/syntax/ast.iyi" \
   "    if @kind != NumberKind::I32" \
   "    if false" \

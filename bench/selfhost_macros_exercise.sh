@@ -1412,6 +1412,16 @@ if prove_mutation "census strips body annotations as headers" "$REPO/bench/selfh
 else
   status=1
 fi
+if ! mutation_ran; then
+  fixture="$WORK/body_annotations.iyi"
+  printf '%s\n' '# macro-sites' '{% if true %}' '@[NoInline]' '@[Naked]' \
+    'fun body_annotations_fixture : Nil' 'end' '{% end %}' '' 'module BodyAnnotations' 'end' > "$fixture"
+  if ! fixture_native="$(native_path "$fixture")" ||
+     ! "$WORK/dump_hosted$EXE" $(fixture_args "$fixture") "$fixture_native" > "$WORK/body-annotations.oracle" 2>"$WORK/oracle.err"; then
+    echo "INVALID MUTANT: the hosted body-annotation oracle could not run"
+    status=1
+  fi
+fi
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
 
 prove_mutation "whole-program typeof fixture bypasses site scanning" "$REPO/bench/selfhost_macros_exercise.iyi" \
@@ -1956,6 +1966,17 @@ if prove_mutation "inline indexing loses its call-name location" "$SYNTAX_PARSER
   if mutation_ran; then echo "    decisive: Unicode and ASCII inline indexing report the receiver, not the hosted call location"; fi
 else
   status=1
+fi
+if ! mutation_ran; then
+  for fixture in "$REPO/bench/fixtures/macro_inline_numeric_index.iyi" "$REPO/bench/fixtures/macro_ascii_inline_numeric_index.iyi"; do
+    label="$(basename "$fixture" .iyi)"
+    if ! fixture_native="$(native_path "$fixture")" ||
+       ! "$WORK/dump_hosted$EXE" $(fixture_args "$fixture") "$fixture_native" > "$WORK/$label-hosted.dump" 2>"$WORK/$label-hosted.err" ||
+       ! awk '/^error 2:13 message=/ { found = 1 } END { exit !found }' "$WORK/$label-hosted.dump"; then
+      echo "INVALID MUTANT: hosted inline-index error did not have the expected location"
+      status=1
+    fi
+  done
 fi
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
 

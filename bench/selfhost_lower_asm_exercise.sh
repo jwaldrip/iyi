@@ -228,28 +228,37 @@ if ! asm_one lowasm_yield || ! asm_one lowasm_reg_out || ! asm_one lowasm_fixed 
   echo "  baseline: the unmutated port does not match the hosted module, so no mutation below is counted"
   exit 1
 fi
+asm_deferred=0
 echo "  lowasm_reg_io catches a swapped constraint order:"
 prove_mutation "outputs are written after inputs (constraint order)" "$REPO/src/compiler/lower/asm.iyi" \
   "    append_outputs(io, node)
     append_inputs(io, node)" \
   "    append_inputs(io, node)
     append_outputs(io, node)" -- asm_one lowasm_reg_io || status=1
+if ! mutation_ran; then asm_deferred=$((asm_deferred + 1)); fi
 echo "  lowasm_reg_out catches an output that is not stored:"
 prove_mutation "an asm output is not stored" "$REPO/src/compiler/lower/asm.iyi" \
   "  store_aligned(low, value, pointer.as(Value))" \
   "  nil" -- asm_one lowasm_reg_out || status=1
+if ! mutation_ran; then asm_deferred=$((asm_deferred + 1)); fi
 echo "  lowasm_yield catches a dropped volatile:"
 prove_mutation "volatile is dropped from the asm call" "$REPO/src/compiler/lower/asm.iyi" \
   "node.volatile, node.alignstack, dialect, node.can_throw" \
   "false, node.alignstack, dialect, node.can_throw" -- asm_one lowasm_yield || status=1
+if ! mutation_ran; then asm_deferred=$((asm_deferred + 1)); fi
 echo "  lowasm_fixed catches a dropped clobber:"
 prove_mutation "a clobber is dropped from the constraint string" "$REPO/src/compiler/lower/asm.iyi" \
   "    append_clobbers(io, node)" \
   "    nil" -- asm_one lowasm_fixed || status=1
+if ! mutation_ran; then asm_deferred=$((asm_deferred + 1)); fi
 
 echo
 if [ "$status" -eq 0 ]; then
-  echo "OK: inline asm lowers to the hosted module, and each mutation is caught"
+  if [ "$asm_deferred" -gt 0 ]; then
+    echo "OK: inline asm lowers to the hosted module; $((4 - asm_deferred)) mutations caught here, $asm_deferred left to $MUTATION_DEFER_TO"
+  else
+    echo "OK: inline asm lowers to the hosted module, and each mutation is caught"
+  fi
 else
   echo "FAIL: inline asm lowering disagrees with the hosted module, or a mutation was not caught"
 fi

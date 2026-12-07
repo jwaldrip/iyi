@@ -719,6 +719,10 @@ echo "  Phase summary: $matched/$total stage-one targets match or exceed committ
 echo
 echo "== 4. Guarded mutation proof: compile each mutant before probing it"
 mutations_caught=0
+mutations_deferred=0
+record_mutation_result() {
+  if mutation_ran; then mutations_caught=$((1 + mutations_caught)); else mutations_deferred=$((1 + mutations_deferred)); fi
+}
 mutations_run=0
 
 build_mutant() {
@@ -802,7 +806,7 @@ mutations_run=$((mutations_run + 1))
 if prove_mutation "version banner severed from the driver" "$MUT_TARGET" \
   "puts CommandDriver.version_description" 'puts "mutated"' \
   -- check_dispatch_regresses; then
-  mutations_caught=$((mutations_caught + 1))
+  record_mutation_result
 else
   status=1
 fi
@@ -811,7 +815,7 @@ if [ "$STAGE1_FLOOR" = run ]; then
   if prove_mutation "build returns without compiling" "$REPO/src/compiler/command/execute.iyi" \
     '    compile(opts, opts.output_filename.as(String), config_path)' '    0' \
     -- check_build_regresses; then
-    mutations_caught=$((mutations_caught + 1))
+    record_mutation_result
   else
     status=1
   fi
@@ -819,7 +823,7 @@ if [ "$STAGE1_FLOOR" = run ]; then
   if prove_mutation "run drops the child exit status" "$REPO/src/compiler/command/execute.iyi" \
     '      return child.exit_code' '      return 0' \
     -- check_run_regresses; then
-    mutations_caught=$((mutations_caught + 1))
+    record_mutation_result
   else
     status=1
   fi
@@ -828,7 +832,7 @@ if [ "$STAGE1_FLOOR" = run ]; then
     '    config.opt_tier = OptTier::Release if opts.optimization_mode == "3"' \
     '    config.opt_tier = OptTier::None if opts.optimization_mode == "3"' \
     -- check_tier_regresses; then
-    mutations_caught=$((mutations_caught + 1))
+    record_mutation_result
   else
     status=1
   fi
@@ -836,7 +840,7 @@ if [ "$STAGE1_FLOOR" = run ]; then
   if prove_mutation "--release does not set the release flag" "$REPO/src/compiler/command/execute.iyi" \
     '    config.release = opts.optimization_mode == "3" && opts.single_module' '    config.release = false' \
     -- check_release_flag_regresses; then
-    mutations_caught=$((mutations_caught + 1))
+    record_mutation_result
   else
     status=1
   fi
@@ -845,7 +849,7 @@ if [ "$STAGE1_FLOOR" = run ]; then
     if prove_mutation "another Windows triple is taken for this host's target" "$REPO/src/compiler/command/execute.iyi" \
       ' && target.linux? == host.linux? && target.msvc? == host.msvc?' ' && target.linux? == host.linux?' \
       -- check_windows_triple_regresses; then
-      mutations_caught=$((mutations_caught + 1))
+      record_mutation_result
     else
       status=1
     fi
@@ -859,7 +863,11 @@ if tripwire_fired "$WORK/tripwire.log"; then
   status=1
 fi
 
-echo "  Mutation summary: $mutations_caught/$mutations_run regressions caught"
+if [ "$mutations_deferred" -gt 0 ]; then
+  echo "  Mutation summary: $mutations_caught/$mutations_run regressions caught; $mutations_deferred left to $MUTATION_DEFER_TO"
+else
+  echo "  Mutation summary: $mutations_caught/$mutations_run regressions caught"
+fi
 
 echo
 if [ "$status" -eq 0 ]; then

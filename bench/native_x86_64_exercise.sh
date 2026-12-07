@@ -479,6 +479,7 @@ check_shared_x86_mutant() {
 prove_shared_x86_mutation() {
   local name=$1 file=$2 old=$3 new=$4 check=$5
   rm -f "$work/shared-invalid"
+  # The subshell keeps MUTATION_VERDICT from this shell; no check below asks whether the proof ran.
   if ! (
     trap - EXIT INT TERM
     . "$REPO/bench/lib/mutation.sh"

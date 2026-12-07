@@ -538,6 +538,14 @@ fi
 prove_mutation 'captured reference store lacks marking barrier' "$REPO/src/compiler/lower/cast.iyi" \
   'if low.analysed.program.types["IyiHeap"]?.nil? || !has_inner_pointers?(target) || stack_pointer?(pointer) || begin_fn.nil? || shade_fn.nil?' \
   'if true || low.analysed.program.types["IyiHeap"]?.nil? || !has_inner_pointers?(target) || stack_pointer?(pointer) || begin_fn.nil? || shade_fn.nil?' -- check_barrier_mutant || status=1
+if ! mutation_ran && [ "$HOST_ID" != darwin-arm64 ]; then
+  for fixture in closure_gc_marking closure_gc_marking_self; do
+    if ! awk '/call .*@__iyi_write_barrier\(/ { found = 1 } END { exit !found }' "$WORK/$fixture.port.ir"; then
+      echo "INVALID: $fixture baseline has no write-barrier call"
+      status=1
+    fi
+  done
+fi
 prove_mutation 'captured self is not stored' "$REPO/src/compiler/lower/closure.iyi" \
   'assign(low, slot, st, self_var.type, self_var.pointer)' 'nil' -- check_self_behavior_mutant lower_closure_self_class || status=1
 prove_mutation 'captured struct self is not copied' "$REPO/src/compiler/lower/closure.iyi" \
