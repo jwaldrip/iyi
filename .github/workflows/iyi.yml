@@ -6198,10 +6198,6 @@ jobs:
             echo "LLVM_CONFIG=$cfg" >> "$GITHUB_ENV"
           fi
 
-      # The fixed point gate measures each stage with GNU time (`/usr/bin/time -v`), and this image has none.
-      - name: Install GNU time
-        run: apt-get update -qq && apt-get install -y -qq time > /dev/null
-
       - name: Build `iyi` and its daemon
         run: make -o .build/crystal iyi iyi-daemon
 

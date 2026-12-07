@@ -63,6 +63,13 @@ check_arms_impl() {
   arm_probe sem_arms_generic_new_mismatch new > "$WORK/mismatch" || return $?
   printf '%s\n' 'arms=0 cover=false' > "$WORK/expected"
   cmp -s "$WORK/mismatch" "$WORK/expected" || return 1
+  # Since f76aebe1b the restrictions bind T of a class method written in Box(T) through the metaclass by themselves;
+  # one from an extended generic module is bound only through the instance the metaclass rule passes. Named outside
+  # the sem_arms_ family, which the typed-bodies and semantic gates pin file by file.
+  arm_probe arg_arms_generic_extend make > "$WORK/generic-extend" || return $?
+  printf '%s\n' 'arms=1 cover=true' 'Maker#make:UInt64' > "$WORK/expected"
+  cmp -s "$WORK/generic-extend" "$WORK/expected" || return 1
+  oracle_result arg_arms_generic_extend "$WORK/generic-extend-oracle" accept 1 || return $?
   arm_probe sem_arms_named_new new > "$WORK/named" || return $?
   printf '%s\n' 'arms=1 cover=true' 'Stream.class#new:Int64' 'owner=Stream.class' > "$WORK/expected"
   cmp -s "$WORK/named" "$WORK/expected" || return 1
@@ -239,12 +246,9 @@ prove_mutation 'cover requires a matching arm for each combination' "$REPO/src/c
 prove_mutation 'stricter overload is inserted before broader overload' "$REPO/src/compiler/semantic/top_level.iyi" \
   '          break if DeclarationOrder.before?(a_def, l[at], self, yields)' \
   '          break if false && DeclarationOrder.before?(a_def, l[at], self, yields)' -- check_arms || status=1
-# The mutation hands the matcher the generic type, not the receiver's metaclass. The matcher reads a metaclass's
-# instance itself since hosted's own-parameter rule was ported (restrictions.iyi), so the metaclass binds T as the
-# instance does and sem_arms_generic_new keeps its arm. Nothing reads a bound instance out of the generic type.
 prove_mutation 'generic metaclass restrictions use the bound instance' "$REPO/src/compiler/semantic/main_visitor.iyi" \
   '          match_owner = instance if instance.is_a?(GenericInstanceType)' \
-  '          match_owner = instance.as(GenericInstanceType).generic_type if instance.is_a?(GenericInstanceType)' -- check_arms || status=1
+  '          match_owner = owner if instance.is_a?(GenericInstanceType)' -- check_arms || status=1
 prove_mutation 'generic match retains its metaclass owner' "$REPO/src/compiler/semantic/main_visitor.iyi" \
   '            arm = Match.new(match.definition, match.arg_types, owner, match.defining, match.exact, match.named_arg_types, match.declared, match.bound)' \
   '            arm = match' -- check_arms || status=1
