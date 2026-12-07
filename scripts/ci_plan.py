@@ -27,7 +27,8 @@ Within a pull request the changed files narrow it further:
 
   - only docs (`*.md`, `doc/`, `editors/`): the docs gates, and the editor
     client's package when `editors/vscode/` changed;
-  - only `bench/` files, each run by some job: those jobs and the docs gates;
+  - only the compiler written in iyi, its tests, and bench files read by a
+    job: those jobs and the docs gates;
   - anything under `.github/` or this script: the fast tier, and the jobs whose
     steps differ from the base branch's workflow. A change to how CI runs is
     proven by running what it changed, not by running everything; a change to
@@ -42,6 +43,10 @@ script that runs, sources or finds it by a glob - followed as far as it goes,
 so a job that runs `std_siblings.sh` runs every `std_*_exercise.sh` and what
 they source. Only code is read: a name in a comment ran nothing, and was
 once credited to whichever job the comment happened to sit in.
+
+The declared `READ_BY` table adds jobs that read paths beyond the bench
+scripts their steps reach. For a file under a bench directory, reach follows
+only a reference to that directory or to a matching path within it.
 
 A job is selected with the jobs it `needs`, so a selection never waits on a
 skipped job, and with the rest of a job that was cut in two for time
@@ -87,7 +92,7 @@ VARIABLE = re.compile(r"\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
 # The jobs a pull request runs whatever it touches. `docs` and `vscode` take
 # seconds; the rest are the Linux build and what it feeds that finishes within
 # the compiler specs' twenty-odd minutes.
-FAST = ["build", "iyi", "stale-rg3", "compiler-specs", "stdlib-specs", "targets",
+FAST = ["build", "format", "iyi", "stale-rg3", "compiler-specs", "stdlib-specs", "targets",
         "cross-objects", "cross-run", "windows-probe", "windows-collector",
         "windows-runtime", "docs", "vscode"]
 
@@ -101,6 +106,21 @@ SELFHOST = ["selfhost", "selfhost-ir-oracle", "selfhost-darwin", "selfhost-windo
 # Keep that coverage without making Windows wait for the shards. Whenever the
 # Linux shards run, select their oracle and the cross-host proof ledger check.
 SELECT_WITH = {"selfhost-windows": ["selfhost"], "selfhost": ["selfhost-ir-oracle", "selfhost-proofs"]}
+
+# These paths do not reach the fast-tier jobs beyond the formatter and docs.
+# The planner exercise checks that declaration against the jobs and scripts.
+PORT_ONLY = {
+    "the compiler written in iyi": lambda p: p.startswith("src/compiler/") and p.endswith((".iyi", ".ir")),
+    "iyi's own tests": lambda p: p.startswith("test/"),
+}
+
+# These jobs read paths beyond the bench scripts their steps reach.
+READ_BY = [
+    ("a .cr or .iyi file, which the formatter checks", lambda p: p.endswith((".cr", ".iyi")), ["format"]),
+    ("the compiler written in iyi", PORT_ONLY["the compiler written in iyi"], SELFHOST),
+    ("a self-host path, read by the self-host gates", lambda p: is_selfhost(p), SELFHOST),
+    ("this script, which bench/selfhost_formatter_exercise.sh imports", lambda p: p == "scripts/ci_plan.py", SELFHOST),
+]
 
 # Changes to a stale input must exercise the same acceptance, gates and
 # fresh-runner audit on each native platform, even for a bench-only PR.
@@ -321,18 +341,33 @@ class Reach:
         self.job_files = {name: named_files(text, names) for name, text in self.jobs.items()}
 
     def running_jobs(self, path):
-        """The jobs that run `bench/...` *path*: whose steps name it or a
-        script that reaches it, as far as the scripts go. A file in a
-        directory under bench/ - a fixture, an oracle's source - is reached by
-        the scripts whose code names that directory, and by a step that does."""
+        """The jobs whose steps or scripts reach `bench/...` *path*.
+
+        A nested file is reached by a reference to its directory or a matching
+        path within that directory, then by the callers of that reference.
+        """
         parts = path.split("/")
         nested = None
         if len(parts) == 2 and parts[1] in self.bench:
             start = {parts[1]}
         else:
-            directory = re.compile(rf"\b{re.escape(parts[1])}\b")
-            start = {name for name, text in self.scripts.items() if directory.search(text)}
-            nested = re.compile(rf"bench[/\\]{re.escape(parts[1])}\b")
+            directory = re.compile(
+                rf"(?<![A-Za-z0-9_])bench[/\\]{re.escape(parts[1])}(?![A-Za-z0-9_.-])"
+                r"(?:[/\\]([A-Za-z0-9_*${}./\\-]+))?"
+            )
+            rest = "/".join(parts[2:])
+
+            def nested(text):
+                for match in directory.finditer(text):
+                    token = match.group(1)
+                    if token is None:
+                        return True
+                    pattern = VARIABLE.sub("*", token.replace("\\", "/"))
+                    if fnmatch.fnmatchcase(rest, pattern) or fnmatch.fnmatchcase(parts[2], pattern):
+                        return True
+                return False
+
+            start = {name for name, text in self.scripts.items() if nested(text)}
         reached = set(start)
         pending = list(start)
         while pending:
@@ -341,7 +376,7 @@ class Reach:
                     reached.add(caller)
                     pending.append(caller)
         return {name for name, files in self.job_files.items()
-                if files & reached or (nested is not None and nested.search(self.jobs[name]))}
+                if files & reached or (nested is not None and nested(self.jobs[name]))}
 
 
 def close_over_needs(jobs, selected):
@@ -560,18 +595,39 @@ def plan(jobs, event, ref, files, bench, ci_jobs=None):
         return close_over_needs(jobs, selected), "only docs changed"
 
     changed_bench = [f for f in code_files if f.startswith("bench/")]
+    std_drivers = []
+    for path in code_files:
+        if path.startswith("src/std/") and path.endswith(".iyi"):
+            module = path[len("src/std/"):-len(".iyi")]
+            if not module or "/" in module:
+                continue
+            driver = f"std_{module}_exercise.sh" if module not in ("format", "socket") else f"{module}_exercise.sh"
+            if driver in bench:
+                std_drivers.append("bench/" + driver)
     helper_changed = any(f.startswith("tools/iyi-fetch/") for f in code_files)
-    reach = Reach(jobs, bench) if changed_bench or helper_changed else None
+    reach = Reach(jobs, bench) if changed_bench or helper_changed or std_drivers else None
     running = {f: reach.running_jobs(f) for f in changed_bench}
     for found in running.values():
         selected |= found
     if helper_changed:
         selected |= reach.running_jobs("bench/fetch_helper.sh")
+    for driver in std_drivers:
+        selected |= reach.running_jobs(driver)
+    for path in code_files:
+        for _, matches, readers in READ_BY:
+            if matches(path):
+                present = {name for name in readers if name in jobs}
+                selected |= present
+                if path in running:
+                    # Formatting alone does not run a bench file, so an otherwise
+                    # unknown bench input still selects the fast tier.
+                    running[path] |= present - {"format"}
     selfhost = any(is_selfhost(f) for f in code_files)
-    if selfhost:
-        selected |= {name for name in SELFHOST if name in jobs}
-    if len(changed_bench) == len(code_files) and all(running.values()):
-        return close_over_needs(jobs, selected), "only bench files changed, each run by a job"
+    if (all(f.startswith("bench/") or any(matches(f) for matches in PORT_ONLY.values()) for f in code_files)
+            and all(running.values())):
+        return close_over_needs(jobs, selected), (
+            "only the compiler written in iyi, iyi's tests and bench files changed, each read by a job"
+        )
     selected |= set(FAST)
     reason = "the fast tier, and the jobs that run a changed bench file"
     if selfhost:
@@ -600,6 +656,9 @@ def main():
     missing = [name for name in SELFHOST if name not in jobs]
     if missing:
         sys.exit(f"ci_plan: SELFHOST names jobs the workflow does not have: {', '.join(missing)}")
+    missing = sorted({name for _, _, readers in READ_BY for name in readers if name not in jobs})
+    if missing:
+        sys.exit(f"ci_plan: READ_BY names jobs the workflow does not have: {', '.join(missing)}")
     # `result` is the one check a ruleset requires, so a job it does not
     # need could fail and still let a change through.
     unread = sorted(set(jobs) - NOT_PLANNED - set(jobs["result"]["needs"]))
