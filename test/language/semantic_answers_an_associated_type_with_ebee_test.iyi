@@ -8,6 +8,7 @@ module App
   module Coll
     trait Holder
       type Elem
+
       abstract def get : Elem
     end
 
