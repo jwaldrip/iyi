@@ -1251,8 +1251,8 @@ with tempfile.TemporaryDirectory() as temp:
     for what, old, new, darwin, windows in [
         ("the same workflow", "", "", LINUX, LINUX),
         ("another schedule", '    - cron: "17 2 * * *"\n', '    - cron: "18 2 * * *"\n', "", ""),
-        ("another `plan`", "        run: python3 scripts/ci_plan.py\n",
-         "        run: python3 scripts/ci_plan.py --as-it-was\n", "", ""),
+        ("another `plan`", '    name: "Which jobs this run answers for"\n',
+         '    name: "Which jobs this run answered for"\n', "", ""),
         ("another ledger check", "run: python3 bench/proof_ledger.py --require ",
          "run: python3 bench/proof_ledger.py --as-it-was ", "", ""),
         ("other darwin shards", "          MUTATION_DEFER_TO: ${{ needs.plan.outputs.mutation_defer_darwin }}\n", "", "", LINUX),
