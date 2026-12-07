@@ -353,7 +353,7 @@ if [ "$getter_ready" -eq 1 ]; then
   rm -f "$WORK/getter.native.status"
   prove_mutation "getter unions lose their runtime type tag" "$REPO/src/compiler/lower/cast.iyi" \
     '  if mixed_union_type?(rt)' '  if false' -- getter_mutation_check || status=1
-  if [ "$HOST_ID" = darwin-arm64 ] && { [ ! -f "$WORK/getter.native.status" ] || [ "$(cat "$WORK/getter.native.status")" != "91 91" ]; }; then
+  if mutation_ran && [ "$HOST_ID" = darwin-arm64 ] && { [ ! -f "$WORK/getter.native.status" ] || [ "$(cat "$WORK/getter.native.status")" != "91 91" ]; }; then
     echo "  NOT PROVEN: the getter mutant did not build and reject the valid cast"
     status=1
   fi
@@ -489,11 +489,11 @@ fi
 rm -f "$WORK/mut.out"
 prove_mutation "named tuple narrowing uses the source field index" "$REPO/src/compiler/lower/cast.iyi" \
   '    target_ptr = aggregate_field(low, target, result, j)' '    target_ptr = aggregate_field(low, target, result, i)' -- new_cast_check || status=1
-if [ ! -f "$WORK/mut.out" ] || ! awk '
+if mutation_ran && { [ ! -f "$WORK/mut.out" ] || ! awk '
   /named_order.*: differs at line/ { named=1 }
   /^SUMMARY/ { split($2, a, "="); split($3, b, "="); if (b[2] > 0 && a[2] < b[2]) summary=1 }
   END { exit !(named && summary) }
-' "$WORK/mut.out"; then
+' "$WORK/mut.out"; }; then
   echo "  NOT PROVEN: named tuple index mutant did not produce a named_order IR difference"
   status=1
 fi
@@ -557,7 +557,7 @@ else
   rm -f "$WORK/struct_mutant_built"
   prove_mutation "a struct is refused from a mixed union" "$REPO/src/compiler/lower/cast.iyi" \
     '  if value_type.struct? && passed_by_value?(value_type)' '  if false' -- struct_union_check || status=1
-  if [ ! -f "$WORK/struct_mutant_built" ]; then
+  if mutation_ran && [ ! -f "$WORK/struct_mutant_built" ]; then
     echo "  NOT PROVEN: struct union mutant failed to build"
     status=1
   fi
@@ -581,7 +581,7 @@ aggregate_behavior_check || { echo "  baseline: struct union native result diffe
 rm -f "$WORK/aggregate_mut.exit"
 prove_mutation "a union local receives a zero aggregate" "$REPO/src/compiler/lower/lower.iyi" \
   '      stored = load_aligned(low, low.typer.llvm_type(vt), v)' '      stored = low.builder.const_zero(low.typer.llvm_type(vt))' -- aggregate_behavior_check || status=1
-if [ "$HOST_ID" = darwin-arm64 ] && { [ ! -f "$WORK/aggregate_mut.exit" ] || [ "$(cat "$WORK/aggregate_mut.exit")" != 200 ]; }; then
+if mutation_ran && [ "$HOST_ID" = darwin-arm64 ] && { [ ! -f "$WORK/aggregate_mut.exit" ] || [ "$(cat "$WORK/aggregate_mut.exit")" != 200 ]; }; then
   echo "  NOT PROVEN: aggregate mutant did not build, link and exit 200"
   status=1
 fi
@@ -603,7 +603,7 @@ else
   rm -f "$WORK/proc_mutant_built"
   prove_mutation "a proc result assignment is refused" "$REPO/src/compiler/lower/cast.iyi" \
     '  if target.is_a?(ProcInstanceType) && value_type.is_a?(ProcInstanceType)' '  if false' -- cast_refusal_check proc_result 'lower: visit(assign Proc(Int32) to Proc(Nil) (hosted assign_distinct, not ported)) (hosted codegen.cr) is not ported yet' proc_mutant_built || status=1
-  if [ ! -f "$WORK/proc_mutant_built" ]; then
+  if mutation_ran && [ ! -f "$WORK/proc_mutant_built" ]; then
     echo "  NOT PROVEN: proc result mutant failed to build"
     status=1
   fi
@@ -618,7 +618,7 @@ nil_proc_check || { echo "  baseline: nilable proc assignment fixture differs"; 
 rm -f "$WORK/nil_proc_mutant_built"
 prove_mutation "nil stored into a nilable proc is refused" "$REPO/src/compiler/lower/cast.iyi" \
   '  if target.is_a?(NilableProcType) && value_type.nil_type?' '  if false' -- cast_refusal_check nil_proc 'lower: visit(assign Nil to (Proc(Nil) | Nil) (hosted assign_distinct, not ported)) (hosted codegen.cr) is not ported yet' nil_proc_mutant_built || status=1
-if [ ! -f "$WORK/nil_proc_mutant_built" ]; then
+if mutation_ran && [ ! -f "$WORK/nil_proc_mutant_built" ]; then
   echo "  NOT PROVEN: nilable proc mutant failed to build"
   status=1
 fi
