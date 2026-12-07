@@ -382,6 +382,10 @@ run_gate() {
   if rm -f "$ledger"; then
     MUTATION_GATE="$name" MUTATION_LEDGER="$ledger" measured bash "$gate" > "$log" 2>&1
     rc=$?
+    # The gate's end, with its exit status. bench/proof_ledger.py reads it to
+    # tell a proof the proving host's gate passed without (the other host's
+    # own) from one a failed or unfinished gate never reached.
+    printf '%s\t%s\tended\t%s\t-\n' "$HOST_ID" "$name" "$rc" >> "$ledger"
   else
     echo "FAIL: cannot clear proof ledger $ledger" > "$log"
     rc=1
