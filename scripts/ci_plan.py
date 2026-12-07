@@ -48,6 +48,17 @@ skipped job, and with the rest of a job that was cut in two for time
 (`HALVES`): a pull request that ran the whole job before the cut runs all of
 it still. The selection is printed, and written to `$GITHUB_OUTPUT` as a
 JSON list, `jobs=`, when that is set.
+
+Where a host proves its mutations is planned here too (`proof_plan`). On a
+pull request, and on a dispatched run of a branch, darwin and Windows leave
+to Linux the proofs Linux can run (`bench/lib/mutation.sh`), and a job after
+the shards fails when Linux did not catch one (`bench/proof_ledger.py`). A
+host proves everything itself when the change could make a proof behave
+differently there than on Linux, and a gate proves everything on every host
+when a file it reads changed. A push, a tag, the nightly run and a dispatched
+run of the default branch prove everything on every host. The plan is written
+as `mutation_defer_darwin=` and `mutation_defer_windows=` (the proving host,
+or empty) and `mutation_prove_here=` (gate names, separated by spaces).
 """
 import argparse
 import fnmatch
@@ -119,6 +130,35 @@ FULL_EVENTS = {"push", "schedule", "workflow_dispatch"}
 
 # How long a commit's passing full run stands for it at night.
 RECHECK_AFTER = timedelta(days=7)
+
+# Where darwin and Windows prove their mutations (`proof_plan`). Linux proves
+# every mutation on every run, so it is the host the others leave proofs to.
+PROVING_HOST = "linux-x86_64"
+# A deferring host: the output its choice is written to, and the jobs whose
+# definition is that host's own runner and toolchain.
+DEFERRING_HOSTS = {
+    "darwin-arm64": ("mutation_defer_darwin", ("selfhost-darwin", "darwin-build")),
+    "windows-x86_64": ("mutation_defer_windows", ("selfhost-windows",)),
+}
+# What runs, lists and checks the proofs, and what decides this plan. A change
+# to one of them changes the reason a proof may be left to another host.
+PROOF_MACHINERY = {
+    "bench/lib/mutation.sh", "bench/selfhost_gates.hostproofs", "bench/proof_ledger.py", "scripts/ci_plan.py",
+}
+# The parts of the workflow the proofs left to Linux rest on: everything above
+# `jobs:`, the job that runs this script, and the job that checks that Linux
+# caught each proof left to it. The Linux shards need no rule of their own:
+# that check fails when they stop catching one.
+PROOF_JOBS = {"header", "plan", "selfhost-proofs"}
+# Source one host alone builds for or runs, by the platform its path names: a
+# change to it can move a proof there and nowhere else. amd64 code runs on
+# Linux too, but its Windows calling convention runs on Windows alone.
+HOST_SOURCE = {
+    "windows-x86_64": re.compile(r"win64|windows|win32|msvc|coff|amd64|x86_64|(?:^|[/_])pe[_./]"),
+    "darwin-arm64": re.compile(r"macho|darwin|macos|aarch64|arm64"),
+}
+# A comparison of two commits lists this many changed files and no more.
+COMPARE_LISTS = 300
 
 
 def parse_jobs(text):
@@ -331,7 +371,14 @@ def base_workflow(event_path, token, repository):
             base = json.load(f)["pull_request"]["base"]["sha"]
     except (KeyError, OSError, ValueError):
         return None
-    url = f"https://api.github.com/repos/{repository}/contents/.github/workflows/iyi.yml?ref={base}"
+    return workflow_at(base, token, repository)
+
+
+def workflow_at(sha, token, repository):
+    """The workflow as commit *sha* has it, or None."""
+    if not (sha and token and repository):
+        return None
+    url = f"https://api.github.com/repos/{repository}/contents/.github/workflows/iyi.yml?ref={sha}"
     request = urllib.request.Request(url, headers={
         "Authorization": f"Bearer {token}",
         "Accept": "application/vnd.github.raw+json",
@@ -353,6 +400,137 @@ def changed_ci_jobs(jobs, base_text):
     base = parse_jobs(base_text)
     return {name for name, job in jobs.items()
             if name not in NOT_PLANNED and (name not in base or code(base[name]["text"]) != code(job["text"]))}
+
+
+def branch_changes(repository, token, sha):
+    """For a dispatched run: the files commit *sha* changes against the
+    default branch, and the commit the two part at. `(None, None)` when the
+    files cannot be listed whole, and `([], None)` for a commit the default
+    branch already holds, which is a run of that branch."""
+    try:
+        default = github_get(f"https://api.github.com/repos/{repository}", token)["default_branch"]
+        comparison = github_get(f"https://api.github.com/repos/{repository}/compare/{default}...{sha}", token)
+        if not comparison["ahead_by"]:
+            return [], None
+        entries = comparison["files"]
+        if len(entries) >= COMPARE_LISTS:
+            return None, None
+        files = [entry["filename"] for entry in entries]
+        files += [entry["previous_filename"] for entry in entries if entry.get("previous_filename")]
+        return files, comparison["merge_base_commit"]["sha"]
+    except (KeyError, OSError, ValueError):
+        return None, None
+
+
+def workflow_changes(jobs, base_text, text):
+    """What of the workflow differs from the base's, a comment aside: the ids
+    of its jobs, `plan` and a removed job among them, and "header" for
+    anything above `jobs:`. None when the base workflow is unknown."""
+    if base_text is None:
+        return None
+    base = parse_jobs(base_text)
+    changed = {name for name, job in jobs.items()
+               if name not in base or code(base[name]["text"]) != code(job["text"])}
+    changed |= set(base) - set(jobs)
+    if code(base_text.split("\njobs:\n")[0]) != code(text.split("\njobs:\n")[0]):
+        changed.add("header")
+    return changed
+
+
+def gate_scripts(bench):
+    """The gates bench/selfhost_gates.sh runs, as its two globs find them."""
+    return sorted(name for name in bench
+                  if fnmatch.fnmatchcase(name, "selfhost_*_exercise.sh")
+                  or fnmatch.fnmatchcase(name, "native_*_exercise.sh"))
+
+
+class GateReads:
+    """Which gates read a bench file. `Reach` answers it, asked about each
+    gate's script as if one job ran that script alone, so a gate reads what a
+    job running it would run: the script, what it sources and names, and the
+    directories it names. A data file - a floor, a table, a list, whose suffix
+    `FILE_NAME` does not read - is read by the scripts whose code holds its
+    name, and by the gates that reach those scripts."""
+
+    def __init__(self, bench):
+        gates = {name[:-len(".sh")]: {"text": f"bash bench/{name}", "needs": []} for name in gate_scripts(bench)}
+        self.reach = Reach(gates, bench)
+
+    def reading(self, path):
+        name = path[len("bench/"):]
+        if "/" in name or FILE_NAME.fullmatch(name) or name not in self.reach.bench:
+            return self.reach.running_jobs(path)
+        found = set()
+        for script, text in self.reach.scripts.items():
+            if name in text:
+                found |= self.reach.running_jobs(f"bench/{script}")
+        return found
+
+
+def proof_plan(event, files, bench, selected, ci_changes=None, every_proof=False):
+    """Where darwin and Windows prove their mutations: for each the host it
+    leaves proofs to (or "" when it proves everything), the gates that prove
+    everything on every host, and a sentence per decision.
+
+    A proof is left to Linux only while nothing in the change could make it
+    behave differently on the host that leaves it. Each rule answers a way one
+    host's proofs failed alone in upstream's runs:
+
+      - the helper that runs the proofs, the list of host-only proofs, the
+        ledger check and this script: every host proves everything;
+      - the workflow above `jobs:`, its `plan` job or its `selfhost-proofs`
+        job (the check that Linux caught what was left to it), or a workflow
+        change whose base cannot be read: every host proves everything;
+      - a host's own jobs in the workflow (its runner and toolchain), or
+        source whose path names that host's platform: that host proves
+        everything;
+      - a bench file a gate reads (`GateReads`): that gate proves everything
+        on every host, which is where a new or changed proof first runs.
+    """
+    nobody = {host: "" for host in DEFERRING_HOSTS}
+    if not any(host_jobs[0] in selected for _, host_jobs in DEFERRING_HOSTS.values()):
+        return nobody, [], []
+    if event not in ("pull_request", "workflow_dispatch"):
+        return nobody, [], [f"`{event}` proves every mutation on every host"]
+    if every_proof:
+        return nobody, [], ["this run was asked to prove every mutation on every host"]
+    if files is None:
+        return nobody, [], ["the change lists more files than can be read, so every host proves every mutation"]
+    if event == "workflow_dispatch" and not files:
+        return nobody, [], ["a dispatched run of the default branch proves every mutation on every host"]
+    wide = sorted(f for f in files if f in PROOF_MACHINERY)
+    if wide:
+        return nobody, [], [f"{wide[0]} changed, which runs, lists or checks the proofs or decides this plan, "
+                            f"so every host proves every mutation"]
+    workflow = any(f.startswith(".github/") for f in files)
+    if workflow and ci_changes is None:
+        return nobody, [], ["the workflow changed and its base could not be read, "
+                            "so every host proves every mutation"]
+    rests_on = sorted(ci_changes & PROOF_JOBS) if workflow else []
+    if rests_on:
+        what = "the workflow above its jobs" if rests_on[0] == "header" else f"the workflow's `{rests_on[0]}` job"
+        return nobody, [], [f"{what} changed, which the proofs left to Linux rest on, "
+                            f"so every host proves every mutation"]
+
+    source = [f for f in files if f.startswith("src/") and f.endswith((".iyi", ".ir", ".cr"))]
+    defer, notes = {}, []
+    for host, (_, host_jobs) in DEFERRING_HOSTS.items():
+        own_jobs = sorted(set(host_jobs) & ci_changes) if workflow else []
+        why = f"the workflow's `{own_jobs[0]}` job changed" if own_jobs else None
+        why = why or next((f"{f} is source for that host" for f in source if HOST_SOURCE[host].search(f)), None)
+        defer[host] = "" if why else PROVING_HOST
+        notes.append(f"{host} proves every mutation, because {why}" if why
+                     else f"{host} leaves the proofs Linux can run to {PROVING_HOST}")
+    gates = set()
+    changed_bench = [f for f in files if f.startswith("bench/")]
+    if changed_bench and any(defer.values()):
+        reads = GateReads(bench)
+        for f in changed_bench:
+            gates |= reads.reading(f)
+    if gates:
+        notes.append(f"{len(gates)} gates prove every mutation on every host, because a file they read changed: "
+                     f"{' '.join(sorted(gates))}")
+    return defer, sorted(gates), notes
 
 
 def plan(jobs, event, ref, files, bench, ci_jobs=None):
@@ -408,6 +586,9 @@ def main():
     parser.add_argument("--files", nargs="*", help="the changed files, instead of asking the API")
     parser.add_argument("--sha", default=os.environ.get("GITHUB_SHA", ""), help="the commit a scheduled run tests")
     parser.add_argument("--base-workflow", help="the base branch's workflow file, instead of asking the API")
+    parser.add_argument("--every-proof", action="store_true",
+                        default=os.environ.get("EVERY_PROOF_ON_EVERY_HOST") == "true",
+                        help="every host proves every mutation, as a push does")
     args = parser.parse_args()
     if not args.event:
         sys.exit("ci_plan: no event: pass --event or run under GitHub Actions")
@@ -431,6 +612,7 @@ def main():
                                    os.environ["GITHUB_REPOSITORY"])
 
     ci_jobs = None
+    base_text = None
     if args.event == "pull_request" and files is not None and touches_ci(files):
         if args.base_workflow:
             base_text = Path(args.base_workflow).read_text(encoding="utf-8")
@@ -439,7 +621,8 @@ def main():
                                       os.environ.get("GITHUB_REPOSITORY"))
         ci_jobs = changed_ci_jobs(jobs, base_text)
 
-    selected, reason = plan(jobs, args.event, args.ref, files, bench_texts(), ci_jobs)
+    bench = bench_texts()
+    selected, reason = plan(jobs, args.event, args.ref, files, bench, ci_jobs)
     if ci_jobs is not None:
         reason += f"; {len(ci_jobs)} jobs differ from the base branch's workflow"
     if args.event == "schedule":
@@ -463,10 +646,30 @@ def main():
     if skipped:
         print(f"skipped: {', '.join(skipped)}")
 
+    # A dispatched run has no pull request to list its files: its commit is
+    # compared with the default branch, unless the files were handed in.
+    proof_files = files
+    if args.event == "workflow_dispatch" and not args.every_proof:
+        if args.files is not None:
+            base_text = Path(args.base_workflow).read_text(encoding="utf-8") if args.base_workflow else None
+        else:
+            repository, token = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_TOKEN")
+            proof_files, parted_at = (branch_changes(repository, token, args.sha)
+                                      if repository and token and args.sha else (None, None))
+            base_text = workflow_at(parted_at, token, repository)
+    defer, proving_gates, notes = proof_plan(
+        args.event, proof_files, bench, selected,
+        workflow_changes(jobs, base_text, WORKFLOW.read_text(encoding="utf-8")), args.every_proof)
+    for note in notes:
+        print(f"proofs: {note}")
+
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a", encoding="utf-8") as f:
             f.write(f"jobs={json.dumps(ordered)}\n")
+            for host, (name, _) in DEFERRING_HOSTS.items():
+                f.write(f"{name}={defer[host]}\n")
+            f.write(f"mutation_prove_here={' '.join(proving_gates)}\n")
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as f:

@@ -88,7 +88,7 @@ on:
         type: boolean
         default: false
       every_proof_on_every_host:
-        description: "Run every mutation proof on every host"
+        description: "Every host proves every mutation, as a push does (off: darwin and Windows leave to Linux the proofs Linux can run)"
         type: boolean
         default: false
   schedule:
@@ -147,7 +147,12 @@ jobs:
       # when the release jobs do. All three stale jobs share that choice.
       darwin_runner: ${{ (github.repository == 'iyilang/iyi' && vars.DARWIN_GITHUB_HOSTED != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && !inputs.darwin_github_hosted) && '["self-hosted","macOS","ARM64"]' || '"macos-15"' }}
       darwin_debug_runner: ${{ (github.repository == 'iyilang/iyi' && vars.DARWIN_DEBUG_JOBS_ON_MACS == 'true' && vars.DARWIN_GITHUB_HOSTED != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && !inputs.darwin_github_hosted) && '["self-hosted","macOS","ARM64"]' || '"macos-15"' }}
-      mutation_defer_to: ${{ (github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && !inputs.every_proof_on_every_host)) && contains(fromJSON(steps.plan.outputs.jobs), 'selfhost') && 'linux-x86_64' || '' }}
+      # Where darwin and Windows prove their mutations, and the gates that
+      # prove everything on every host. scripts/ci_plan.py decides from the
+      # change: its `proof_plan` has the rules.
+      mutation_defer_darwin: ${{ steps.plan.outputs.mutation_defer_darwin }}
+      mutation_defer_windows: ${{ steps.plan.outputs.mutation_defer_windows }}
+      mutation_prove_here: ${{ steps.plan.outputs.mutation_prove_here }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,6 +162,7 @@ jobs:
         name: Plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          EVERY_PROOF_ON_EVERY_HOST: ${{ inputs.every_proof_on_every_host }}
         run: python3 scripts/ci_plan.py
 
   # The gates that read only the tree, in a job of their own so that a
@@ -6153,11 +6159,13 @@ jobs:
   # 49 of 120 on darwin. The deal before them put bodies_3 and bodies_4 in one
   # lane of Linux shard 9, 65 minutes at the medians, cancelled at 90.
   # ci_plan_exercise holds each host to the driver's one shard count.
-  # On pull requests and dispatches without every_proof_on_every_host, darwin
-  # and Windows run their listed proofs in bench/selfhost_gates.hostproofs and
-  # leave the rest to Linux. "Every proof a host left was proven on Linux"
-  # fails if Linux did not catch one left to it. Pushes and weekly full runs
-  # prove everything on each host.
+  # On a pull request, and on a dispatched run of a branch, darwin and Windows
+  # run the proofs bench/selfhost_gates.hostproofs lists as their own and
+  # leave the rest to Linux, unless the plan job finds in the change a reason
+  # for a host, or for a gate, to prove everything (scripts/ci_plan.py,
+  # `proof_plan`). "Every proof a host left was proven on Linux" fails if
+  # Linux did not catch one left to it. A push, the nightly run and a
+  # dispatched run of master prove everything on each host.
   selfhost:
     needs: [plan, build]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'selfhost') }}
@@ -6327,7 +6335,8 @@ jobs:
         env:
           SELFHOST_GATE_LOGS: ${{ runner.temp }}/selfhost-gate-logs
           SELFHOST_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          MUTATION_DEFER_TO: ${{ needs.plan.outputs.mutation_defer_to }}
+          MUTATION_DEFER_TO: ${{ needs.plan.outputs.mutation_defer_darwin }}
+          MUTATION_PROVE_HERE: ${{ needs.plan.outputs.mutation_prove_here }}
           # One gate at a time on darwin. GitHub's macos-15 has three cores
           # and 7 GB, and one gate's oracle build holds 5 to 7 GB by itself.
           # The project's Macs have ten cores and 16 GB, and the repository
@@ -6411,7 +6420,8 @@ jobs:
           IR_ORACLE_DIR: ${{ runner.temp }}/selfhost-ir-oracle
           SELFHOST_GATE_LOGS: ${{ runner.temp }}/selfhost-gate-logs
           SELFHOST_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-          MUTATION_DEFER_TO: ${{ needs.plan.outputs.mutation_defer_to }}
+          MUTATION_DEFER_TO: ${{ needs.plan.outputs.mutation_defer_windows }}
+          MUTATION_PROVE_HERE: ${{ needs.plan.outputs.mutation_prove_here }}
           # Two gates at a time, as on Linux, and SELFHOST_LANES turns it off.
           SELFHOST_LANES: ${{ vars.SELFHOST_LANES || '2' }}
           SELFHOST_LANE_ROOT: ${{ runner.temp }}/selfhost-lanes
