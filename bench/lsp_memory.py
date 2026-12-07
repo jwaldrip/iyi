@@ -687,6 +687,212 @@ def workspace_gate(argv, measured, direct):
              detail + f", bound {bound} MB ({made})")
 
 
+def editor_session(argv, direct):
+    """Pipeline the requests an editor sends on each keystroke.
+
+    Unlike typing_session, the client reads answers while it keeps typing.
+    A worker that waits for an idle wire before retiring cannot assume this
+    client will give it one. The buffer remains valid, so every hover has
+    the same answer and a fresh session can independently check its last
+    verdict and hover.
+    """
+    keys, gap = 300, 0.03
+    ceiling, rest_ceiling = 1200, PACED_CEILING_MB
+    methods = ("textDocument/semanticTokens/full", "textDocument/inlayHint",
+               "textDocument/codeLens", "textDocument/documentSymbol",
+               "textDocument/foldingRange", "textDocument/diagnostic",
+               "textDocument/hover")
+    with tempfile.TemporaryDirectory(prefix="iyi-lsp-editor") as work:
+        path = Path(work) / "app.iyi"
+        original = "value = 1\nputs value\n# "
+        path.write_text(original)
+        uri = path.as_uri()
+        root = Path(work).as_uri()
+        client = Client(argv)
+        stopped = threading.Event()
+        state = threading.Condition()
+        writes = threading.Lock()
+        answers, verdicts, reader_error = {}, [], []
+        peak, samples, worker_samples, pids = [0], [0], [0], set()
+        reader = sampler = None
+        try:
+            client.send("initialize", {"processId": None, "rootUri": root,
+                                       "capabilities": {}})
+            client.send("initialized", {}, wait=False)
+            client.send("textDocument/didOpen",
+                        {"textDocument": {"uri": uri, "languageId": "iyi",
+                                          "version": 1, "text": original}}, wait=False)
+            client.diagnostics(uri)
+            initial_hover = hover(client, uri, 1, 6)
+            image = os.path.normcase(process_binary(client.proc.pid)) if os.name == "nt" else None
+
+            def read_answers():
+                try:
+                    while not stopped.is_set():
+                        message = client.read_message()
+                        method = message.get("method")
+                        if method and "id" in message:
+                            body = json.dumps({"jsonrpc": "2.0", "id": message["id"],
+                                               "result": None}).encode()
+                            with writes:
+                                client.raw(b"Content-Length: %d\r\n\r\n%s" % (len(body), body))
+                        with state:
+                            if method == "textDocument/publishDiagnostics":
+                                verdicts.append(message["params"])
+                            elif "id" in message and ("result" in message or "error" in message):
+                                answers[message["id"]] = message
+                            state.notify_all()
+                except (SystemExit, OSError, ValueError) as error:
+                    if not stopped.is_set():
+                        with state:
+                            reader_error.append(str(error))
+                            state.notify_all()
+
+            def sample():
+                while not stopped.is_set():
+                    kids = children(client.proc.pid)
+                    readings = {pid: rss_mb(pid) for pid in kids}
+                    measured = rss_mb(client.proc.pid) + sum(readings.values())
+                    workers_seen = set()
+                    for pid in kids:
+                        try:
+                            if image is None or os.path.normcase(process_binary(pid)) == image:
+                                workers_seen.add(pid)
+                        except OSError:
+                            pass
+                    with state:
+                        pids.update(workers_seen)
+                        if any(readings[pid] > 0 for pid in workers_seen):
+                            worker_samples[0] += 1
+                        peak[0] = max(peak[0], measured)
+                        samples[0] += 1
+                    time.sleep(0.1)
+
+            def request(method, params):
+                with writes:
+                    return client.request_nowait(method, params)
+
+            def wait_for_ids(ids):
+                deadline = time.monotonic() + 180
+                with state:
+                    while not ids.issubset(answers) and not reader_error:
+                        left = deadline - time.monotonic()
+                        if left <= 0:
+                            raise RuntimeError(f"{len(ids - answers.keys())} editor answers missing")
+                        state.wait(min(left, 1))
+                    if reader_error:
+                        raise RuntimeError(reader_error[0])
+
+            reader = threading.Thread(target=read_answers, daemon=True)
+            sampler = threading.Thread(target=sample, daemon=True)
+            reader.start()
+            sampler.start()
+            workspace = request("workspace/diagnostic", {"previousResultIds": []})
+            workspace_ids = {workspace}
+            sent, hovers = set(), []
+            typing_start = time.monotonic()
+            text = original
+            for number in range(keys):
+                text += "x"
+                with writes:
+                    client.send("textDocument/didChange",
+                                {"textDocument": {"uri": uri, "version": number + 2},
+                                 "contentChanges": [{"text": text}]}, wait=False)
+                for method in methods:
+                    params = {"textDocument": {"uri": uri}}
+                    if method == "textDocument/inlayHint":
+                        params["range"] = {"start": {"line": 0, "character": 0},
+                                           "end": {"line": 200, "character": 0}}
+                    if method == "textDocument/hover":
+                        params["position"] = {"line": 1, "character": 6}
+                    rid = request(method, params)
+                    sent.add(rid)
+                    if method == "textDocument/hover":
+                        hovers.append(rid)
+                with state:
+                    finished = workspace in answers
+                if finished:
+                    workspace = request("workspace/diagnostic", {"previousResultIds": []})
+                    workspace_ids.add(workspace)
+                time.sleep(gap)
+            typing_seconds = time.monotonic() - typing_start
+            sent.update(workspace_ids)
+            wait_for_ids(sent)
+            # A pull interrupted by typing asks the client to retrigger it.
+            # The quiet pull must actually complete.
+            final_workspace = request("workspace/diagnostic", {"previousResultIds": []})
+            wait_for_ids({final_workspace})
+            with state:
+                saved_peak = peak[0]
+                seen = set(pids)
+                latest = next((v for v in reversed(verdicts)
+                               if v.get("uri") == uri and v.get("version") == keys + 1), None)
+                failures = [(rid, answers[rid]["error"]) for rid in sent
+                            if "error" in answers[rid]
+                            and not (rid in workspace_ids
+                                     and answers[rid]["error"].get("code") == -32802
+                                     and answers[rid]["error"].get("data", {}).get("retriggerRequest"))]
+                if "error" in answers[final_workspace]:
+                    failures.append((final_workspace, answers[final_workspace]["error"]))
+                hover_results = [answers[rid].get("result") for rid in hovers]
+            step("pipelined editor traffic is bounded",
+                 samples[0] > 0 and saved_peak > 0 and (direct or worker_samples[0] > 0)
+                 and saved_peak <= ceiling,
+                 f"{keys} edits targeting {gap * 1000:.0f} ms gaps in {typing_seconds:.1f} s, "
+                 f"peak {saved_peak} MB, "
+                 f"bound {ceiling} MB, {len(seen)} worker(s)")
+            if not direct:
+                step("a worker is replaced during pipelined traffic",
+                     len(seen) > 1, f"{len(seen)} worker(s)")
+            step("pipelined requests keep their answers", not failures,
+                 f"{len(sent) + 1} answers, {len(failures)} errors: {failures[:2]}")
+
+            fresh = Client(argv)
+            try:
+                fresh.send("initialize", {"processId": None, "rootUri": root,
+                                          "capabilities": {}})
+                fresh.send("initialized", {}, wait=False)
+                fresh.send("textDocument/didOpen",
+                           {"textDocument": {"uri": uri, "languageId": "iyi",
+                                             "version": keys + 1, "text": text}}, wait=False)
+                fresh_verdict = fresh.diagnostics(uri)
+                fresh_hover = hover(fresh, uri, 1, 6)
+                fresh.send("shutdown", {})
+                fresh.send("exit", {}, wait=False)
+                fresh.proc.wait(timeout=30)
+            finally:
+                if fresh.proc.poll() is None:
+                    fresh.proc.kill()
+            values = [((result or {}).get("contents") or {}).get("value", "")
+                      for result in hover_results]
+            step("verdict and hovers match a fresh session after replacements",
+                 latest is not None and latest.get("diagnostics") == fresh_verdict.get("diagnostics")
+                 and bool(initial_hover) and initial_hover == fresh_hover
+                 and all(value == fresh_hover for value in values),
+                 f"final version {latest and latest.get('version')}, "
+                 f"{len(values)} hovers, {len(fresh_hover)} chars")
+
+            time.sleep(RETIRE_IDLE + 1.5)
+            rested = tree_mb(client.proc.pid)
+            step("pipelined traffic gives memory back after a pause",
+                 rested > 0 and rested <= rest_ceiling,
+                 f"at rest {rested} MB, bound {rest_ceiling} MB")
+            shutdown = request("shutdown", {})
+            wait_for_ids({shutdown})
+            with writes:
+                client.send("exit", {}, wait=False)
+            step("pipelined session exits after shutdown",
+                 client.proc.wait(timeout=30) == 0)
+        finally:
+            stopped.set()
+            if client.proc.poll() is None:
+                client.proc.kill()
+            if reader:
+                reader.join(5)
+            if sampler:
+                sampler.join(5)
+
+
 def main():
     # A step takes seconds; five minutes with none finished is a server
     # that stopped answering, named and killed rather than waited on.
@@ -703,6 +909,11 @@ def main():
             sys.exit(1)
         return
 
+    editor_session(argv, direct)
+    if "--editor-only" in sys.argv:
+        if FAILURES:
+            sys.exit(1)
+        return
 
     peak, _, first, last, code = typing_session(argv)
     detail = f"{EDITS} edits with no pause, peak {peak} MB"
