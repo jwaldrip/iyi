@@ -101,6 +101,12 @@ ANY_TEXT = re.compile(r"\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#]|\{[^}\s]
 # one follows: `bench/fixtures`, `bench/lib/host.sh`, `bench\fixtures\$name.iyi`.
 NESTED = re.compile(
     r"(?<![A-Za-z0-9_])bench[/\\]([A-Za-z0-9_.-]+)(?![A-Za-z0-9_.-])(?:[/\\]([A-Za-z0-9_*${}./\\-]+))?")
+# A path into a directory under bench/ that is built from parts: what follows
+# `__file__` or a quoted `bench` on its line, and a name in quotes within that
+# (`Path(__file__).resolve().parent / "build_speed"`,
+# `ROOT / "bench" / "build_speed" / "hello.go"`).
+FROM_PARTS = re.compile(r"""(?:__file__|["']bench["'])([^\n]*)""")
+QUOTED_PART = re.compile(r"""(?<=["'])[A-Za-z0-9_.-]+(?=["'])""")
 
 # The jobs a pull request runs whatever it touches. `docs` and `vscode` take
 # seconds; the rest are the Linux build and what it feeds that finishes within
@@ -350,10 +356,18 @@ def nested_texts(directory=BENCH):
 def nested_names(text):
     """The directories under bench/ that *text* names: for each, the paths
     within it that the text writes, as patterns with a variable standing for
-    any name, and None for the directory by itself, which is every file in it."""
+    any name, and None for the directory by itself, which is every file in it.
+
+    A name in quotes on a line that builds a path from the script's own place
+    or from `bench` is the directory by itself: what the line puts after the
+    name is not read. Every quoted name on such a line is kept, a file's
+    included; `names_nested` asks only for a path's first part."""
     found = {}
     for directory, within in NESTED.findall(text):
         found.setdefault(directory, set()).add(VARIABLE.sub("*", within.replace("\\", "/")) if within else None)
+    for rest in FROM_PARTS.findall(text):
+        for directory in QUOTED_PART.findall(rest):
+            found.setdefault(directory, set()).add(None)
     return found
 
 
@@ -395,7 +409,12 @@ class Reach:
         """The jobs whose steps or scripts reach `bench/...` *path*.
 
         A nested file is reached by a reference to its directory or a matching
-        path within that directory, then by the callers of that reference.
+        path within that directory, then by the callers of that reference. A
+        reference is `bench/<directory>` as written, or the directory's name in
+        quotes on a line that builds a path from the script's own place or from
+        `bench` (`Path(__file__).resolve().parent / "build_speed"`,
+        `ROOT / "bench" / "build_speed" / "hello.go"`). What such a line puts
+        after the name is not read, so it reaches every file in the directory.
         """
         parts = path.split("/")
         nested = len(parts) != 2 or parts[1] not in self.bench
