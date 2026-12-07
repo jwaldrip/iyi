@@ -890,6 +890,11 @@ nested_import_check() { target_fixture_check "$1" pipeline_import_nested nested_
 emptied_branch_check() { target_fixture_check "$1" pipeline_emptied_branch_call emptied_branch "${2:-}" "${3:-}"; }
 trait_late_check() { target_fixture_check "$1" pipeline_trait_late_implementer trait_late "${2:-}" "${3:-}"; }
 virtual_late_check() { target_fixture_check "$1" pipeline_virtual_late_subclass virtual_late "${2:-}" "${3:-}"; }
+virtual_twice_check() { target_fixture_check "$1" pipeline_virtual_late_twice virtual_twice "${2:-}" "${3:-}"; }
+virtual_twice_mutation_check() {
+  build_tool "$TOOL_SRC" "$WORK/virtual_twice_tool" || return 2
+  virtual_twice_check "$WORK/virtual_twice_tool$EXE" "${1:-}" "${2:-}"
+}
 array_baseline=0
 virtual_baseline=0
 nested_baseline=0
@@ -965,6 +970,21 @@ else
   echo "  FAIL: a call on a virtual receiver whose subclasses grew after it was typed"
   echo "  hosted:"; cat "$WORK/virtual_late.hosted" "$WORK/virtual_late.hosted.err"
   [ -f "$WORK/virtual_late.run.out" ] && { echo "  native:"; cat "$WORK/virtual_late.run.out"; }
+  status=1
+fi
+# A late subclass's new lookup meets BoxKid (a subclass of Box(Int32) and of the generic Box) twice with the same def:
+# one class met twice, which hosted's dispatch also tests twice. Counted as two defs it is refused as dispatch on an
+# argument.
+if "$IYI" run "$REPO_NATIVE/bench/fixtures/pipeline_virtual_late_twice.iyi" > "$WORK/virtual_twice.hosted" 2> "$WORK/virtual_twice.hosted.err" && virtual_twice_check "$WORK/tool$EXE" &&
+   { [ "$CAN_RUN_MACHO" -eq 0 ] || cmp -s "$WORK/virtual_twice.hosted" "$WORK/virtual_twice.run.out"; }; then
+  if [ "$CAN_RUN_MACHO" -eq 1 ]; then echo "  a class met twice dispatches once, run-equal with hosted"; else echo "  hosted runs the program; native target emitted"; fi
+  prove_mutation "a class met twice with the same def is dispatch on an argument" "$REPO/src/compiler/semantic/main_visitor.iyi" \
+    '        next if known.object_id == arm.definition.object_id' '        next if false && known.object_id == arm.definition.object_id' -- virtual_twice_mutation_check \
+    src/compiler/semantic/main_visitor.iyi '^not ported: the call tag dispatched on an argument on Base\+, whose subclass Box\(Int8\)\+ is made after the call was typed \(hosted semantic/call\.cr Call#on_new_subclass\)$' || status=1
+else
+  echo "  FAIL: a late subclass's call that meets one class twice"
+  echo "  hosted:"; cat "$WORK/virtual_twice.hosted" "$WORK/virtual_twice.hosted.err"
+  [ -f "$WORK/virtual_twice.run.out" ] && { echo "  native:"; cat "$WORK/virtual_twice.run.out"; }
   status=1
 fi
 echo "== 4f2. Folded branch values keep their joined type"
@@ -1134,7 +1154,7 @@ else
   host_limited "selfhost_pipeline: the class-order fixtures run on macOS arm64 and x86_64 Linux only"
 fi
 
-echo "== 4i. Sample gaps: self as the receiver, proc restrictions, aliases, @top_level, traits, uninitialized ivars, forall in a generated new, proc aliases, captured blocks in a generated new, inherited constants, defaulted free variables, heredocs in macro text, statement-level macro expressions at the top level and in a def body, a file that is one macro site, a top-level macro raise, a macro condition on a type's path"
+echo "== 4i. Sample gaps: self as the receiver, proc restrictions, aliases, @top_level, traits, uninitialized ivars, forall in a generated new, proc aliases, captured blocks in a generated new, inherited constants, defaulted free variables, heredocs in macro text, statement-level macro expressions at the top level and in a def body, a file that is one macro site, a top-level macro raise, a macro condition on a type's path, a loop's refusal met before its variables widen"
 # Each fixture runs as hosted runs it; its broken copy is refused by both compilers, with a message both
 # contain (hosted's sentence where the port writes the same one), so a fix that accepts too much is caught.
 for triple in "pipeline_self_receiver:self_receiver:Array(Child)" \
@@ -1154,7 +1174,8 @@ for triple in "pipeline_self_receiver:self_receiver:Array(Child)" \
               "pipeline_macro_lone_if:macro_lone_if:undefined method 'nope' for String" \
               "pipeline_macro_lone_for:macro_lone_for:undefined method 'nope' for String" \
               "pipeline_macro_raise:macro_raise:boom" \
-              "pipeline_macro_type_path:macro_type_path:undefined constant A::B"; do
+              "pipeline_macro_type_path:macro_type_path:undefined constant A::B" \
+              "pipeline_loop_refusal:loop_refusal:method ::f must return Array(Int32 | String) but it is returning Array(Int32)"; do
   fixture="${triple%%:*}"
   rest="${triple#*:}"
   stem="${rest%%:*}"
@@ -2484,6 +2505,43 @@ elif [ "$CAN_RUN_MACHO" -eq 1 ] || [ "$CAN_RUN_ELF" -eq 1 ]; then
 fi
 
 echo
+echo "== 4m. Generic class instances merge as hosted"
+# Two values of classes under one generic instance merge into the instance's virtual type (hosted type_merge.cr
+# least_common_ancestor): a generic class instance is as deep as its generic class (hosted GenericClassInstanceType
+# delegates depth to it), so `GKid(Int32)` (`GKid(T) < Gen(T)`) and `Box(Int32)` (`Box(T) < Base`) walk up to
+# `Gen(Int32)` and `Base`, and `Plain < Gen(Int32)` walks up to the instance. Before the port read depth this way and
+# held Plain's superclass as the instance (generic-parent), the three of lower_generic_merge_three merged into a union
+# holding the bare generic Gen, and its executable died with an illegal instruction. The depth rule itself is proved
+# by the lower_core gate (lower_generic_merge_box): at run time a union of the two dispatches to the same defs as the
+# virtual type, so no run here tells them apart (a depth-0 mutant ran lower_generic_merge_three as hosted).
+# Under `abstract struct PS` the merge is the virtual struct PS+, laid out as the union of its concrete types
+# (lower_generic_merge_struct, _struct_pair); `BoxKid | Box(Int8)` dispatches BoxKid's def before Box(Int32)'s
+# (_box_pair); two generic instance metaclasses merge into the virtual metaclass (_metaclass).
+GENERIC_MERGE_RUNS="lower_generic_merge_kid:21 lower_generic_merge_plain:31 lower_generic_merge_box:41 lower_generic_merge_three:21 lower_generic_merge_struct:111 lower_generic_merge_struct_pair:149 lower_generic_merge_box_pair:122 lower_generic_merge_metaclass:21"
+if [ "$CAN_RUN_MACHO" -eq 1 ] || [ "$CAN_RUN_ELF" -eq 1 ]; then
+  for pair in $GENERIC_MERGE_RUNS; do
+    fixture="${pair%%:*}"
+    want="${pair##*:}"
+    if ! "$IYI" build --prelude empty -o "$WORK_NATIVE/$fixture.gp.hosted$EXE" "$REPO_NATIVE/bench/fixtures/$fixture.iyi" > "$WORK/$fixture.gp.hosted.log" 2>&1 ||
+       ! run_fixture "$WORK/$fixture.gp.hosted$EXE" "$fixture.gp.hosted" || [ "$RUN_KIND" != exit ] || [ "$RUN_STATUS" != "$want" ]; then
+      echo "  FAIL: the hosted build of $fixture does not exit $want ($RUN_KIND $RUN_STATUS)"
+      cat "$WORK/$fixture.gp.hosted.log"
+      status=1; continue
+    fi
+    rc=0; generic_parent_run "$WORK/tool$EXE" "$fixture" "$want" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+      echo "  $fixture exits $want, as hosted"
+    else
+      echo "  FAIL: $fixture does not exit $want as hosted does (rc $rc)"
+      cat "$WORK/$fixture.gp.log"
+      status=1
+    fi
+  done
+else
+  host_limited "selfhost_pipeline: the generic-merge programs run on macOS arm64 and Linux x86_64 only"
+fi
+
+echo
 echo "== 5. Mutation proofs: the gate must catch each patch"
 # The check rebuilds the tool from the patched source and requires: one fixture that links and runs equal, a
 # fixture that must exit nonzero and write nothing (the refusal), and the typed build of a program with its
@@ -3496,6 +3554,99 @@ lone_site_mutation_check() {
 prove_mutation "a file that is one macro site is not wrapped for the declarations pass" "$REPO/src/compiler/compiler.iyi" \
   '      if ast.is_a?(MacroIf) || ast.is_a?(MacroFor) || ast.is_a?(MacroExpression)' \
   '      if false' -- lone_site_mutation_check || status=1
+
+# visit(Expressions) types the statements after a declaration a later write widens again, in passes. The normalizer
+# drops an unrestricted `&` the body never names, so a yielding def has no block parameter and, as in hosted, no
+# instance of it is cached: without the key def_instance_key gives such a call while a pass settles, every pass types
+# every call again, and a chain of them doubles per level. pipeline_declared_chain has six chain shapes of 24 levels,
+# sem_expr_declared_chain six of 20 (the semantic gate times them in its driver, which does not normalize); the tool
+# types each in well under a second, and over the bound when each level is typed twice per pass.
+DECLARED_CHAIN_SECONDS=60
+# declared_chain_time_check TOOL: 1 when TOOL does not type a declared chain within the bound, 2 when it refuses one.
+declared_chain_time_check() {
+  local fixture rc
+  for fixture in pipeline_declared_chain sem_expr_declared_chain; do
+    rc=0
+    timeout -k 5 "$DECLARED_CHAIN_SECONDS" "$1" "$REPO_NATIVE/bench/fixtures/$fixture.iyi" \
+      -o "$WORK_NATIVE/declared_chain.ll" --pipeline typed --emit ir > "$WORK/declared_chain.log" 2>&1 || rc=$?
+    if [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ]; then
+      echo "decisive: $fixture.iyi: not typed within ${DECLARED_CHAIN_SECONDS}s"
+      return 1
+    fi
+    if [ "$rc" -ne 0 ]; then
+      echo "  $fixture.iyi: refused (exit $rc)"
+      cat "$WORK/declared_chain.log"
+      return 2
+    fi
+  done
+  return 0
+}
+declared_chain_mutation_check() {
+  build_tool "$TOOL_SRC" "$WORK/declared_chain_tool" || return 2
+  declared_chain_time_check "$WORK/declared_chain_tool$EXE"
+}
+echo "  the declared chains are typed within ${DECLARED_CHAIN_SECONDS}s:"
+if declared_chain_time_check "$WORK/tool$EXE"; then
+  echo "    unmutated: pass"
+  prove_mutation "a yielding def's call is not keyed while a pass settles" "$REPO/src/compiler/semantic/main_visitor.iyi" \
+    '      return nil if @settle_depth == 0' '      return nil' -- declared_chain_mutation_check || status=1
+else
+  echo "    unmutated: FAIL"
+  status=1
+fi
+
+echo "== 4i-d. A loop's refusal met before its variables widen"
+# Hosted types a loop body once, at the types before the loop, and widens through bindings, raising the first
+# error an intermediate type meets. The port types the body in passes until the types settle; a refusal from a
+# pass it discards is kept and raised when the loop settles. Section 4i runs pipeline_loop_refusal (shapes the
+# narrow types satisfy, which hosted builds) and refuses pipeline_loop_refusal_broken; the copies below move the
+# return into an `until`, a `loop do`, an inner loop the outer one widens, and an inner loop that widens itself.
+LOOP_REFUSAL="method ::f must return Array(Int32 | String) but it is returning Array(Int32)"
+# loop_port_refuses TOOL STEM: 0 when TOOL refuses bench/fixtures/STEM.iyi with LOOP_REFUSAL and writes nothing, 1
+# when it builds it or refuses it in other words, 2 when it could not be run.
+loop_port_refuses() {
+  local rc=0
+  rm -f "$WORK/$2.loop$EXE"
+  "$1" "$REPO_NATIVE/bench/fixtures/$2.iyi" -o "$WORK_NATIVE/$2.loop$EXE" --pipeline typed --prelude --probe-phase \
+    > "$WORK/$2.loop.log" 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] && [ ! -e "$WORK/$2.loop$EXE" ] && grep -Fq -- "$LOOP_REFUSAL" "$WORK/$2.loop.log" && return 0
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    echo "decisive: $2 is not refused with: $LOOP_REFUSAL"
+    return 1
+  fi
+  cat "$WORK/$2.loop.log"
+  return 2
+}
+for bad in pipeline_loop_refusal_until_broken pipeline_loop_refusal_block_broken \
+           pipeline_loop_refusal_nested_broken pipeline_loop_refusal_inner_broken; do
+  "$IYI" build -o "$WORK_NATIVE/$bad.hosted$EXE" "$REPO_NATIVE/bench/fixtures/$bad.iyi" > "$WORK/$bad.hosted" 2>&1; hs=$?
+  if [ "$hs" -eq 1 ] && grep -Fq -- "$LOOP_REFUSAL" "$WORK/$bad.hosted" &&
+     loop_port_refuses "$WORK/tool$EXE" "$bad" > "$WORK/$bad.port" 2>&1; then
+    echo "  $bad refused by hosted and native: $LOOP_REFUSAL"
+  else
+    echo "  FAIL: $bad was not refused by both compilers with '$LOOP_REFUSAL'"
+    echo "  hosted (exit $hs):"; head -8 "$WORK/$bad.hosted"
+    echo "  native:"; head -8 "$WORK/$bad.port" "$WORK/$bad.loop.log"
+    status=1
+  fi
+done
+# loop_refusal_mutation_check: 0 when the tool rebuilt from the patched source refuses each while-loop broken copy
+# with hosted's sentence, 1 when it builds one of them, 2 otherwise.
+loop_refusal_mutation_check() {
+  local bad rc caught=0
+  build_tool "$TOOL_SRC" "$WORK/loop_refusal_tool" || return 2
+  for bad in pipeline_loop_refusal_broken pipeline_loop_refusal_nested_broken pipeline_loop_refusal_inner_broken; do
+    rc=0
+    loop_port_refuses "$WORK/loop_refusal_tool$EXE" "$bad" || rc=$?
+    [ "$rc" -eq 2 ] && return 2
+    [ "$rc" -eq 1 ] && caught=1
+  done
+  [ "$caught" -eq 1 ] && return 1
+  return 0
+}
+prove_mutation "a while loop drops the refusals of the passes it discards" "$REPO/src/compiler/semantic/main_visitor.iyi" \
+  '        earlier_refusals << r unless earlier_refusals.any? { |e| e.node.node_id == r.node.node_id && e.reason == r.reason }' \
+  '        nil' -- loop_refusal_mutation_check || status=1
 
 echo
 if [ "$status" -eq 0 ]; then
