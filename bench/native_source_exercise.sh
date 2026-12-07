@@ -376,6 +376,10 @@ if [ -n "${NATIVE_SOURCE_NO_SELFCHECK:-}" ]; then exit "$status"; fi
 echo "== 4. source mutations: each must be caught by a check that fails on the mutated source"
 mut_run=0
 mut_caught=0
+mut_deferred=0
+record_mutation_result() {
+  if mutation_ran; then mut_caught=$((1 + mut_caught)); else mut_deferred=$((1 + mut_deferred)); fi
+}
 mut_limited=0
 ref_arith="$WORK/ref/compile_arith$EXE"
 ref_arith_rc="$(run_fixture "$WORK/ref-arith.out" "$WORK/ref-arith.err" "$(native_path "$ref_arith")")"
@@ -415,7 +419,7 @@ end
 
 LibC.system(\"cc -v >/dev/null 2>&1\")" \
   -- check_cc_in_native_build; then
-  mut_caught=$((mut_caught + 1))
+  record_mutation_result
 else
   status=1
 fi
@@ -461,7 +465,7 @@ if prove_mutation "the typed lowering swaps subtraction operands" \
   "    return low.builder.sub(p1, p2)" \
   "    return low.builder.sub(p2, p1)" \
   -- check_subtraction_output; then
-  mut_caught=$((mut_caught + 1))
+  record_mutation_result
 else
   status=1
 fi
@@ -480,7 +484,7 @@ if prove_mutation "native linker drops the code signature" \
   "image[(sig_off + i.to_i64).to_i32] = sig[i]" \
   "image[(sig_off + i.to_i64).to_i32] = 0_u8" \
   -- check_unsigned_executable; then
-  mut_caught=$((mut_caught + 1))
+  record_mutation_result
 else
   status=1
 fi
@@ -518,7 +522,7 @@ if prove_mutation "the PE import table drops ucrtbase's malloc" \
   '    names << "malloc"' \
   '    # names << "malloc"' \
   -- check_malloc_import; then
-  mut_caught=$((mut_caught + 1))
+  record_mutation_result
 else
   status=1
 fi
@@ -576,8 +580,12 @@ else
   echo "   compare_run diverges on extra stdout"
 fi
 
-echo "  Mutation summary: $mut_caught/$mut_run attempted caught; $mut_limited host-limited; no-op patch checked separately"
-if [ "$mut_caught" -ne "$mut_run" ]; then status=1; fi
+if [ "$mut_deferred" -gt 0 ]; then
+  echo "  Mutation summary: $mut_caught/$mut_run attempted caught; $mut_deferred left to $MUTATION_DEFER_TO; $mut_limited host-limited; no-op patch checked separately"
+else
+  echo "  Mutation summary: $mut_caught/$mut_run attempted caught; $mut_limited host-limited; no-op patch checked separately"
+fi
+if [ "$((mut_caught + mut_deferred))" -ne "$mut_run" ]; then status=1; fi
 
 if [ -z "${NATIVE_SOURCE_NO_SELFCHECK:-}" ]; then
   echo "== 5. ceiling self-check: a fixture the hosted compiler refuses and the port accepts, not in the ceiling, fails the gate"

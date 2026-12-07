@@ -832,6 +832,7 @@ echo "encoded $linux_count of $fixture_total Linux variants in memory; no ELF fi
 mutation_total=0
 mutation_checked=0
 mutation_caught=0
+mutation_deferred=0
 mutation_limited=0
 prove_mutation() {
   local name=$1 file="$REPO/$2" old=$3 new=$4 check=$5
@@ -1042,13 +1043,25 @@ prove_shared_codegen_mutation() {
     fail "mutation $name: INVALID pristine detector (status $rc)"
     return 1
   fi
-  rm -f "$WORK/shared-codegen-invalid"
+  rm -f "$WORK/shared-codegen-invalid" "$WORK/shared-codegen-verdict"
   if (
     trap - EXIT INT TERM
     . "$REPO/bench/lib/mutation.sh"
-    prove_mutation "$name" "$file" "$old" "$new" -- check_shared_codegen_mutant "$check"
+    if prove_mutation "$name" "$file" "$old" "$new" -- check_shared_codegen_mutant "$check"; then
+      if mutation_ran; then
+        printf '%s\n' caught >"$WORK/shared-codegen-verdict"
+      else
+        printf '%s\n' deferred >"$WORK/shared-codegen-verdict"
+      fi
+    else
+      exit 1
+    fi
   ); then
-    mutation_caught=$((mutation_caught + 1))
+    case "$(cat "$WORK/shared-codegen-verdict" 2>/dev/null)" in
+      caught) mutation_caught=$((mutation_caught + 1)) ;;
+      deferred) mutation_deferred=$((mutation_deferred + 1)) ;;
+      *) fail "mutation $name: missing proof verdict" ;;
+    esac
   else
     fail "mutation $name was not caught"
   fi
@@ -1291,11 +1304,16 @@ else
   expected_checked=14
   expected_limited=26
 fi
-printf 'mutations: %s total, %s checked, %s caught, %s host-limited\n' \
-  "$mutation_total" "$mutation_checked" "$mutation_caught" "$mutation_limited"
+if [ "$mutation_deferred" -gt 0 ]; then
+  printf 'mutations: %s total, %s checked, %s caught, %s left to %s, %s host-limited\n' \
+    "$mutation_total" "$mutation_checked" "$mutation_caught" "$mutation_deferred" "$MUTATION_DEFER_TO" "$mutation_limited"
+else
+  printf 'mutations: %s total, %s checked, %s caught, %s host-limited\n' \
+    "$mutation_total" "$mutation_checked" "$mutation_caught" "$mutation_limited"
+fi
 [ "$mutation_total" -eq 40 ] || fail "the mutation inventory is not 40"
 [ "$mutation_checked" -eq "$expected_checked" ] || fail "the expected mutations were not all checked"
-[ "$mutation_caught" -eq "$expected_checked" ] || fail "not every checked mutation was caught"
+[ "$((mutation_caught + mutation_deferred))" -eq "$expected_checked" ] || fail "not every checked mutation was caught"
 [ "$mutation_limited" -eq "$expected_limited" ] || fail "the host-limited mutation inventory is incomplete"
 
 echo

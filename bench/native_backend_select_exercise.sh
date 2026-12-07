@@ -173,11 +173,15 @@ check_native_mutant() {
 }
 mut_run=3
 mut_caught=0
+mut_deferred=0
+record_mutation_result() {
+  if mutation_ran; then mut_caught=$((1 + mut_caught)); else mut_deferred=$((1 + mut_deferred)); fi
+}
 if prove_mutation "a triple joins NATIVE_TARGETS" "$BACKEND_SRC" \
     'NATIVE_TARGETS = [] of String' 'NATIVE_TARGETS = ["x86_64-linux-gnu"] of String' \
     -- check_native_mutant; then
-  mut_caught=$((mut_caught + 1))
-  echo "    caught: a triple in NATIVE_TARGETS moves its print from llvm to native"
+  record_mutation_result
+  if mutation_ran; then echo "    caught: a triple in NATIVE_TARGETS moves its print from llvm to native"; fi
 else
   status=1
   echo "FAIL: the mutation was not caught"
@@ -193,8 +197,8 @@ check_mutant_refusal() {
 if prove_mutation "any --pipeline name is accepted" "$TOOL_SRC" \
     '        if args[i + 1] != "typed"' '        if false' \
     -- check_mutant_refusal check_pipeline_refused; then
-  mut_caught=$((mut_caught + 1))
-  echo "    caught: a tool that accepts --pipeline codegen builds the program"
+  record_mutation_result
+  if mutation_ran; then echo "    caught: a tool that accepts --pipeline codegen builds the program"; fi
 else
   status=1
   echo "FAIL: the --pipeline mutation was not caught"
@@ -202,13 +206,17 @@ fi
 if prove_mutation "--stub-refused takes IR" "$TOOL_SRC" \
     'if stub_refused && !input.ends_with?(".iyi")' 'if false' \
     -- check_mutant_refusal check_stub_ir_refused; then
-  mut_caught=$((mut_caught + 1))
-  echo "    caught: a tool that takes --stub-refused on IR links the IR"
+  record_mutation_result
+  if mutation_ran; then echo "    caught: a tool that takes --stub-refused on IR links the IR"; fi
 else
   status=1
   echo "FAIL: the --stub-refused mutation was not caught"
 fi
-echo "  Mutation summary: $mut_caught/$mut_run attempted caught; 0 host-limited"
+if [ "$mut_deferred" -gt 0 ]; then
+  echo "  Mutation summary: $mut_caught/$mut_run attempted caught; $mut_deferred left to $MUTATION_DEFER_TO; 0 host-limited"
+else
+  echo "  Mutation summary: $mut_caught/$mut_run attempted caught; 0 host-limited"
+fi
 
 echo
 if [ "$status" -eq 0 ]; then

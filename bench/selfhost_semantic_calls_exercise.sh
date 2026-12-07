@@ -208,6 +208,13 @@ prove_mutation "a first exact call match does not stop lookup" "$METHOD_FILE" \
   '      if signature.autocast_nodes.nil? && match.as(Match).exact' \
   '      if false && signature.autocast_nodes.nil? && match.as(Match).exact' \
   -- check_forward_lookup_diverge || status=1
+if ! mutation_ran; then
+  if ! "$WORK/oracle$EXE" "$(native_path "$REPO/bench/fixtures/semcall_forward_order.iyi")" > "$WORK/forward_o.out" 2>/dev/null ||
+     ! grep -Fq 'lookup_choose(LookupValue) -> String' "$WORK/forward_o.out"; then
+    echo "INVALID: forward lookup baseline did not select the expected target"
+    status=1
+  fi
+fi
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
 
 prove_mutation "arguments beyond the def's parameters are accepted" "$MATCH_FILE" \
@@ -334,8 +341,15 @@ if prove_mutation "the less specific of two overloads is chosen" "$REPO/src/comp
   '          break if DeclarationOrder.before?(a_def, l[at], self, yields)' \
   '          break if false && DeclarationOrder.before?(a_def, l[at], self, yields)' \
   -- check_specificity_diverge; then
-  printf '      hosted: '; cat "$WORK/specificity-expected"
-  printf '      mutated: '; cat "$WORK/specificity-actual"
+  if mutation_ran; then
+    printf '      hosted: '; cat "$WORK/specificity-expected"
+    printf '      mutated: '; cat "$WORK/specificity-actual"
+  elif ! "$WORK/oracle$EXE" "$(native_path "$REPO/bench/fixtures/semcall_overloads.iyi")" > "$WORK/specificity-oracle.out" 2>"$WORK/specificity-oracle.err" ||
+       ! grep -F 'identify(instance(Dog)) =>' "$WORK/specificity-oracle.out" > "$WORK/specificity-expected" ||
+       ! grep -Fq 'identify(Dog) -> String' "$WORK/specificity-expected"; then
+    echo "INVALID: specificity baseline did not select the expected target"
+    status=1
+  fi
 else
   status=1
 fi

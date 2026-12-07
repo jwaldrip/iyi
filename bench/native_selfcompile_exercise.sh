@@ -230,6 +230,10 @@ fi
 
 echo "== 6. mutation proofs: the gate must go red when a file that reaches declarations or later regresses"
 mut_caught=0
+mut_deferred=0
+record_mutation_result() {
+  if mutation_ran; then mut_caught=$((1 + mut_caught)); else mut_deferred=$((1 + mut_deferred)); fi
+}
 mut_run=0
 mut_rel=""
 while IFS=$'\t' read -r rel reached; do
@@ -261,7 +265,7 @@ else
   mut_run=$((mut_run + 1))
   if prove_mutation "an undefined instance variable type falls below the floor" "$REPO/$mut_rel" \
       "$mut_line" "$mut_line"$'\n'"  @native_selfcompile_probe : UndefinedMutantType12345" -- mutant_check; then
-    mut_caught=$((mut_caught + 1))
+    record_mutation_result
   else
     status=1
   fi
@@ -274,8 +278,12 @@ else
   echo "  FAIL: a patch that changes nothing was not refused (exit $noop_rc)"
   status=1
 fi
-echo "  Mutation summary: $mut_caught/$mut_run attempted caught; 0 host-limited; no-op patch checked separately"
-if [ "$mut_caught" -ne "$mut_run" ]; then status=1; fi
+if [ "$mut_deferred" -gt 0 ]; then
+  echo "  Mutation summary: $mut_caught/$mut_run attempted caught; $mut_deferred left to $MUTATION_DEFER_TO; 0 host-limited; no-op patch checked separately"
+else
+  echo "  Mutation summary: $mut_caught/$mut_run attempted caught; 0 host-limited; no-op patch checked separately"
+fi
+if [ "$((mut_caught + mut_deferred))" -ne "$mut_run" ]; then status=1; fi
 
 echo
 if [ "$status" -eq 0 ]; then

@@ -280,12 +280,16 @@ prove_mutation 'cast operand is not traversed' "$REPO/src/compiler/semantic/spaw
 
 # The allocation of Child must call Count.tick for its ancestor default.
 # The native Darwin probe additionally holds the original process behavior.
-check_initializer_mutation() {
-  local baseline_calls mutant_calls
+check_initializer_baseline() {
+  local baseline_calls
   baseline_calls="$(grep -Ec 'call .*Count::tick' "$WORK/early.ir" || true)"
   if [ "$baseline_calls" -eq 0 ]; then
     echo 'INVALID: baseline IR has no Count.tick initializer call'; return 2
   fi
+}
+check_initializer_mutation() {
+  local mutant_calls
+  check_initializer_baseline || return $?
   if ! run_monitored "$IYI" build -o "$WORK/ivar-mutant-typed$EXE" "$REPO/src/compiler/tools/compile_native.iyi" >"$WORK/ivar-mutant.build" 2>&1; then
     echo 'INVALID: initializer mutant compiler did not build'; cat "$WORK/ivar-mutant.build"; return 2
   fi
@@ -319,4 +323,7 @@ check_initializer_mutation() {
 prove_mutation 'instance defaults execute at allocation' "$REPO/src/compiler/lower/primitives.iyi" \
   '    entries.as(Array(InstanceVarInitializer)).each do |init|' \
   '    ([] of InstanceVarInitializer).each do |init|' -- check_initializer_mutation || exit 1
+if ! mutation_ran; then
+  check_initializer_baseline || exit 1
+fi
 printf '%s\n' 'hosted and typed process checks completed; native execution checked on Darwin arm64'
