@@ -1019,7 +1019,7 @@ check_test_hung() {
 measured_phase="$(probe_stage1)"
 primary_ok=0
 run_ok=0
-# Whether stage one builds a program with a named test on this host: every host but x86_64 Windows, for now.
+# Whether stage one builds a program with a named test on this host.
 NAMED_TESTS=1
 if [ "$STAGE1_FLOOR" = run ]; then
   if check_hello_build; then
@@ -1043,10 +1043,9 @@ if [ "$STAGE1_FLOOR" = run ]; then
     case_run "accepted options and empty prelude" check_accepted_options
     case_run "--release sets the release flag and -O 3 does not" check_release_flag
     make_test_fixtures
-    # A named test starts a task. For an x86_64 Windows target the lowering still refuses a function every task
-    # reaches (a checked multiplication of mixed signedness, lower/primitives.iyi), so there stage one builds no
-    # program with a named test, and the checks that need one are measured on the other hosts. A Windows host that
-    # builds one runs them all; one that refuses for any other reason fails here.
+    # A named test starts a task. The earlier x86_64 Windows compiler refused a checked multiplication
+    # of mixed signedness that every task reaches. Run the named checks if this host builds one;
+    # a refusal for any other reason fails here.
     if [ "$HOST_OS" = windows ]; then
       rm -f "$WORK/out/named$EXE"
       invoke_stage1 build -o "$WORK/out/named$EXE" "$WORK/tests/mixed/a_pass_test.iyi"
