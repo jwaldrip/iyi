@@ -858,6 +858,11 @@ loop do
   sleep(1000)
 end
 IYI
+  # A status Windows itself raises (STATUS_ILLEGAL_INSTRUCTION: the top two bits set, the customer bit clear)
+  # as a program's exit code. It is the one ending the death sentence names that a Windows runner produces
+  # here: a faulting iyi program is ended by the runtime's own fault handler with status 1.
+  mkdir -p "$WORK/ntstatus"
+  printf 'exit -1073741795\n' >"$WORK/ntstatus/n_test.iyi"
   cat >"$WORK/tests/sig/abort_test.iyi" <<'IYI'
 @[Unsafe("this test calls abort")]
 module sig/abort_test
@@ -944,6 +949,14 @@ check_test_discovery() {
 
 check_test_signal() {
   same_as_hosted signal "$WORK/tests" sig/abort_test.iyi
+}
+
+# The sentence for a status Windows raises is the hosted command's.
+check_test_ntstatus() {
+  same_as_hosted ntstatus "$WORK/ntstatus" n_test.iyi || return 1
+  grep -q '^0 passed, 1 failed' "$WORK/base/ntstatus.out" &&
+    grep -Fq 'Process terminated because of an invalid instruction' "$WORK/base/ntstatus.out" ||
+    { echo "  the hosted report lacks the status's sentence"; cat "$WORK/base/ntstatus.out"; return 1; }
 }
 
 # The sentence for each signal is the hosted command's, on every POSIX host.
@@ -1078,6 +1091,8 @@ if [ "$STAGE1_FLOOR" = run ]; then
     fi
     if [ "$HOST_OS" != windows ]; then
       case_run "test reports a test a signal ended" check_test_self_signals
+    else
+      case_run "test reports a status Windows raises" check_test_ntstatus
     fi
     case_run "test refuses unsupported options and environments" check_test_refusals
     if check_define_flag; then
@@ -1302,9 +1317,18 @@ if [ "$STAGE1_FLOOR" = run ]; then
   prove_test_mutation "test selection omitted" "$RUNNER" \
     '    environment["IYI_TEST_RUN"] = only if only' '    nil' \
     -- check_test_mutant run_good "$WORK/tests" --run good runs/r_cases_test.iyi
-  prove_test_mutation "test death sentence omitted" "$RUNNER" \
-    '      evidence += sentence + "\n"' '      evidence += ""' \
-    -- check_test_mutant walk_abs "$WORK/tests" "$WORK/tests/mixed"
+  # A POSIX host ends f_segv_test in the mixed walk with the signal. On Windows the runtime's own fault handler
+  # ends it with status 1 (prelude.iyi, __iyi_win_fault_exit), so the walk hands the test command no status its
+  # death sentence names; the status fixture does.
+  if [ "$HOST_OS" != windows ]; then
+    prove_test_mutation "test death sentence omitted" "$RUNNER" \
+      '      evidence += sentence + "\n"' '      evidence += ""' \
+      -- check_test_mutant walk_abs "$WORK/tests" "$WORK/tests/mixed"
+  else
+    prove_test_mutation "test death sentence omitted" "$RUNNER" \
+      '      evidence += sentence + "\n"' '      evidence += ""' \
+      -- check_test_mutant ntstatus "$WORK/ntstatus" n_test.iyi
+  fi
   prove_test_mutation "nilable type answered false" "$REPO/src/compiler/macros/methods.iyi" \
     '          return BoolLiteral.new(answer) unless answer.nil?' '          return BoolLiteral.new(false) unless answer.nil?' \
     -- check_test_mutant bench "$WORK/tests" "$REPO/bench/std_bool_test.iyi" "$REPO/bench/std_box_test.iyi" \
