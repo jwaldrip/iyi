@@ -1,7 +1,7 @@
 module compiler/semantic/restrictions
 
 import compiler/syntax/ast::{ASTNode, Arg, Def, Generic, Metaclass, Path, ProcNotation, Self, Splat, Union, Visibility}
-import compiler/semantic/top_level::{AliasType, GenericClassType, GenericModuleType, MetaclassType, ModuleType, NamedType, Type, TypeParameterType, UnionType}
+import compiler/semantic/top_level::{AliasType, GenericClassType, GenericModuleType, MetaclassType, ModuleType, NamedType, SemanticProgram, Type, TypeParameterType, UnionType}
 import compiler/types/lookup::{LookupError, TypeLookup}
 import compiler/types/merge::{TypeMerge}
 import compiler/types/type_system::{TypeSystem}
@@ -44,8 +44,8 @@ pub class ArgRestriction
   end
 
   # The type a written type names in *scope*. For a receiver *owner* that is a
-  # generic instance, the instance's type arguments bind their parameter names
-  # (`T` is Int32 in Array(Int32)), Self is the instance, and a generic written with
+  # generic instance, a type parameter the name finds in *scope* is solved in the
+  # instance (`T` is Int32 in Array(Int32)), Self is the instance, and a generic written with
   # those names (`Array(T)`) is instantiated with the bound arguments, as the hosted
   # MatchContext of a generic instance resolves them. Anything else is the scope's
   # own lookup.
@@ -95,13 +95,6 @@ pub class ArgRestriction
         return self_type.as(Type) if keep_self && self_type
         return instance
       end
-      if node.is_a?(Path)
-        names = node.as(Path).names
-        if names.size == 1
-          bound = instance.type_vars[names[0]]?
-          return bound.as(Type) if bound
-        end
-      end
       if node.is_a?(Generic)
         generic_node = node.as(Generic)
         base = TypeLookup.new(ts.instances).lookup(scope, generic_node.name)
@@ -125,6 +118,21 @@ pub class ArgRestriction
         return ArgRestriction.lookup_proc_bound(ts, scope, node.as(ProcNotation), owner, self_type)
       end
     end
+    # A single name read for a generic instance is first the instance's own parameter when nothing else defines the
+    # name's scope: in the generic type's own scope or its metaclass's (`def self.make(x : T)`, the generated `new`),
+    # as hosted's `defining_type.lookup_path` finds a generic type's type variables before constants (restrictions.cr
+    # 946), and from the top level, where the name is read in the instance itself (hosted `instance.lookup_type`). A
+    # class method's receiver is the instance's metaclass (`MakeBox(Int32).make(1)`).
+    own_instance = binding.nil? ? nil : TypeQueries.instance_type(binding.as(Type))
+    if own_instance.is_a?(GenericInstanceType) && node.is_a?(Path) && node.as(Path).names.size == 1
+      instance = own_instance.as(GenericInstanceType)
+      declared = TypeQueries.instance_type(scope)
+      if scope.is_a?(SemanticProgram) || declared == instance || declared == instance.generic_type
+        if own = instance.type_vars[node.as(Path).names[0]]?
+          return own
+        end
+      end
+    end
     # Anything else is read in the scope, with `self` the receiver (hosted call.cr
     # 1609-1617 passes `context.instantiated_type.instance_type`).
     receiver = self_type
@@ -132,11 +140,20 @@ pub class ArgRestriction
       receiver = TypeQueries.instance_type(o)
     end
     found = TypeLookup.new(ts.instances, receiver).lookup(scope, node)
-    # Hosted path_lookup.cr 70-93: a type parameter a generic parent was written with (`U` of `Cell(U)`, which `T`
-    # names in Ren(U)'s scope) is solved in the instance the name is read for: `Ren(Int32).new`'s `value : T` is
-    # Int32.
+    # A name the scope reads as a type parameter is read in the instance it binds in: first as the instance's own
+    # parameter (`T` of Mapper(T) in Mapper(Int32), also where the scope finds `T` as the includer's `V` in
+    # `include Mapper(V)`), then as the parameter the scope found (hosted path_lookup.cr 70-93: `U` of `Cell(U)`,
+    # which `T` names in Ren(U)'s scope, is Int32 in `Ren(Int32).new`'s `value : T`). A name the scope reads as
+    # anything else, or not at all, keeps that answer (hosted restrictions.cr 946 `defining_type.lookup_path`): `T`
+    # in a non-generic module included by Box(T) is not Box's parameter.
     if found.is_a?(TypeParameterType) && binding.is_a?(GenericInstanceType)
-      if solved = binding.as(GenericInstanceType).type_vars[found.as(TypeParameterType).name]?
+      vars = binding.as(GenericInstanceType).type_vars
+      if node.is_a?(Path) && node.as(Path).names.size == 1
+        if bound = vars[node.as(Path).names[0]]?
+          return bound
+        end
+      end
+      if solved = vars[found.as(TypeParameterType).name]?
         return solved
       end
     end

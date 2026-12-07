@@ -207,7 +207,12 @@ prove_mutation "Void return cast to Nil bypassed in proc_of" "$REPO/src/compiler
   -- check_type_queries_diverge || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
 
-prove_mutation "generic instances stop registering with their generic type" "$TYPES_FILE" \
+# Both lines that register with the generic type are taken out: the one in
+# register_subclass and the one in register_declared_subclass, which a class
+# body calls now that a class joins its superclass's subclasses after its body.
+# The first alone is no longer seen: the declared registration still reaches
+# the generic type.
+prove_mutation_all "generic instances stop registering with their generic type" "$TYPES_FILE" \
   "    @generic_type.register_subclass(sub)" \
   "    nil" \
   -- check_type_queries_diverge || status=1
