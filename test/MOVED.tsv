@@ -5,13 +5,38 @@ spec/compiler/codegen/iyi_object_type_id_spec.cr	it "dispatches a case over a re
 spec/compiler/codegen/iyi_object_type_id_spec.cr	it "dispatches a virtual call over an instantiated generic's subclass" do	A	test/language/type_id_dispatch_test.iyi	dispatches a virtual call over an instantiated generic's subclass
 spec/compiler/codegen/iyi_object_type_id_spec.cr	it "writes nothing ahead of a program's output when it names both streams" do	A	test/language/type_id_dispatch_test.iyi	writes nothing ahead of a program's output when it names both streams
 spec/compiler/parser/parser_spec.cr	it "accepts a when on a float literal out of Float64's range" do	B	test/language/float_whens_test.iyi	accepts a when on a float literal out of Float64's range
+spec/compiler/parser/parser_spec.cr	it "accepts empty parentheses after `.or_panic`" do	B	test/language/recovery_panic_parens_test.iyi	accepts empty parentheses after `.or_panic`
 spec/compiler/parser/parser_spec.cr	it "accepts whens on integers a double cannot tell apart" do	B	test/language/distinct_whens_test.iyi	accepts whens on integers a double cannot tell apart
+spec/compiler/parser/parser_spec.cr	it "chains a method onto a propagated value" do	B	test/language/propagate_chain_test.iyi	chains a method onto a propagated value
+spec/compiler/parser/parser_spec.cr	it "chains a method onto a recovered value" do	B	test/language/recovery_chain_test.iyi	chains a method onto a recovered value
 spec/compiler/parser/parser_spec.cr	it "keeps `type` a method call outside a trait or an impl" do	B	test/language/method_type_test.iyi	keeps `type` a method call outside a trait or an impl
 spec/compiler/parser/parser_spec.cr	it "leaves `!` with a space before it as the unary operator" do	B	test/language/unary_space_test.iyi	leaves `!` with a space before it as the unary operator
 spec/compiler/parser/parser_spec.cr	it "leaves `it` alone in a case with no subject" do	B	test/language/case_it_no_subject_test.iyi	leaves `it` alone in a case with no subject
 spec/compiler/parser/parser_spec.cr	it "leaves `it` alone where a case has a tuple subject" do	B	test/language/case_it_tuple_test.iyi	leaves `it` alone where a case has a tuple subject
+spec/compiler/parser/parser_spec.cr	it "leaves an unbounded forall alone" do	B	test/language/free_unbounded_test.iyi	leaves an unbounded forall alone
 spec/compiler/parser/parser_spec.cr	it "leaves the other uses of `!` and `?` alone" do	B	test/language/negation_predicate_test.iyi	leaves the other uses of `!` and `?` alone
+spec/compiler/parser/parser_spec.cr	it "parses a generic impl with several parameters" do	B	test/language/generic_multi_test.iyi	parses a generic impl with several parameters
+spec/compiler/parser/parser_spec.cr	it "parses a generic impl" do	B	test/language/generic_impl_test.iyi	parses a generic impl
+spec/compiler/parser/parser_spec.cr	it "parses a namespaced supertrait" do	B	test/language/dyn_namespaced_super_test.iyi	parses a namespaced supertrait
+spec/compiler/parser/parser_spec.cr	it "parses a supertrait" do	B	test/language/dyn_supertrait_test.iyi	parses a supertrait
+spec/compiler/parser/parser_spec.cr	it "parses an associated type declared by a trait" do	B	test/language/assoc_trait_test.iyi	parses an associated type declared by a trait
+spec/compiler/parser/parser_spec.cr	it "parses an impl of a trait with parameters" do	B	test/language/param_impl_test.iyi	parses an impl of a trait with parameters
 spec/compiler/parser/parser_spec.cr	it "parses an impl" do	B	test/language/parse_impl_test.iyi	parses an impl
+spec/compiler/parser/parser_spec.cr	it "parses nested type arguments on the trait" do	B	test/language/nested_trait_args_test.iyi	parses nested type arguments on the trait
+spec/compiler/parser/parser_spec.cr	it "parses the answer an impl gives" do	B	test/language/assoc_impl_test.iyi	parses the answer an impl gives
+spec/compiler/parser/parser_spec.cr	it "propagates twice in one expression" do	B	test/language/propagate_twice_test.iyi	propagates twice in one expression
+spec/compiler/parser/parser_spec.cr	it "reads `!` after a call as propagation" do	B	test/language/propagate_call_test.iyi	reads `!` after a call as propagation
+spec/compiler/parser/parser_spec.cr	it "reads `!` after a call with arguments" do	B	test/language/propagate_args_test.iyi	reads `!` after a call with arguments
+spec/compiler/parser/parser_spec.cr	it "reads `.or_panic` as recovery with no default" do	B	test/language/recovery_panic_test.iyi	reads `.or_panic` as recovery with no default
+spec/compiler/parser/parser_spec.cr	it "reads `.or` as recovery" do	B	test/language/recovery_default_test.iyi	reads `.or` as recovery
 spec/compiler/parser/parser_spec.cr	it "reads `defer`" do	B	test/language/defer_call_test.iyi	reads `defer`
 spec/compiler/parser/parser_spec.cr	it "reads `it` in a `when` branch and in the else" do	B	test/language/case_it_when_test.iyi	reads `it` in a `when` branch and in the else
 spec/compiler/parser/parser_spec.cr	it "reads `it` in a case branch as a variable" do	B	test/language/case_it_in_test.iyi	reads `it` in a case branch as a variable
+spec/compiler/parser/parser_spec.cr	it "reads a constant compared with < as a comparison" do	B	test/language/constant_compare_test.iyi	reads a constant compared with < as a comparison
+spec/compiler/parser/parser_spec.cr	it "still propagates after the `defer` body has been parsed" do	B	test/language/defer_propagation_test.iyi	still propagates after the `defer` body has been parsed
+spec/compiler/parser/parser_spec.cr	it_parses "import a/b/c::*", [ImportDecl.new(["a", "b", "c"], glob: true), UsingDecl.new(["a", "b", "c"], nil)]	B	test/language/parser_import/import_deep_test.iyi	parses a glob import of a nested module
+spec/compiler/parser/parser_spec.cr	it_parses "import app/greeter::*", [ImportDecl.new(["app", "greeter"], glob: true), UsingDecl.new(["app", "greeter"], nil)]	B	test/language/parser_import/import_glob_test.iyi	parses a glob import of app greeter
+spec/compiler/parser/parser_spec.cr	it_parses "import app/greeter::{polite, Greet}", [ImportDecl.new(["app", "greeter"], ["polite", "Greet"]), UsingDecl.new(["app", "greeter"], ["polite", "Greet"])]	B	test/language/parser_import/import_two_test.iyi	parses a selective import of polite and Greet
+spec/compiler/parser/parser_spec.cr	it_parses "import app/greeter::{polite}", [ImportDecl.new(["app", "greeter"], ["polite"]), UsingDecl.new(["app", "greeter"], ["polite"])]	B	test/language/parser_import/import_one_test.iyi	parses a selective import of polite
+spec/compiler/parser/parser_spec.cr	it_parses "import app/user", ImportDecl.new(["app", "user"])	B	test/language/parser_import/import_user_test.iyi	parses an import of app user
+spec/compiler/parser/parser_spec.cr	it_parses "trait Greet\nend", TraitDef.new(Path.new(["Greet"]))	B	test/language/helper_trait_test.iyi	parses a trait declaration

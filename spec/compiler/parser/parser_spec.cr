@@ -4260,13 +4260,6 @@ module Iyi
         mod.iyi_unit?.should be_false
       end
 
-      it_parses "import app/user", ImportDecl.new(["app", "user"])
-      # One keyword: an import that names anything carries the scope it
-      # makes beside it.
-      it_parses "import app/greeter::*", [ImportDecl.new(["app", "greeter"], glob: true), UsingDecl.new(["app", "greeter"], nil)]
-      it_parses "import app/greeter::{polite}", [ImportDecl.new(["app", "greeter"], ["polite"]), UsingDecl.new(["app", "greeter"], ["polite"])]
-      it_parses "import app/greeter::{polite, Greet}", [ImportDecl.new(["app", "greeter"], ["polite", "Greet"]), UsingDecl.new(["app", "greeter"], ["polite", "Greet"])]
-      it_parses "import a/b/c::*", [ImportDecl.new(["a", "b", "c"], glob: true), UsingDecl.new(["a", "b", "c"], nil)]
       it_parses "pub import app/greeter", ImportDecl.new(["app", "greeter"]).tap(&.exported=(true))
 
       it "puts an import's scope inside the type whose body it is written in" do
@@ -4393,7 +4386,6 @@ end").as(ClassDef)
       assert_syntax_error "import app/v_1", "not lower-case snake_case"
       assert_syntax_error "import app/v_1::*", "not lower-case snake_case"
 
-      it_parses "trait Greet\nend", TraitDef.new(Path.new(["Greet"]))
       it_parses "pub trait Greet\nend", TraitDef.new(Path.new(["Greet"]), exported: true)
 
       # iyi: being abstract and being reachable are different questions — one
@@ -4437,11 +4429,6 @@ end").as(ClassDef)
       end
 
       # iyi: `trait Ord : Eq` — a trait requiring another trait (SPEC.md II.6).
-      it "parses a supertrait" do
-        node = parse("trait Ord : Eq\nend").as(TraitDef)
-        node.supertraits.should eq([Path.new(["Eq"])] of ASTNode)
-      end
-
       it "parses several supertraits" do
         node = parse("trait Ord : Eq, Show\nend").as(TraitDef)
         node.supertraits.should eq([Path.new(["Eq"]), Path.new(["Show"])] of ASTNode)
@@ -4451,11 +4438,6 @@ end").as(ClassDef)
         node = parse("trait Into(T) : Show\nend").as(TraitDef)
         node.type_vars.should eq(["T"])
         node.supertraits.should eq([Path.new(["Show"])] of ASTNode)
-      end
-
-      it "parses a namespaced supertrait" do
-        node = parse("trait Ord : App::Cmp::Eq\nend").as(TraitDef)
-        node.supertraits.should eq([Path.new(["App", "Cmp", "Eq"])] of ASTNode)
       end
 
       # Read as a path, the supertrait stopped at `Cmp` and the `(` was
@@ -4472,19 +4454,6 @@ end").as(ClassDef)
       assert_syntax_error "trait Ord :\nend", "expecting token 'CONST'"
 
       # iyi: `type Elem` — an associated type (SPEC.md II.6).
-      it "parses an associated type declared by a trait" do
-        node = parse("trait Container\ntype Elem\nend").as(TraitDef)
-        node.assoc_types.should eq(["Elem"])
-        decl = node.body.as(AssocTypeDecl)
-        decl.name.should eq("Elem")
-        decl.value.should be_nil
-      end
-
-      it "parses the answer an impl gives" do
-        node = parse("impl Container for N\ntype Elem = String\nend").as(ImplDef)
-        node.assoc_types.should eq({"Elem" => Path.new(["String"])} of String => ASTNode)
-      end
-
       it "leaves a trait and an impl without associated types alone" do
         parse("trait Greet\nend").as(TraitDef).assoc_types.should be_nil
         parse("impl Greet for User\nend").as(ImplDef).assoc_types.should be_nil
@@ -4499,32 +4468,8 @@ end").as(ClassDef)
       assert_syntax_error "trait Container\ntype Elem\ntype Elem\nend",
         "duplicate associated type Elem"
 
-      it "parses an impl of a trait with parameters" do
-        node = parse("impl Into(String) for User\nend").as(ImplDef)
-        node.trait.should eq(Path.new(["Into"]))
-        node.trait_args.should eq([Path.new(["String"])] of ASTNode)
-        node.target.should eq(Path.new(["User"]))
-      end
-
-      it "parses nested type arguments on the trait" do
-        node = parse("impl Into(Array(String)) for User\nend").as(ImplDef)
-        node.trait_args.should eq([Generic.new(Path.new(["Array"]), [Path.new(["String"])] of ASTNode)] of ASTNode)
-      end
-
       it "leaves an impl without parameters alone" do
         parse("impl Greet for User\nend").as(ImplDef).trait_args.should be_nil
-      end
-
-      it "parses a generic impl" do
-        node = parse("impl Show for Box(T) forall T\nend").as(ImplDef)
-        node.target.should eq(Generic.new(Path.new(["Box"]), [Path.new(["T"])] of ASTNode))
-        node.type_vars.should eq(["T"])
-        node.type_var_bounds.should be_nil
-      end
-
-      it "parses a generic impl with several parameters" do
-        node = parse("impl Show for Pair(X, Y) forall X, Y\nend").as(ImplDef)
-        node.type_vars.should eq(["X", "Y"])
       end
 
       it "parses bounds on a generic impl" do
@@ -4559,12 +4504,6 @@ end").as(ClassDef)
         node = parse("def f(a : A, b : B) forall A : Show, B\nend").as(Def)
         node.free_vars.should eq(["A", "B"])
         node.free_var_bounds.should eq({"A" => Path.new(["Show"])})
-      end
-
-      it "leaves an unbounded forall alone" do
-        node = parse("def f(x : T) forall T\nend").as(Def)
-        node.free_vars.should eq(["T"])
-        node.free_var_bounds.should be_nil
       end
 
       # A bound read as a path stopped at `Into`, so any `Into` met it, and
@@ -4709,15 +4648,6 @@ end").as(ClassDef)
         end
       end
 
-      # A constant compared with `<` is a comparison, spaced or not before a
-      # lowercase or a literal; only `Array<Int32>`'s touching shape is the
-      # other languages' type arguments.
-      it "reads a constant compared with < as a comparison" do
-        parse("Level::Info < Level::Error", filename: "x.iyi")
-        parse("Float32::MIN < 0.0_f32", filename: "x.iyi")
-        parse("A<b", filename: "x.iyi")
-      end
-
       # Habits of other languages that were bare token errors, or errors
       # far from what was written (HuntDiag3).
       it "names the spelling of another language's syntax" do
@@ -4821,27 +4751,6 @@ end").as(ClassDef)
       # iyi: `expr!` — the propagation operator the name was freed for
       # (SPEC.md III.1.2). At a call site `!` is now the operator, which is the
       # whole reason it was taken out of names.
-      it "reads `!` after a call as propagation" do
-        node = parse("a.sort!", filename: "x.iyi").as(Propagate)
-        node.exp.should be_a(Call)
-        node.exp.as(Call).name.should eq("sort")
-      end
-
-      it "reads `!` after a call with arguments" do
-        parse("read(path)!", filename: "x.iyi").as(Propagate).exp.as(Call).name.should eq("read")
-      end
-
-      it "chains a method onto a propagated value" do
-        node = parse("read(path)!.strip", filename: "x.iyi").as(Call)
-        node.name.should eq("strip")
-        node.obj.should be_a(Propagate)
-      end
-
-      it "propagates twice in one expression" do
-        node = parse("parse(read(path)!)!", filename: "x.iyi").as(Propagate)
-        node.exp.as(Call).args[0].should be_a(Propagate)
-      end
-
       # `v = g(-1) !` propagated: the argument list swallows the space after
       # its `)`, so the `!` arrived looking attached. A detached `!` that
       # negates nothing is refused, naming the attached form.
@@ -4869,24 +4778,6 @@ end").as(ClassDef)
       # iyi: `.or(default)` and `.or_panic` (SPEC.md III.1.3). Recognised by
       # name rather than dispatched, because by II.1 an ordinary call on
       # `Int32 | ConfigError` would demand the method from *both* members.
-      it "reads `.or` as recovery" do
-        node = parse("read(path).or(8080)", filename: "x.iyi").as(Recover)
-        node.exp.as(Call).name.should eq("read")
-        node.default.should eq(8080.int32)
-        node.panic?.should be_false
-      end
-
-      it "reads `.or_panic` as recovery with no default" do
-        node = parse("read(path).or_panic", filename: "x.iyi").as(Recover)
-        node.exp.as(Call).name.should eq("read")
-        node.default.should be_nil
-        node.panic?.should be_true
-      end
-
-      it "accepts empty parentheses after `.or_panic`" do
-        parse("read(path).or_panic()", filename: "x.iyi").as(Recover).panic?.should be_true
-      end
-
       # It was "expecting token ')', not 'DELIMITER_START'".
       it "says `.or_panic` takes no argument" do
         expect_raises(SyntaxException, "`.or_panic` takes no argument: it panics with the error's own `message`") do
@@ -4898,12 +4789,6 @@ end").as(ClassDef)
         expect_raises(SyntaxException, "`.or` takes the default to use when the value is an error") do
           parse("read(path).or 8080", filename: "x.iyi")
         end
-      end
-
-      it "chains a method onto a recovered value" do
-        node = parse("read(path).or(8080).to_s", filename: "x.iyi").as(Call)
-        node.name.should eq("to_s")
-        node.obj.should be_a(Recover)
       end
 
       it "recovers from a propagated value" do
@@ -4961,12 +4846,6 @@ end").as(ClassDef)
         expect_raises(SyntaxException, "`!` can't propagate out of a `defer`") do
           parse("defer items.each { |x| close(x)! }", filename: "x.iyi")
         end
-      end
-
-      it "still propagates after the `defer` body has been parsed" do
-        node = parse("defer f.close\nread(p)!", filename: "x.iyi").as(Expressions)
-        node.expressions[0].should be_a(Defer)
-        node.expressions[1].should be_a(Propagate)
       end
 
       it "leaves a Crystal file's `defer` as an ordinary name" do
