@@ -343,8 +343,15 @@ dead_return_tail_at_expected() {
 # Hosted binds nothing from it, so the def, the block and the call keep the types of the other exits
 # (`dead_isa_return<DeadMod+>:DeadMod+`, not the declared DeadTy+). Checked on the functions both compilers emit
 # for the fixture: the typed dump leaves the block calls of lines 42-43 untyped either way.
+# The names of the functions an IR file defines. An MSVC target escapes a symbol's punctuation as `.XX.` and leaves
+# it unquoted (`*dead_isa_return<DeadMod+>:DeadMod+` is `.2A.dead_isa_return.3C.DeadMod.2B..3E..3A.DeadMod.2B.`
+# there), so names are read back unescaped, as bodies_3's previous_def_names reads them.
+ir_function_names() {
+  perl -ne 'next unless /^define [^@]*@(?:"([^"]*)"|([^\s(]+))\(/; my $n = defined $1 ? $1 : $2;
+    $n =~ s/\.([0-9A-F]{2})\./chr hex $1/ge; print "$n\n"' "$1"
+}
 dead_isa_names() {
-  grep '^define' "$1" | sed -E 's/^define [^@]*@("([^"]*)"|([^( ]*))\(.*/\2\3/' | grep '^\*dead_' | sort -u
+  ir_function_names "$1" | grep '^\*dead_' | sort -u
 }
 dead_isa_jump_at_expected() {
   "$IYI" build -o "$WORK_NATIVE/dead_isa_compiler$EXE" "$REPO_NATIVE/src/compiler/tools/compile_native.iyi" > "$WORK/dead_isa_build.log" 2>&1 || { body_build_failed "$WORK/dead_isa_build.log"; return $?; }
@@ -402,7 +409,7 @@ dead_first_callee_at_expected() {
         return 1
       fi
       for side in hosted port; do
-        grep '^define' "$WORK/${name}_$side.ll" | sed -E 's/^define [^@]*@("([^"]*)"|([^( ]*))\(.*/\2\3/' | grep '^\*first_' | sort -u > "$WORK/$name.$side.names"
+        ir_function_names "$WORK/${name}_$side.ll" | grep '^\*first_' | sort -u > "$WORK/$name.$side.names"
       done
       if [ ! -s "$WORK/$name.hosted.names" ]; then
         echo "INVALID PROOF: hosted emits no first_ function for $name" >&9
@@ -451,7 +458,7 @@ dead_block_at_expected() {
     return 1
   fi
   for side in hosted port; do
-    grep '^define' "$WORK/dead_block_$side.ll" | sed -E 's/^define [^@]*@("([^"]*)"|([^( ]*))\(.*/\2\3/' | grep '^\*dblk_' | sort -u > "$WORK/dead_block.$side.names"
+    ir_function_names "$WORK/dead_block_$side.ll" | grep '^\*dblk_' | sort -u > "$WORK/dead_block.$side.names"
   done
   if ! grep -Fxq '*dblk_captured<DblkMod+>:(Float64 | Int32 | String)' "$WORK/dead_block.hosted.names"; then
     echo "INVALID PROOF: hosted's dblk_captured is not (Float64 | Int32 | String)" >&9
