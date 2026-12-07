@@ -76,7 +76,8 @@ name: iyi
 # says why, and where a fork's pull request runs).
 on:
   push:
-    branches: [master]
+    # PROBE ONLY: this branch's push starts the run.
+    branches: [master, "probe/remember-a-1-20261207"]
     tags: ["v*", "editor-v*"]
   pull_request:
   workflow_dispatch:
@@ -153,7 +154,10 @@ jobs:
         name: Plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci_plan.py
+        run: |
+          python3 scripts/ci_plan.py
+          # PROBE ONLY: these jobs alone.
+          echo 'jobs=["docs"]' >> "$GITHUB_OUTPUT"
 
   # The gates that read only the tree, in a job of their own so that a
   # change to the docs answers in seconds and every tier runs them.
