@@ -76,7 +76,8 @@ name: iyi
 # says why, and where a fork's pull request runs).
 on:
   push:
-    branches: [master]
+    # PROBE ONLY: this branch's push starts the run.
+    branches: [master, "probe/remember-c-1-20261207"]
     tags: ["v*", "editor-v*"]
   pull_request:
   workflow_dispatch:
@@ -165,7 +166,15 @@ jobs:
           # two expressions here to the job outputs the darwin jobs use.
           CI_DARWIN_RUNNER: ${{ (github.repository == 'iyilang/iyi' && vars.DARWIN_GITHUB_HOSTED != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && !inputs.darwin_github_hosted) && '["self-hosted","macOS","ARM64"]' || '"macos-15"' }}
           CI_DARWIN_DEBUG_RUNNER: ${{ (github.repository == 'iyilang/iyi' && vars.DARWIN_DEBUG_JOBS_ON_MACS == 'true' && vars.DARWIN_GITHUB_HOSTED != 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && !inputs.darwin_github_hosted) && '["self-hosted","macOS","ARM64"]' || '"macos-15"' }}
-        run: python3 -I -S scripts/ci_plan.py
+        run: |
+          python3 -I -S scripts/ci_plan.py
+          # PROBE ONLY: these jobs alone.
+          echo 'jobs=["docs"]' >> "$GITHUB_OUTPUT"
+          echo 'baseline_jobs=["docs"]' >> "$GITHUB_OUTPUT"
+          echo 'selfhost_shards=[]' >> "$GITHUB_OUTPUT"
+          echo 'selfhost_darwin_shards=[]' >> "$GITHUB_OUTPUT"
+          echo 'selfhost_windows_shards=[]' >> "$GITHUB_OUTPUT"
+          echo 'verdict={"version":1,"mode":"shadow","carried":[],"would_carry":[],"reasons":{"docs":"probe"},"requests":0,"stop_reason":"probe","elf_owner":null}' >> "$GITHUB_OUTPUT"
 
   # The gates that read only the tree, in a job of their own so that a
   # change to the docs answers in seconds and every tier runs them.
