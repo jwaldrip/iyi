@@ -223,10 +223,121 @@ spec.loader.exec_module(planner)
 # Execute the workflow's result command: selected jobs must have actually run.
 actual_jobs = planner.parse_jobs((ROOT / ".github" / "workflows" / "iyi.yml").read_text(encoding="utf-8"))
 
+# The Windows artifact guard is the same script the native jobs run. These
+# stand-ins let the docs job ask it about bad binaries and a missing resource.
+with tempfile.TemporaryDirectory() as temp:
+    fixture = Path(temp)
+    build = fixture / ".build"
+    build.mkdir()
+    tools = fixture / "bin"
+    tools.mkdir()
+    git = tools / "git"
+    git.write_text("#!/bin/sh\ncase \"$1\" in rev-parse) echo 1234567 ;; show) echo 0 ;; *) exit 1 ;; esac\n")
+    git.chmod(0o755)
+    program = (
+        "#!/bin/sh\n"
+        "commit=\"$FIXTURE_COMMIT\"\n"
+        "case \"$0\" in *iyi.exe) [ \"$FIXTURE_BAD_IYI\" = 0 ] || commit=abcdef0 ;; esac\n"
+        "printf 'Crystal 1.21.0 [%s] (%s)\\n\\n' \"$commit\" \"$FIXTURE_DATE\"\n"
+        "[ \"$FIXTURE_MODE\" != debug ] || printf 'The compiler was not built in release mode.\\n\\n'\n"
+        "printf 'LLVM: %s\\nDefault target: x86_64-pc-windows-msvc\\n' \"$FIXTURE_LLVM\"\n"
+    )
+    for name in (".build/crystal.exe", ".build/iyi.exe"):
+        executable = fixture / name
+        executable.write_text(program)
+        executable.chmod(0o755)
+    for name in (".build/crystal.rc", ".build/crystal.res"):
+        (fixture / name).write_text("resource\n")
+    (fixture / "Makefile.win").write_text(
+        ".build/crystal.exe: Makefile.win .build/crystal.res\n"
+        ".build/iyi.exe: Makefile.win\n"
+        ".build/crystal.res: .build/crystal.rc\n\t@touch $@\n"
+        ".build/crystal.rc: Makefile.win\n\t@touch $@\n"
+    )
+    guard_env = {
+        **os.environ,
+        "PATH": str(tools) + os.pathsep + os.environ.get("PATH", ""),
+        "SOURCE_DATE_EPOCH": "0",
+        "LLVM_VERSION": "20.1.7",
+        "FIXTURE_COMMIT": "1234567",
+        "FIXTURE_DATE": "1970-01-01",
+        "FIXTURE_MODE": "debug",
+        "FIXTURE_LLVM": "20.1.7",
+        "FIXTURE_BAD_IYI": "0",
+    }
+
+    def windows_guard(changes=None, *args):
+        env = guard_env.copy()
+        for key, value in (changes or {}).items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
+        return subprocess.run(["bash", str(ROOT / "bench" / "ci_windows_build.sh"), *args],
+                              cwd=fixture, env=env, capture_output=True, text=True)
+
+    for what, changes, passes, evidence in [
+        ("matching compilers pass", {}, True, "make -q says they are up to date"),
+        ("another commit fails", {"FIXTURE_COMMIT": "abcdef0"}, False,
+         "commit: expected 1234567, found abcdef0"),
+        ("a release compiler fails", {"FIXTURE_MODE": "release"}, False,
+         "build mode: expected non-release, found release or missing mode"),
+        ("another LLVM fails", {"FIXTURE_LLVM": "19.1.0"}, False,
+         "LLVM: expected 20.1.7, found 19.1.0"),
+        ("another build date fails", {"FIXTURE_DATE": "1970-01-02"}, False,
+         "build date: expected 1970-01-01, found 1970-01-02"),
+        ("a wrong iyi fails after the hosted compiler passes", {"FIXTURE_BAD_IYI": "1"}, False,
+         ".build/iyi.exe commit: expected 1234567, found abcdef0"),
+    ]:
+        ran = windows_guard(changes)
+        check(f"Windows artifact: {what}", (ran.returncode == 0) == passes and evidence in ran.stdout + ran.stderr,
+              ran.stdout + ran.stderr)
+    src = fixture / "src"
+    src.mkdir()
+    (src / "SOURCE_DATE_EPOCH").write_text("86400\n")
+    ran = windows_guard({"SOURCE_DATE_EPOCH": None, "FIXTURE_DATE": "1970-01-02"})
+    check("Windows artifact: the source epoch is used when the environment is empty",
+          ran.returncode == 0, ran.stdout + ran.stderr)
+    (src / "SOURCE_DATE_EPOCH").unlink()
+    ran = windows_guard({"SOURCE_DATE_EPOCH": None})
+    check("Windows artifact: the commit epoch is used when neither override exists",
+          ran.returncode == 0, ran.stdout + ran.stderr)
+    (build / "iyi.exe").unlink()
+    ran = windows_guard({}, "--crystal-only")
+    check("Windows artifact: the compiler-specs job needs only the hosted compiler",
+          ran.returncode == 0, ran.stdout + ran.stderr)
+    (fixture / ".build/crystal.res").unlink()
+    ran = windows_guard({}, "--crystal-only")
+    check("Windows artifact: a missing resource fails make's freshness check",
+          ran.returncode != 0 and "make -q freshness: expected exit 0, found exit 1" in ran.stderr,
+          ran.stdout + ran.stderr)
+
+windows_consumers = {
+    "stale-windows", "stale-windows-gates", "windows-native-gates", "windows-heap22",
+    "windows-native-surfaces", "windows-std", "windows-std-platforms", "windows-gates",
+    "windows-compiler-specs", "selfhost-windows",
+}
+for consumer in sorted(windows_consumers):
+    closed = planner.close_over_needs(actual_jobs, {consumer})
+    check(f"selecting {consumer} selects the Windows build", "windows-build" in closed, str(sorted(closed)))
+reason, selected = planned("README.md")
+check("a documentation-only change selects no Windows build",
+      "windows-build" not in selected and not selected & windows_consumers, f"{reason}: {sorted(selected)}")
+full, reason = planner.plan(actual_jobs, "push", "refs/heads/master", [], {})
+check("a full event selects the Windows build", "windows-build" in full, f"{reason}: {sorted(full)}")
+for job in ("windows-probe", "windows-collector", "windows-runtime", "windows-std-siblings"):
+    closed = planner.close_over_needs(actual_jobs, {job})
+    check(f"{job} keeps its existing path without the Windows build",
+          "windows-build" not in closed, str(sorted(closed)))
+fresh = planner.close_over_needs(actual_jobs, {"stale-windows-fresh"})
+check("the fresh Windows audit still follows its own producer",
+      actual_jobs["stale-windows-fresh"]["needs"] == ["plan", "stale-windows"]
+      and {"stale-windows", "windows-build"} <= fresh, str(sorted(fresh)))
+
 # These rows hold the selection contract at the planner's command line.
 fast_jobs = set(planner.FAST)
 selfhost_jobs = set(planner.SELFHOST)
-selfhost_plan = selfhost_jobs | {"build", "darwin-build", "docs"}
+selfhost_plan = selfhost_jobs | {"build", "darwin-build", "windows-build", "docs"}
 for label, files, expected in [
     ("A1: an iyi compiler source", ["src/compiler/semantic/main_visitor.iyi"], selfhost_plan | {"format", "selfbuilt"}),
     ("A2: the native IR runtime", ["src/compiler/native/rt/builtins.ir"], selfhost_plan | {"selfbuilt"}),
@@ -465,7 +576,7 @@ check("V3: V2 detects a hosted compiler recipe reading the port",
       changed_recipe != make_text and "src/compiler/probe.iyi" in "\n".join(recipe_violations))
 
 check("the Windows shards wait for the oracle, not the Linux shards",
-      actual_jobs["selfhost-windows"]["needs"] == ["plan", "selfhost-ir-oracle"],
+      actual_jobs["selfhost-windows"]["needs"] == ["plan", "selfhost-ir-oracle", "windows-build"],
       str(actual_jobs["selfhost-windows"]["needs"]))
 for selected in ("selfhost", "selfhost-windows", "selfhost-linux-arm64", "selfhost-proofs"):
     closed = planner.close_over_needs(actual_jobs, {selected})

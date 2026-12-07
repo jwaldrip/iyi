@@ -112,6 +112,8 @@ FAST = ["build", "format", "iyi", "stale-rg3", "compiler-specs", "stdlib-specs",
 # The self-host gates compile and check the compiler written in iyi
 # (`src/compiler/`), and the bench files and fixtures they read. A change to
 # any of those selects all four host jobs and the Linux oracle producer.
+# The Windows build, like darwin-build, is selected through a host job's
+# `needs`; a change that selects no consumer does not build it.
 SELFHOST = ["selfhost", "selfhost-ir-oracle", "selfhost-darwin", "selfhost-windows",
             "selfhost-proofs", "selfhost-linux-arm64"]
 
