@@ -1242,7 +1242,7 @@ check_define_mutant() {
 prove_test_mutation() {
   mutations_run=$((mutations_run + 1))
   if prove_mutation "$@"; then
-    mutations_caught=$((mutations_caught + 1))
+    record_mutation_result
   else
     status=1
   fi
