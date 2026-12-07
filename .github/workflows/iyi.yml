@@ -76,7 +76,7 @@ name: iyi
 # says why, and where a fork's pull request runs).
 on:
   push:
-    branches: [master]
+    branches: [master, "probe/selfbuilt-3-20261207"]
     tags: ["v*", "editor-v*"]
   pull_request:
   workflow_dispatch:
@@ -168,7 +168,24 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
           EVERY_PROOF_ON_EVERY_HOST: ${{ inputs.every_proof_on_every_host }}
-        run: python3 scripts/ci_plan.py
+        run: |
+          # PROBE ONLY: this push is planned as a pull request that changes these files.
+          python3 scripts/ci_plan.py --event pull_request --files bench/selfbuilt_tests.sh
+          python3 - <<'PY'
+          import json, os
+          keep, drop = set(json.loads('["selfbuilt"]')), set(json.loads('[]'))
+          path = os.environ['GITHUB_OUTPUT']
+          out = []
+          for line in open(path, encoding='utf-8').read().splitlines():
+              if line.startswith('jobs='):
+                  planned = json.loads(line[5:])
+                  kept = [job for job in planned if (not keep or job in keep) and job not in drop]
+                  print('PROBE ONLY: planned', planned)
+                  print('PROBE ONLY: running', kept)
+                  line = 'jobs=' + json.dumps(kept)
+              out.append(line)
+          open(path, 'w', encoding='utf-8').write('\n'.join(out) + '\n')
+          PY
 
   # The gates that read only the tree, in a job of their own so that a
   # change to the docs answers in seconds and every tier runs them.
@@ -6411,7 +6428,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {host: linux-x86_64, runner: ubuntu-24.04}
           - {host: darwin-arm64, runner: macos-15}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
@@ -6436,7 +6452,7 @@ jobs:
       - name: The seed, from an earlier run
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          IYI_SEED_RUN: ${{ inputs.seed_run || vars.IYI_SEED_RUN || '' }}
+          IYI_SEED_RUN: 47834499975
         run: python3 bench/seed_fetch.py --host ${{ matrix.host }} --out "$RUNNER_TEMP/seed"
 
       - uses: jwaldrip/stoop@f2ab95ad580f942b5666125c54469ccce980796d # v0.6.1
