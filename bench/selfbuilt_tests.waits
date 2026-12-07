@@ -1,0 +1,3 @@
+# Each row names a test and the first line of its current self-built compiler refusal.
+# Remove the row as soon as the test builds on the self-built tool.
+bench/std_box_test.iyi	iyi: panic: macro control expansion: macro method 'TypeNode#nilable?' is not ported
