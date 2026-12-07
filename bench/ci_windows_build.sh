@@ -42,10 +42,12 @@ for binary in "${binaries[@]}"; do
   fi
   found_commit="$(printf '%s\n' "$version" | sed -n '1s/.*\[\([^]]*\)\].*/\1/p')"
   found_date="$(printf '%s\n' "$version" | sed -n '1s/.*(\([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]\)).*/\1/p')"
-  found_llvm="$(printf '%s\n' "$version" | sed -n 's/^LLVM: *//p')"
   [ "$found_commit" = "$commit" ] || fail "$path commit" "$commit" "$found_commit"
   [ "$found_date" = "$build_date" ] || fail "$path build date" "$build_date" "$found_date"
-  [ "$found_llvm" = "$LLVM_VERSION" ] || fail "$path LLVM" "$LLVM_VERSION" "$found_llvm"
+  if [ "$path" = ".build/crystal.exe" ]; then
+    found_llvm="$(printf '%s\n' "$version" | sed -n 's/^LLVM: *//p')"
+    [ "$found_llvm" = "$LLVM_VERSION" ] || fail "$path LLVM" "$LLVM_VERSION" "$found_llvm"
+  fi
   if ! printf '%s\n' "$version" | grep -Fxq 'The compiler was not built in release mode.'; then
     fail "$path build mode" 'non-release' 'release or missing mode'
   fi

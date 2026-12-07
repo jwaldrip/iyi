@@ -236,11 +236,18 @@ with tempfile.TemporaryDirectory() as temp:
     git.chmod(0o755)
     program = (
         "#!/bin/sh\n"
-        "commit=\"$FIXTURE_COMMIT\"\n"
-        "case \"$0\" in *iyi.exe) [ \"$FIXTURE_BAD_IYI\" = 0 ] || commit=abcdef0 ;; esac\n"
-        "printf 'Crystal 1.21.0 [%s] (%s)\\n\\n' \"$commit\" \"$FIXTURE_DATE\"\n"
-        "[ \"$FIXTURE_MODE\" != debug ] || printf 'The compiler was not built in release mode.\\n\\n'\n"
-        "printf 'LLVM: %s\\nDefault target: x86_64-pc-windows-msvc\\n' \"$FIXTURE_LLVM\"\n"
+        "case \"$0\" in\n"
+        "  *iyi.exe)\n"
+        "    mode=\"$FIXTURE_IYI_MODE\"\n"
+        "    printf 'iyi 0.22.0 (built on Crystal 1.22.0-dev [%s] (%s))\\n\\n' \"$FIXTURE_IYI_COMMIT\" \"$FIXTURE_IYI_DATE\"\n"
+        "    ;;\n"
+        "  *)\n"
+        "    mode=\"$FIXTURE_MODE\"\n"
+        "    printf 'Crystal 1.22.0-dev [%s] (%s)\\n\\n' \"$FIXTURE_COMMIT\" \"$FIXTURE_DATE\"\n"
+        "    ;;\n"
+        "esac\n"
+        "[ \"$mode\" != debug ] || printf 'The compiler was not built in release mode.\\n\\n'\n"
+        "case \"$0\" in *iyi.exe) ;; *) printf 'LLVM: %s\\nDefault target: x86_64-pc-windows-msvc\\n' \"$FIXTURE_LLVM\" ;; esac\n"
     )
     for name in (".build/crystal.exe", ".build/iyi.exe"):
         executable = fixture / name
@@ -263,7 +270,9 @@ with tempfile.TemporaryDirectory() as temp:
         "FIXTURE_DATE": "1970-01-01",
         "FIXTURE_MODE": "debug",
         "FIXTURE_LLVM": "20.1.7",
-        "FIXTURE_BAD_IYI": "0",
+        "FIXTURE_IYI_COMMIT": "1234567",
+        "FIXTURE_IYI_DATE": "1970-01-01",
+        "FIXTURE_IYI_MODE": "debug",
     }
 
     def windows_guard(changes=None, *args):
@@ -286,8 +295,12 @@ with tempfile.TemporaryDirectory() as temp:
          "LLVM: expected 20.1.7, found 19.1.0"),
         ("another build date fails", {"FIXTURE_DATE": "1970-01-02"}, False,
          "build date: expected 1970-01-01, found 1970-01-02"),
-        ("a wrong iyi fails after the hosted compiler passes", {"FIXTURE_BAD_IYI": "1"}, False,
+        ("a wrong iyi commit fails", {"FIXTURE_IYI_COMMIT": "abcdef0"}, False,
          ".build/iyi.exe commit: expected 1234567, found abcdef0"),
+        ("a wrong iyi date fails", {"FIXTURE_IYI_DATE": "1970-01-02"}, False,
+         ".build/iyi.exe build date: expected 1970-01-01, found 1970-01-02"),
+        ("a release iyi fails", {"FIXTURE_IYI_MODE": "release"}, False,
+         ".build/iyi.exe build mode: expected non-release, found release or missing mode"),
     ]:
         ran = windows_guard(changes)
         check(f"Windows artifact: {what}", (ran.returncode == 0) == passes and evidence in ran.stdout + ran.stderr,
@@ -295,7 +308,8 @@ with tempfile.TemporaryDirectory() as temp:
     src = fixture / "src"
     src.mkdir()
     (src / "SOURCE_DATE_EPOCH").write_text("86400\n")
-    ran = windows_guard({"SOURCE_DATE_EPOCH": None, "FIXTURE_DATE": "1970-01-02"})
+    ran = windows_guard({"SOURCE_DATE_EPOCH": None, "FIXTURE_DATE": "1970-01-02",
+                         "FIXTURE_IYI_DATE": "1970-01-02"})
     check("Windows artifact: the source epoch is used when the environment is empty",
           ran.returncode == 0, ran.stdout + ran.stderr)
     (src / "SOURCE_DATE_EPOCH").unlink()
