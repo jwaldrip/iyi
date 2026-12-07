@@ -75,7 +75,8 @@ name: iyi
 # says why, and where a fork's pull request runs).
 on:
   push:
-    branches: [master]
+    # PROBE ONLY: this branch's push starts the run.
+    branches: [master, "probe/prwave-b-fix-c-20261207"]
     tags: ["v*", "editor-v*"]
   pull_request:
   workflow_dispatch:
@@ -152,7 +153,10 @@ jobs:
         name: Plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci_plan.py
+        run: |
+          python3 scripts/ci_plan.py
+          # PROBE ONLY: the self-host job on each probed host and what it needs.
+          echo 'jobs=["build","selfhost-ir-oracle","selfhost-windows"]' >> "$GITHUB_OUTPUT"
 
   # The gates that read only the tree, in a job of their own so that a
   # change to the docs answers in seconds and every tier runs them.
@@ -6353,7 +6357,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [1]
     env:
       SELFHOST_HOST: windows-x86_64
     name: "The self-host gates, on Windows x86_64, shard ${{ matrix.shard }} of 9"
@@ -6412,7 +6416,37 @@ jobs:
           # Two gates at a time, as on Linux, and SELFHOST_LANES turns it off.
           SELFHOST_LANES: ${{ vars.SELFHOST_LANES || '2' }}
           SELFHOST_LANE_ROOT: ${{ runner.temp }}/selfhost-lanes
-        run: bash bench/selfhost_gates.sh --shard ${{ matrix.shard }}/9
+        run: |
+          # PROBE ONLY: the named gates alone, each to its own log, with its seconds.
+          mkdir -p "$SELFHOST_GATE_LOGS"
+          rc=0
+          for entry in selfhost_stage_one_exercise; do
+            gate="${entry%%:*}"
+            raise=""
+            case "$entry" in *:*) raise="${entry#*:}" ;; esac
+            started=$(date +%s)
+            one=0
+            if [ -n "$raise" ]; then
+              env "$raise=1" bash "bench/$gate.sh" > "$SELFHOST_GATE_LOGS/$gate.log" 2>&1 || one=$?
+            else
+              bash "bench/$gate.sh" > "$SELFHOST_GATE_LOGS/$gate.log" 2>&1 || one=$?
+            fi
+            took=$(( $(date +%s) - started ))
+            limited="$(grep -c '^host-limited:' "$SELFHOST_GATE_LOGS/$gate.log" || true)"
+            echo "::group::$gate exit=$one host-limited=$limited seconds=$took raise=$raise"
+            cat "$SELFHOST_GATE_LOGS/$gate.log"
+            echo "::endgroup::"
+            echo "PROBE GATE $gate exit=$one host-limited=$limited seconds=$took"
+            [ "$one" -eq 0 ] || rc=1
+          done
+          echo "PROBE STATUS BEGIN windows"
+          git status --porcelain
+          echo "PROBE STATUS END"
+          echo "PROBE PATCH BEGIN windows"
+          git --no-pager diff --no-color -- bench PIPELINE.md | gzip -9 | base64 | tr -d '\r\n' | fold -w 100
+          echo
+          echo "PROBE PATCH END"
+          exit "$rc"
 
       - name: Preserve complete compiler component logs
         if: always()
