@@ -59,9 +59,11 @@ pull request, and on a dispatched run of a branch, darwin and Windows leave
 to Linux the proofs Linux can run (`bench/lib/mutation.sh`), and a job after
 the shards fails when Linux did not catch one (`bench/proof_ledger.py`). A
 host proves everything itself when the change could make a proof behave
-differently there than on Linux, and a gate proves everything on every host
-when a file it reads changed. A push, a tag, the nightly run and a dispatched
-run of the default branch prove everything on every host. The plan is written
+differently there than on Linux, a gate proves everything on every host when
+a file it reads changed (`GateReads`), and every host proves everything when
+the change touches what runs or checks the proofs, or a bench file whose
+reader cannot be named. A push, a tag, the nightly run and a dispatched run
+of the default branch prove everything on every host. The plan is written
 as `mutation_defer_darwin=` and `mutation_defer_windows=` (the proving host,
 or empty) and `mutation_prove_here=` (gate names, separated by spaces).
 """
@@ -88,6 +90,17 @@ FILE_NAME = re.compile(r"((?:bench[/\\])?)([A-Za-z0-9_*${}]+\.(?:sh|py|iyi|eiy|c
 # that reads its own template or fixture.
 CALLER_SUFFIXES = (".sh", ".py", ".iyi", ".mjs")
 VARIABLE = re.compile(r"\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*")
+# A data file's name as a script writes it - a floor, a table, a list, with
+# any suffix - and `bench/` before it when it is there.
+DATA_NAME = re.compile(
+    r"((?:bench[/\\])?)((?:\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#]|\{[^}\s]*\}|[A-Za-z0-9_.*?-])+)")
+# What stands for any text in such a name: a shell variable or parameter, and
+# a `{}` field of a Python string.
+ANY_TEXT = re.compile(r"\$\{[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#]|\{[^}\s]*\}")
+# A directory under bench/ as a text names it, with the path within it when
+# one follows: `bench/fixtures`, `bench/lib/host.sh`, `bench\fixtures\$name.iyi`.
+NESTED = re.compile(
+    r"(?<![A-Za-z0-9_])bench[/\\]([A-Za-z0-9_.-]+)(?![A-Za-z0-9_.-])(?:[/\\]([A-Za-z0-9_*${}./\\-]+))?")
 
 # The jobs a pull request runs whatever it touches. `docs` and `vscode` take
 # seconds; the rest are the Linux build and what it feeds that finishes within
@@ -323,6 +336,42 @@ def bench_texts(directory=BENCH):
             for path in directory.iterdir() if path.is_file()}
 
 
+def nested_texts(directory=BENCH):
+    """Each file in a directory under bench/, by its path from bench/, with
+    its text when it is a shell or Python script and "" when it is not."""
+    found = {}
+    for path in directory.rglob("*"):
+        if path.is_file() and path.parent != directory:
+            name = path.relative_to(directory).as_posix()
+            found[name] = path.read_text(encoding="utf-8", errors="ignore") if name.endswith((".sh", ".py")) else ""
+    return found
+
+
+def nested_names(text):
+    """The directories under bench/ that *text* names: for each, the paths
+    within it that the text writes, as patterns with a variable standing for
+    any name, and None for the directory by itself, which is every file in it."""
+    found = {}
+    for directory, within in NESTED.findall(text):
+        found.setdefault(directory, set()).add(VARIABLE.sub("*", within.replace("\\", "/")) if within else None)
+    return found
+
+
+def names_nested(named, path):
+    """Whether *named*, a text's `nested_names`, reaches `bench/<directory>/...`
+    *path*: by its directory, or by a pattern that the path within the
+    directory, or that path's first part, matches."""
+    parts = path.split("/")
+    patterns = named.get(parts[1], ())
+    if None in patterns:
+        return True
+    rest = "/".join(parts[2:])
+    # A file at the top of bench/ that is gone has no path within a directory,
+    # and a script may still use its name as one.
+    first = parts[2] if len(parts) > 2 else ""
+    return any(fnmatch.fnmatchcase(rest, pattern) or fnmatch.fnmatchcase(first, pattern) for pattern in patterns)
+
+
 class Reach:
     """Who runs what: for each bench file the scripts whose code names it -
     what runs it, sources it or finds it by a glob - and for each job the
@@ -339,6 +388,8 @@ class Reach:
                 self.called_by.setdefault(callee, set()).add(name)
         self.jobs = {name: code(job["text"]) for name, job in jobs.items() if name not in NOT_PLANNED}
         self.job_files = {name: named_files(text, names) for name, text in self.jobs.items()}
+        self.nested = {name: nested_names(text) for name, text in self.scripts.items()}
+        self.job_nested = {name: nested_names(text) for name, text in self.jobs.items()}
 
     def running_jobs(self, path):
         """The jobs whose steps or scripts reach `bench/...` *path*.
@@ -347,27 +398,11 @@ class Reach:
         path within that directory, then by the callers of that reference.
         """
         parts = path.split("/")
-        nested = None
-        if len(parts) == 2 and parts[1] in self.bench:
-            start = {parts[1]}
+        nested = len(parts) != 2 or parts[1] not in self.bench
+        if nested:
+            start = {name for name, named in self.nested.items() if names_nested(named, path)}
         else:
-            directory = re.compile(
-                rf"(?<![A-Za-z0-9_])bench[/\\]{re.escape(parts[1])}(?![A-Za-z0-9_.-])"
-                r"(?:[/\\]([A-Za-z0-9_*${}./\\-]+))?"
-            )
-            rest = "/".join(parts[2:])
-
-            def nested(text):
-                for match in directory.finditer(text):
-                    token = match.group(1)
-                    if token is None:
-                        return True
-                    pattern = VARIABLE.sub("*", token.replace("\\", "/"))
-                    if fnmatch.fnmatchcase(rest, pattern) or fnmatch.fnmatchcase(parts[2], pattern):
-                        return True
-                return False
-
-            start = {name for name, text in self.scripts.items() if nested(text)}
+            start = {parts[1]}
         reached = set(start)
         pending = list(start)
         while pending:
@@ -376,7 +411,7 @@ class Reach:
                     reached.add(caller)
                     pending.append(caller)
         return {name for name, files in self.job_files.items()
-                if files & reached or (nested is not None and nested(self.jobs[name]))}
+                if files & reached or (nested and names_nested(self.job_nested[name], path))}
 
 
 def close_over_needs(jobs, selected):
@@ -480,29 +515,92 @@ def gate_scripts(bench):
 
 
 class GateReads:
-    """Which gates read a bench file. `Reach` answers it, asked about each
-    gate's script as if one job ran that script alone, so a gate reads what a
-    job running it would run: the script, what it sources and names, and the
-    directories it names. A data file - a floor, a table, a list, whose suffix
-    `FILE_NAME` does not read - is read by the scripts whose code holds its
-    name, and by the gates that reach those scripts."""
+    """Which gates read a bench file: the gate that is the file, and each gate
+    whose script names it or names a script that does, as far as the scripts
+    go. The scripts are the ones `Reach` reads and the shell and Python
+    scripts in the directories under bench/, so a floor that only a sourced
+    library names is read by the gates that source the library.
 
-    def __init__(self, bench):
-        gates = {name[:-len(".sh")]: {"text": f"bash bench/{name}", "needs": []} for name in gate_scripts(bench)}
-        self.reach = Reach(gates, bench)
+    A script names another script as `named_files` reads it, a file in a
+    directory as `names_nested` reads it, and a data file - a floor, a
+    table, a list, whose suffix `FILE_NAME` does not read - by holding its
+    name, or a word that matches it with a variable, a parameter or a glob
+    standing for any text (`native_source_gaps.$HOST_ID.ceiling`).
+
+    `reading` answers None for a file that is here and that no script and no
+    job's step names: what reads it is unknown, which is not the same as
+    nothing reading it."""
+
+    def __init__(self, jobs, bench, nested):
+        self.reach = Reach(jobs, bench)
+        self.gates = {name[:-len(".sh")] for name in gate_scripts(bench)}
+        self.here = set(bench) | set(nested)
+        self.code = dict(self.reach.scripts)
+        self.code.update({name: code(text) for name, text in nested.items() if text})
+        self.named_by = {name: set(callers) for name, callers in self.reach.called_by.items()}
+        for script, text in self.code.items():
+            if "/" in script:
+                for name in named_files(text, list(bench)):
+                    self.named_by.setdefault(name, set()).add(script)
+        self.nested = dict(self.reach.nested)
+        self.nested.update({name: nested_names(text) for name, text in self.code.items() if "/" in name})
+        self.spelled = {}
+        self.namers = {}
+
+    def patterns(self, script):
+        """The words of *script*'s code that could be a data file's name with
+        something standing for any text in it. A word that is nothing but
+        that before its suffix counts only after `bench/`, as in `named_files`."""
+        if script not in self.spelled:
+            found = set()
+            for prefix, written in DATA_NAME.findall(self.code[script]):
+                pattern = ANY_TEXT.sub("*", written)
+                stem, dot, suffix = pattern.rpartition(".")
+                if (set("*?") & set(stem) and dot and suffix and not set("*?") & set(suffix)
+                        and (stem.strip("*?.") or prefix)):
+                    found.add(pattern)
+            self.spelled[script] = found
+        return self.spelled[script]
+
+    def naming(self, name):
+        """The scripts whose code names the file *name*, a path from bench/."""
+        if name not in self.namers:
+            if "/" in name:
+                found = {script for script, named in self.nested.items()
+                         if script != name and names_nested(named, "bench/" + name)}
+            elif FILE_NAME.fullmatch(name):
+                found = self.named_by.get(name, set())
+            else:
+                found = {script for script, text in self.code.items()
+                         if name in text or any(fnmatch.fnmatchcase(name, pattern) for pattern in self.patterns(script))}
+            self.namers[name] = found
+        return self.namers[name]
+
+    def job_names(self, name):
+        """Whether a job's step names the file *name*, a path from bench/."""
+        if "/" in name:
+            return any(names_nested(named, "bench/" + name) for named in self.reach.job_nested.values())
+        if FILE_NAME.fullmatch(name):
+            return any(name in files for files in self.reach.job_files.values())
+        return any(name in text for text in self.reach.jobs.values())
 
     def reading(self, path):
-        name = path[len("bench/"):]
-        if "/" in name or FILE_NAME.fullmatch(name) or name not in self.reach.bench:
-            return self.reach.running_jobs(path)
-        found = set()
-        for script, text in self.reach.scripts.items():
-            if name in text:
-                found |= self.reach.running_jobs(f"bench/{script}")
-        return found
+        """The gates that read `bench/...` *path*, or None for a file here
+        that no script and no job's step names."""
+        start = path[len("bench/"):]
+        seen, pending = {start}, [start]
+        while pending:
+            for script in self.naming(pending.pop()):
+                if script not in seen:
+                    seen.add(script)
+                    pending.append(script)
+        gates = {name[:-len(".sh")] for name in seen if name.endswith(".sh")} & self.gates
+        if len(seen) == 1 and not gates and start in self.here and not self.job_names(start):
+            return None
+        return gates
 
 
-def proof_plan(event, files, bench, selected, ci_changes=None, every_proof=False):
+def proof_plan(jobs, event, files, bench, selected, ci_changes=None, every_proof=False, nested=None):
     """Where darwin and Windows prove their mutations: for each the host it
     leaves proofs to (or "" when it proves everything), the gates that prove
     everything on every host, and a sentence per decision.
@@ -520,7 +618,11 @@ def proof_plan(event, files, bench, selected, ci_changes=None, every_proof=False
         source whose path names that host's platform: that host proves
         everything;
       - a bench file a gate reads (`GateReads`): that gate proves everything
-        on every host, which is where a new or changed proof first runs.
+        on every host, which is where a new or changed proof first runs;
+      - a bench file that is here and that nothing is found to name: what
+        reads it is unknown, so every host proves everything.
+
+    *nested* is `nested_texts()`, read when a bench file changed.
     """
     nobody = {host: "" for host in DEFERRING_HOSTS}
     if not any(host_jobs[0] in selected for _, host_jobs in DEFERRING_HOSTS.values()):
@@ -556,12 +658,19 @@ def proof_plan(event, files, bench, selected, ci_changes=None, every_proof=False
         defer[host] = "" if why else PROVING_HOST
         notes.append(f"{host} proves every mutation, because {why}" if why
                      else f"{host} leaves the proofs Linux can run to {PROVING_HOST}")
-    gates = set()
-    changed_bench = [f for f in files if f.startswith("bench/")]
+    gates, unknown = set(), []
+    changed_bench = [f for f in files if f.startswith("bench/") and not is_doc(f)]
     if changed_bench and any(defer.values()):
-        reads = GateReads(bench)
+        reads = GateReads(jobs, bench, nested_texts() if nested is None else nested)
         for f in changed_bench:
-            gates |= reads.reading(f)
+            found = reads.reading(f)
+            if found is None:
+                unknown.append(f)
+            else:
+                gates |= found
+    if unknown:
+        return nobody, [], [f"{unknown[0]} changed and no script or job step here names it, so what reads it is "
+                            f"unknown and every host proves every mutation"]
     if gates:
         notes.append(f"{len(gates)} gates prove every mutation on every host, because a file they read changed: "
                      f"{' '.join(sorted(gates))}")
@@ -717,7 +826,7 @@ def main():
                                       if repository and token and args.sha else (None, None))
             base_text = workflow_at(parted_at, token, repository)
     defer, proving_gates, notes = proof_plan(
-        args.event, proof_files, bench, selected,
+        jobs, args.event, proof_files, bench, selected,
         workflow_changes(jobs, base_text, WORKFLOW.read_text(encoding="utf-8")), args.every_proof)
     for note in notes:
         print(f"proofs: {note}")

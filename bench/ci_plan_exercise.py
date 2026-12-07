@@ -10,7 +10,7 @@ ran `windows-std-platforms` - which never runs it - and passed. And it did
 not see a gate another script runs: 483 of the 590 files under bench/ were
 run by no job it knew of, so a change to a module exercise ran none of them.
 
-Four parts. The first runs the planner as CI does, on this tree, and names
+Five parts. The first runs the planner as CI does, on this tree, and names
 the jobs each change must and must not select. It takes the planner's path,
 so it can be pointed at an older one: the planner before this fix fails the
 first three checks, and has no `Reach` for the second part. The second
@@ -27,6 +27,12 @@ self-host job must run the shards of the count the driver deals, and
 `bench/selfhost_gates.sh --list` must put every gate on disk in exactly one
 shard. A deal that drops a gate or puts one in two is refused by the same
 check. It runs no gate.
+
+The fifth holds the plan for the mutation proofs: where darwin and Windows
+prove theirs (`proof_plan`). Each rule is asked both ways, on this tree and on
+a bench directory of the exercise's own; the workflow is held to the plan's
+three outputs; and the driver is run on three gates of the exercise's own,
+which only say what the driver handed them.
 """
 import importlib.util
 import json
@@ -953,6 +959,312 @@ for value in ("x", "1.5", "-1"):
                              encoding="utf-8", env={**os.environ, "SELFHOST_LANE_MEMORY_MB": value})
     check(f"SELFHOST_LANE_MEMORY_MB={value} is refused by name, with exit 2",
           refused.returncode == 2 and f"SELFHOST_LANE_MEMORY_MB={value}" in refused.stderr, refused.stdout + refused.stderr)
+
+print()
+print("== where darwin and Windows prove their mutations")
+
+every_job = {name for name in actual_jobs if name not in planner.NOT_PLANNED}
+nested_files = planner.nested_texts()
+LINUX = planner.PROVING_HOST
+DARWIN, WINDOWS = "darwin-arm64", "windows-x86_64"
+both_defer = {DARWIN: LINUX, WINDOWS: LINUX}
+nobody_defers = {DARWIN: "", WINDOWS: ""}
+PORT_FILE = "src/compiler/semantic/main_visitor.iyi"
+WORKFLOW_FILE = ".github/workflows/iyi.yml"
+
+
+def proofs(files, event="pull_request", ci_changes=None, every_proof=False, selected=None):
+    """Where each host proves, the gates that prove on every host and the plan's sentences, for a change
+    to *files* on this tree. Every job is selected unless *selected* says otherwise."""
+    return planner.proof_plan(actual_jobs, event, files, bench_files, every_job if selected is None else selected,
+                              ci_changes, every_proof, nested_files)
+
+
+def leaving(defer):
+    """The hosts that leave proofs to Linux, in words."""
+    return " and ".join(host for host in (DARWIN, WINDOWS) if defer[host]) or "no host"
+
+
+check("the hosts that leave proofs are darwin and Windows, and the jobs the plan names are jobs of the workflow",
+      set(planner.DEFERRING_HOSTS) == {DARWIN, WINDOWS}
+      and all(job in actual_jobs for _, host_jobs in planner.DEFERRING_HOSTS.values() for job in host_jobs)
+      and planner.PROOF_JOBS - {"header"} <= set(actual_jobs),
+      f"{planner.DEFERRING_HOSTS} {sorted(planner.PROOF_JOBS)}")
+
+defer, gates, notes = proofs([PORT_FILE])
+check("a change to the compiler written in iyi leaves both hosts' proofs to Linux, and no gate proves on every host",
+      defer == both_defer and gates == [] and len(notes) == 2, f"{defer} {gates} {notes}")
+defer, gates, notes = proofs([PORT_FILE], event="workflow_dispatch")
+check("a dispatched branch leaves them as a pull request does", defer == both_defer and gates == [], f"{defer} {notes}")
+for what, event, files in [
+    ("a push", "push", []),
+    ("the nightly run", "schedule", []),
+    ("a dispatched run of the default branch", "workflow_dispatch", []),
+    ("a dispatched branch whose files cannot be listed", "workflow_dispatch", None),
+    ("a pull request whose files cannot be listed", "pull_request", None),
+]:
+    defer, gates, notes = proofs(files, event=event)
+    check(f"{what} proves every mutation on every host",
+          defer == nobody_defers and gates == [] and len(notes) == 1, f"{defer} {notes}")
+defer, gates, notes = proofs([PORT_FILE], every_proof=True)
+check("a run asked for every proof on every host leaves none",
+      defer == nobody_defers and len(notes) == 1, f"{defer} {notes}")
+defer, gates, notes = proofs([PORT_FILE], selected={"docs", "build", "selfhost"})
+check("a plan without the darwin and Windows shards plans no proofs",
+      defer == nobody_defers and notes == [], f"{defer} {notes}")
+
+# What runs, lists and checks the proofs, and what decides this plan.
+check("the proofs' own machinery is the helper, the host-only list, the ledger check and the planner, all on disk",
+      planner.PROOF_MACHINERY == {"bench/lib/mutation.sh", "bench/selfhost_gates.hostproofs",
+                                  "bench/proof_ledger.py", "scripts/ci_plan.py"}
+      and all((ROOT / path).is_file() for path in planner.PROOF_MACHINERY), str(sorted(planner.PROOF_MACHINERY)))
+for path in sorted(planner.PROOF_MACHINERY):
+    defer, gates, notes = proofs([PORT_FILE, path])
+    check(f"a change to {path} makes every host prove everything",
+          defer == nobody_defers and gates == [] and len(notes) == 1 and path in notes[0], f"{defer} {notes}")
+
+# The workflow: what the proofs left to Linux rest on, and each host's own jobs.
+for what, changes, expected in [
+    ("whose base cannot be read", None, nobody_defers),
+    ("above its jobs", {"header", "docs"}, nobody_defers),
+    ("in `plan`", {"plan"}, nobody_defers),
+    ("in the job that checks the ledgers", {"selfhost-proofs"}, nobody_defers),
+    ("in jobs of neither host", {"docs", "selfhost", "windows-std"}, both_defer),
+    ("in the darwin shards", {"selfhost-darwin"}, {DARWIN: "", WINDOWS: LINUX}),
+    ("in the darwin build", {"darwin-build"}, {DARWIN: "", WINDOWS: LINUX}),
+    ("in the Windows shards", {"selfhost-windows"}, {DARWIN: LINUX, WINDOWS: ""}),
+    ("in both hosts' shards", {"selfhost-darwin", "selfhost-windows"}, nobody_defers),
+]:
+    defer, gates, notes = proofs([WORKFLOW_FILE, PORT_FILE], ci_changes=changes)
+    check(f"after a workflow change {what}, {leaving(expected)} leaves proofs to Linux",
+          defer == expected, f"{leaving(defer)} does: {notes}")
+
+# Source one host alone builds for or runs, by the platform its path names.
+for path, expected in [
+    ("src/compiler/native/link/macho_exe.iyi", {DARWIN: "", WINDOWS: LINUX}),
+    ("src/compiler/iyi/codegen/abi/aarch64.cr", {DARWIN: "", WINDOWS: LINUX}),
+    ("src/compiler/native/link/pe_exe.iyi", {DARWIN: LINUX, WINDOWS: ""}),
+    ("src/compiler/native/obj/coff.iyi", {DARWIN: LINUX, WINDOWS: ""}),
+    ("src/compiler/native/amd64/abi.iyi", {DARWIN: LINUX, WINDOWS: ""}),
+    ("src/crystal/system/win32/addrinfo.cr", {DARWIN: LINUX, WINDOWS: ""}),
+    ("src/lib_c/x86_64-darwin/c/arpa/inet.cr", nobody_defers),
+    ("src/compiler/native/link/elf_exe.iyi", both_defer),
+    ("doc/windows_and_darwin.md", both_defer),
+]:
+    defer, gates, notes = proofs([path])
+    check(f"after a change to {path}, {leaving(expected)} leaves proofs to Linux",
+          defer == expected and gates == [], f"{leaving(defer)} does: {notes}")
+
+# A bench file a gate reads: that gate proves everything on every host.
+all_gates = {name[:-len(".sh")] for name in planner.gate_scripts(bench_files)}
+check("the gates the plan knows are the gates on disk and the gates the driver deals",
+      all_gates == set(on_disk) == {name for _, _, name in rows},
+      f"{len(all_gates)} planned, {len(on_disk)} on disk, {len(rows)} dealt")
+defer, gates, notes = proofs(["bench/selfhost_bodies_3_exercise.sh"])
+check("a changed gate proves everything on every host, and no other gate does",
+      defer == both_defer and gates == ["selfhost_bodies_3_exercise"], f"{defer} {gates}")
+_, library_gates, _ = proofs(["bench/lib/selfhost_bodies.sh"])
+_, floor_gates, _ = proofs(["bench/selfhost_bodies.floor"])
+check("a floor that only a sourced library names is read by the gates that source the library, and by no other",
+      floor_gates == library_gates and "selfhost_bodies_1_exercise" in floor_gates
+      and len(floor_gates) < len(all_gates), f"the floor: {floor_gates}\nthe library: {library_gates}")
+_, gates, _ = proofs(["bench/native_source_gaps.windows-x86_64.ceiling"])
+check("a ceiling named with the host in a variable is read by the gate that writes that name",
+      gates == ["native_source_exercise"], str(gates))
+_, gates, _ = proofs(["bench/lib/host.sh"])
+check("the host library is read by every gate", set(gates) == all_gates, f"{len(gates)} of {len(all_gates)} gates")
+defer, gates, notes = proofs(["bench/selfhost_gates.weights", "bench/selfhost_gates.memory", "bench/selfhost_gates.known"])
+check("the driver's tables are read by no gate, and a change to them leaves the proofs where they were",
+      defer == both_defer and gates == [], f"{defer} {gates} {notes}")
+defer, gates, notes = proofs(["bench/std_tls_exercise.sh", "bench/ci_plan_exercise.py", "bench/a_note_of_the_exercise.md"])
+check("a module exercise, a check a job runs and a document are read by no gate",
+      defer == both_defer and gates == [], f"{defer} {gates} {notes}")
+
+# The shapes of reading, on a bench directory of the exercise's own.
+proof_jobs = {
+    "selfhost-darwin": {"text": "run: bash bench/selfhost_gates.sh", "needs": []},
+    "tools": {"text": "run: python3 bench/tool.py", "needs": []},
+}
+proof_bench = {
+    "selfhost_gates.sh": 'WEIGHTS="$REPO/bench/selfhost_gates.weights"\n'
+                         'for gate in "$REPO"/bench/selfhost_*_exercise.sh "$REPO"/bench/native_*_exercise.sh; do\n'
+                         '  bash "$gate"\ndone\n',
+    "selfhost_gates.weights": "selfhost_one_exercise 1\n",
+    "selfhost_one_exercise.sh": '. "$REPO/bench/lib/shared.sh"\n"$COMPILER" "$REPO/bench/selfhost_one_probe.iyi"\n',
+    "selfhost_two_exercise.sh": 'cmp "$WORK/gaps" "$REPO/bench/two_gaps.$HOST_ID.ceiling"\n'
+                                'cat "$REPO/bench/gone/x.txt"\n',
+    "native_three_exercise.sh": 'for f in "$REPO"/bench/fixtures/three_*.ir; do check "$f"; done\n',
+    "selfhost_one_probe.iyi": "puts 1\n",
+    "shared.floor": "1\n",
+    "base.pins": "x\n",
+    "two_gaps.linux-x86_64.ceiling": "0\n",
+    "notes.txt": "nothing names this\n",
+    "tool.py": "print(1)\n",
+}
+proof_nested = {
+    "lib/shared.sh": 'FLOOR="$REPO/bench/shared.floor"\n. "$REPO/bench/lib/base.sh"\n',
+    "lib/base.sh": 'PINS="$REPO/bench/base.pins"\n',
+    "fixtures/three_a.ir": "",
+    "fixtures/four_a.ir": "",
+}
+reads = planner.GateReads(proof_jobs, proof_bench, proof_nested)
+for path, expected, what in [
+    ("bench/native_three_exercise.sh", {"native_three_exercise"}, "a gate reads its own script"),
+    ("bench/selfhost_one_probe.iyi", {"selfhost_one_exercise"}, "a gate reads the program it compiles"),
+    ("bench/lib/shared.sh", {"selfhost_one_exercise"}, "a gate reads the library it sources"),
+    ("bench/lib/base.sh", {"selfhost_one_exercise"}, "and the library that library sources"),
+    ("bench/shared.floor", {"selfhost_one_exercise"}, "a floor only a library names is read by the gate that sources it"),
+    ("bench/base.pins", {"selfhost_one_exercise"}, "and so is a list only the second library names"),
+    ("bench/two_gaps.linux-x86_64.ceiling", {"selfhost_two_exercise"},
+     "a name written with a variable in it is read by the gate that writes it"),
+    ("bench/fixtures/three_a.ir", {"native_three_exercise"}, "a fixture is read by the gate whose glob matches it"),
+    ("bench/selfhost_gates.weights", set(), "a table only the driver names is read by no gate"),
+    ("bench/tool.py", set(), "a script only a job's step names is read by no gate"),
+    ("bench/gone.sh", set(), "a file that is not here is read by no gate"),
+    ("bench/notes.txt", None, "a file here that nothing names has no reader the plan can name"),
+    ("bench/fixtures/four_a.ir", None, "and neither has a fixture no glob matches"),
+]:
+    found = reads.reading(path)
+    check(f"{what}: {path}", found == expected, f"got {found}")
+check("a file that is gone, whose name a script still uses as a directory, is asked about without a crash",
+      planner.Reach(proof_jobs, proof_bench).running_jobs("bench/gone") == set())
+proof_shards = {"selfhost-darwin", "selfhost-windows"}
+defer, gates, notes = planner.proof_plan(proof_jobs, "pull_request", ["bench/selfhost_one_probe.iyi", "bench/notes.txt"],
+                                         proof_bench, proof_shards, None, False, proof_nested)
+check("a changed file with no reader the plan can name makes every host prove everything",
+      defer == nobody_defers and gates == [] and len(notes) == 1 and "bench/notes.txt" in notes[0], f"{defer} {notes}")
+defer, gates, notes = planner.proof_plan(proof_jobs, "pull_request", ["bench/shared.floor", "bench/tool.py", "bench/gone.sh"],
+                                         proof_bench, proof_shards, None, False, proof_nested)
+check("and without one, the gates that read a changed file prove on every host and the rest leave theirs",
+      defer == both_defer and gates == ["selfhost_one_exercise"], f"{defer} {gates} {notes}")
+
+# The workflow hands the plan to the shards, and the driver hands it to the gates.
+plan_block = job_block(workflow_text, "plan")
+for host, (output, host_jobs) in sorted(planner.DEFERRING_HOSTS.items()):
+    block = job_block(workflow_text, host_jobs[0])
+    check(f"`plan` hands on {output}, and {host_jobs[0]} runs its gates under it and under the gates that prove here",
+          f"      {output}: ${{{{ steps.plan.outputs.{output} }}}}\n" in plan_block
+          and f"          MUTATION_DEFER_TO: ${{{{ needs.plan.outputs.{output} }}}}\n" in block
+          and "          MUTATION_PROVE_HERE: ${{ needs.plan.outputs.mutation_prove_here }}\n" in block
+          and "plan" in actual_jobs[host_jobs[0]]["needs"])
+check("`plan` hands on the gates that prove on every host",
+      "      mutation_prove_here: ${{ steps.plan.outputs.mutation_prove_here }}\n" in plan_block)
+check("a dispatch can ask for every proof on every host, and the plan step is told its answer",
+      re.search(r"^      every_proof_on_every_host:\n        description: .*\n        type: boolean\n        default: false$",
+                workflow_text, re.M) is not None
+      and "          EVERY_PROOF_ON_EVERY_HOST: ${{ inputs.every_proof_on_every_host }}\n" in plan_block)
+for job in ("selfhost", "selfhost-linux-arm64"):
+    check(f"{job} leaves no proof to another host",
+          "MUTATION_DEFER_TO" not in planner.code(job_block(workflow_text, job)))
+check("the Linux shards are the host the others leave proofs to, and the ledger check waits for all three hosts",
+      f"      SELFHOST_HOST: {LINUX}\n" in job_block(workflow_text, "selfhost")
+      and {"selfhost", "selfhost-darwin", "selfhost-windows"} <= set(actual_jobs["selfhost-proofs"]["needs"]),
+      str(actual_jobs["selfhost-proofs"]["needs"]))
+
+# The driver, on three gates that only say what it handed them. `native_b_exercise` is not named below, and is the
+# end of a name that is: a driver that matched part of a name would take it for named.
+with tempfile.TemporaryDirectory() as temp:
+    tree = Path(temp)
+    (tree / "bench" / "lib").mkdir(parents=True)
+    (tree / "bench" / "selfhost_gates.sh").write_bytes(driver.read_bytes())
+    (tree / "bench" / "lib" / "host.sh").write_bytes((ROOT / "bench" / "lib" / "host.sh").read_bytes())
+    for name in ("selfhost_a_exercise", "selfhost_native_b_exercise", "native_b_exercise"):
+        (tree / "bench" / f"{name}.sh").write_text(
+            f'echo "handed to {name}: defer=[${{MUTATION_DEFER_TO:-}}] ledger=[${{MUTATION_LEDGER:+set}}]"\n',
+            encoding="utf-8")
+    git = ["git", "-C", temp, "-c", "user.name=exercise", "-c", "user.email=exercise@example.invalid",
+           "-c", "commit.gpgsign=false"]
+    made = [subprocess.run([*git, *command], capture_output=True, text=True, encoding="utf-8")
+            for command in (["init", "-q"], ["commit", "-q", "--allow-empty", "-m", "a commit for the driver to name"])]
+    handed_env = {k: v for k, v in os.environ.items()
+                  if k not in ("CI", "GITHUB_ACTIONS", "GITHUB_SHA", "SELFHOST_HOST", "SELFHOST_GATE_LOGS",
+                               "SELFHOST_GATE_PEAKS", "SELFHOST_SOURCE_SHA", "MUTATION_DEFER_TO",
+                               "MUTATION_PROVE_HERE", "MUTATION_GATE", "MUTATION_LEDGER", "MUTATION_SKIP")}
+    handed_env["SELFHOST_LANES"] = "1"
+
+    def handed(**variables):
+        """What each gate was handed, how often the driver said a gate proves here, and the run."""
+        ran = subprocess.run(["bash", str(tree / "bench" / "selfhost_gates.sh")], cwd=temp, capture_output=True,
+                             text=True, encoding="utf-8", env={**handed_env, **variables})
+        saw = dict(re.findall(r"^handed to (\w+): defer=\[(.*?)\] ledger=\[set\]$", ran.stdout, re.M))
+        return saw, ran.stdout.count("proofs: every proof here"), ran
+
+    saw, said, ran = handed(MUTATION_DEFER_TO="another-host",
+                            MUTATION_PROVE_HERE="selfhost_a_exercise selfhost_native_b_exercise")
+    check("the driver runs a gate named in MUTATION_PROVE_HERE with no proof left elsewhere, says so, "
+          "and leaves the other gate as it was",
+          all(step.returncode == 0 for step in made) and ran.returncode == 0 and said == 2
+          and saw == {"selfhost_a_exercise": "", "selfhost_native_b_exercise": "", "native_b_exercise": "another-host"},
+          f"{saw}, said {said} times, exit {ran.returncode}\n{ran.stdout[-1500:]}{ran.stderr[-1500:]}"
+          + "".join(step.stderr for step in made))
+    saw, said, ran = handed(MUTATION_DEFER_TO="another-host")
+    check("with no gate named, every gate leaves its proofs",
+          ran.returncode == 0 and len(saw) == 3 and set(saw.values()) == {"another-host"} and said == 0,
+          f"{saw}, said {said} times, exit {ran.returncode}")
+    saw, said, ran = handed(MUTATION_PROVE_HERE="selfhost_a_exercise")
+    check("and with no host to leave them to, naming a gate changes nothing",
+          ran.returncode == 0 and len(saw) == 3 and set(saw.values()) == {""} and said == 0,
+          f"{saw}, said {said} times, exit {ran.returncode}")
+
+
+# The planner's command line writes the plan where the workflow reads it.
+def plan_outputs(*arguments, **variables):
+    """What the planner's command line writes to $GITHUB_OUTPUT, and what it prints."""
+    with tempfile.TemporaryDirectory() as scratch_output:
+        output = Path(scratch_output) / "output"
+        env = {k: v for k, v in os.environ.items()
+               if k not in ("GITHUB_EVENT_PATH", "GITHUB_TOKEN", "GITHUB_REPOSITORY", "GITHUB_STEP_SUMMARY",
+                            "GITHUB_SHA", "EVERY_PROOF_ON_EVERY_HOST")}
+        env.update(variables, GITHUB_OUTPUT=str(output))
+        ran = subprocess.run([sys.executable, str(PLANNER), *arguments], cwd=ROOT, capture_output=True,
+                             text=True, encoding="utf-8", env=env)
+        lines = output.read_text(encoding="utf-8").splitlines() if output.is_file() else []
+        return dict(line.split("=", 1) for line in lines if "=" in line), ran.stdout + ran.stderr
+
+
+def wrote_plan(wrote, darwin, windows, here=""):
+    """Whether the outputs say where each host proves and which gates prove on every host."""
+    return ("jobs" in wrote and wrote.get("mutation_defer_darwin") == darwin
+            and wrote.get("mutation_defer_windows") == windows and wrote.get("mutation_prove_here") == here)
+
+
+wrote, said = plan_outputs("--event", "pull_request", "--files", PORT_FILE)
+check("for a change to the compiler the plan writes both hosts' proofs left to Linux, and no gate",
+      wrote_plan(wrote, LINUX, LINUX), f"{wrote}\n{said}")
+wrote, said = plan_outputs("--event", "pull_request", "--files", PORT_FILE, "bench/selfhost_bodies_3_exercise.sh")
+check("for a change to a gate it writes that gate as proving on every host",
+      wrote_plan(wrote, LINUX, LINUX, "selfhost_bodies_3_exercise"), f"{wrote}\n{said}")
+wrote, said = plan_outputs("--event", "push", "--ref", "refs/heads/master")
+check("for a push it writes that no host leaves a proof", wrote_plan(wrote, "", ""), f"{wrote}\n{said}")
+wrote, said = plan_outputs("--event", "workflow_dispatch")
+check("for a dispatch that cannot ask what its branch changed it writes that no host leaves a proof",
+      wrote_plan(wrote, "", "") and "more files than can be read" in said, f"{wrote}\n{said}")
+wrote, said = plan_outputs("--event", "workflow_dispatch", "--files", PORT_FILE)
+check("for a dispatched branch's files it writes both hosts' proofs left to Linux",
+      wrote_plan(wrote, LINUX, LINUX), f"{wrote}\n{said}")
+wrote, said = plan_outputs("--event", "workflow_dispatch", "--files", PORT_FILE, EVERY_PROOF_ON_EVERY_HOST="true")
+check("unless the dispatch asked for every proof on every host", wrote_plan(wrote, "", ""), f"{wrote}\n{said}")
+wrote, said = plan_outputs("--event", "pull_request", "--files", PORT_FILE, EVERY_PROOF_ON_EVERY_HOST="")
+check("and a pull request, which has no answer to that question, asks for nothing",
+      wrote_plan(wrote, LINUX, LINUX), f"{wrote}\n{said}")
+with tempfile.TemporaryDirectory() as temp:
+    for what, old, new, darwin, windows in [
+        ("the same workflow", "", "", LINUX, LINUX),
+        ("another schedule", '    - cron: "17 2 * * *"\n', '    - cron: "18 2 * * *"\n', "", ""),
+        ("another `plan`", "        run: python3 scripts/ci_plan.py\n",
+         "        run: python3 scripts/ci_plan.py --as-it-was\n", "", ""),
+        ("another ledger check", "run: python3 bench/proof_ledger.py --require ",
+         "run: python3 bench/proof_ledger.py --as-it-was ", "", ""),
+        ("other darwin shards", "          MUTATION_DEFER_TO: ${{ needs.plan.outputs.mutation_defer_darwin }}\n", "", "", LINUX),
+        ("other Windows shards", "          MUTATION_DEFER_TO: ${{ needs.plan.outputs.mutation_defer_windows }}\n", "", LINUX, ""),
+    ]:
+        base = Path(temp) / "base.yml"
+        base.write_text(workflow_text.replace(old, new, 1) if old else workflow_text, encoding="utf-8")
+        wrote, said = plan_outputs("--event", "pull_request", "--files", WORKFLOW_FILE, PORT_FILE,
+                                   "--base-workflow", str(base))
+        check(f"against a base with {what}, the plan writes {leaving({DARWIN: darwin, WINDOWS: windows})} "
+              f"leaving proofs to Linux",
+              (not old or old in workflow_text) and wrote_plan(wrote, darwin, windows), f"{wrote}\n{said}")
 
 print()
 if failures:
