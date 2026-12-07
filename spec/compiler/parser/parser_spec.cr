@@ -4702,7 +4702,6 @@ end").as(ClassDef)
         parse("def sort!\nend", filename: "x.cr").as(Def).name.should eq("sort!")
       end
 
-
       # iyi: `.or(default)` and `.or_panic` (SPEC.md III.1.3). Recognised by
       # name rather than dispatched, because by II.1 an ordinary call on
       # `Int32 | ConfigError` would demand the method from *both* members.
