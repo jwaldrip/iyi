@@ -1311,7 +1311,7 @@ if prove_mutation "census rejects an unlisted differing site" "$CENSUS_PROOF_FLO
   "differing|src/compiler/llvm/lib_llvm.iyi|#0|MacroIf|class|error location differs|The LLVM bridge raise's message agrees, but the port reports the next column." \
   "# omitted exception" \
   -- check_census_list_rejects "unexpected differing src/compiler/llvm/lib_llvm.iyi:#0"; then
-  echo "    decisive: an unlisted differing site is rejected"
+  if mutation_ran; then echo "    decisive: an unlisted differing site is rejected"; fi
 else
   status=1
 fi
@@ -1321,7 +1321,7 @@ if prove_mutation "census rejects a stale named exception" "$CENSUS_PROOF_FLOOR"
   '# Named exceptions: category|file|site|kind|context|case|reason
 differing|bench/fixtures/nonexistent.iyi|#0|MacroIf|class|text differs|A deliberately stale exception.' \
   -- check_census_list_rejects "missing listed differing bench/fixtures/nonexistent.iyi:#0"; then
-  echo "    decisive: a listed exception that no longer occurs is rejected"
+  if mutation_ran; then echo "    decisive: a listed exception that no longer occurs is rejected"; fi
 else
   status=1
 fi
@@ -1361,7 +1361,7 @@ if prove_mutation "hosted census parser ignores the .iyi filename" "$WORK/dump_h
   'parser.filename = filename if sites' \
   'parser.filename = "" if sites' \
   -- check_census_filename; then
-  echo "    decisive: the census rejects the unreadable and unpaired concurrency file"
+  if mutation_ran; then echo "    decisive: the census rejects the unreadable and unpaired concurrency file"; fi
 else
   status=1
 fi
@@ -1408,7 +1408,7 @@ if prove_mutation "census strips body annotations as headers" "$REPO/bench/selfh
   'elsif !line.empty? && !line.starts_with?("#") && !line.starts_with?("@[")' \
   'elsif false' \
   -- check_census_body_annotations; then
-  echo "    decisive: a macro site above the first module loses its body annotations"
+  if mutation_ran; then echo "    decisive: a macro site above the first module loses its body annotations"; fi
 else
   status=1
 fi
@@ -1902,7 +1902,7 @@ if prove_mutation "StringLiteral#size counts bytes instead of characters" "$METH
   'return NumberLiteral.new(str.value.size.to_s, NumberKind::I32)' \
   'return NumberLiteral.new(str.value.bytesize.to_s, NumberKind::I32)' \
   -- check_unicode_size_matches; then
-  echo "    decisive: Unicode fixture differs from the hosted expansion when size counts bytes"
+  if mutation_ran; then echo "    decisive: Unicode fixture differs from the hosted expansion when size counts bytes"; fi
 else
   status=1
 fi
@@ -1953,7 +1953,7 @@ if prove_mutation "inline indexing loses its call-name location" "$SYNTAX_PARSER
   '        res = Call.new(res, method_name, args, nil, nil, named_args).at(location)
         res.args_in_brackets = true' \
   -- check_inline_index_locations; then
-  echo "    decisive: Unicode and ASCII inline indexing report the receiver, not the hosted call location"
+  if mutation_ran; then echo "    decisive: Unicode and ASCII inline indexing report the receiver, not the hosted call location"; fi
 else
   status=1
 fi
@@ -2081,7 +2081,7 @@ if prove_mutation_all "open errors print raw file paths" "$INTERP" \
   'file_error_path(resolved)' \
   'resolved' \
   -- check_open_error_paths; then
-  echo "    decisive: raw open-error paths differ from hosted filename escaping"
+  if mutation_ran; then echo "    decisive: raw open-error paths differ from hosted filename escaping"; fi
 else
   status=1
 fi
@@ -2101,7 +2101,7 @@ if [ "$HOST_OS" = windows ]; then
     'win32_error_text(opened.code)' \
     '"wrong system error"' \
     -- check_confinement_still_matches; then
-    echo "    decisive: Windows confinement errors differ without the operating system's message"
+    if mutation_ran; then echo "    decisive: Windows confinement errors differ without the operating system's message"; fi
   else
     status=1
   fi
@@ -2127,8 +2127,11 @@ prove_mutation "a parsed fixture macro carries no definition file" "$PARSER" \
   -- check_confinement_still_matches || status=1
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
 
-echo "  $MUTATIONS_RUN mutation proofs run"
-
+if [ -n "${MUTATION_DEFER_TO:-}" ] && [ -n "${MUTATION_LEDGER:-}" ]; then
+  echo "  $MUTATIONS_RUN mutation proofs requested (some may be deferred)"
+else
+  echo "  $MUTATIONS_RUN mutation proofs run"
+fi
 echo
 if [ "$status" -eq 0 ]; then
   echo "ALL SELFHOST MACRO EXPANSION CHECKS PASSED"

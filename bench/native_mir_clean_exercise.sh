@@ -784,9 +784,9 @@ prove_clean_mutation "copy: disable pre-allocation result folding" \
   return 0 unless mir_clean_enabled?' \
   'pub def fold_result_copies(fn : MFunction) : Int32
   return 0' prealloc
-if [ -f "$WORK/prealloc-mutant.log" ]; then
+if mutation_ran && [ -f "$WORK/prealloc-mutant.log" ]; then
   grep -F 'decisive:' "$WORK/prealloc-mutant.log" || fail "pre-allocation mutation had no decisive finding"
-else
+elif mutation_ran; then
   fail "pre-allocation mutation did not produce a predicate log"
 fi
 if [ "$HOST_ID" = darwin-arm64 ]; then

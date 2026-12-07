@@ -168,6 +168,7 @@ PY
 
 mutation_result() {
   local label="$1" result
+  mutation_ran || return 0
   result=$(cat "$WORK/$label.status" 2>/dev/null || printf '2')
   if [ "$result" != 1 ]; then
     fail "$label did not produce a detected behavioral difference (check status $result)"
