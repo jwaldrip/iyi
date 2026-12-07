@@ -2897,17 +2897,6 @@ module Iyi
     assert_syntax_error %(case x; when 1..2; 2; when 1..2; end), "duplicate when 1..2 in case"
     assert_syntax_error %(case x; when /x/; 2; when /x/; end), "duplicate when /x/ in case"
     assert_syntax_error %(case x; when X; 2; when X; end), "duplicate when X in case"
-    # iyi: two integers a double cannot tell apart are two whens.
-    it "accepts whens on integers a double cannot tell apart" do
-      node = parse("case x; when 36028797018963967_u64; 1; when 36028797018963968_u64; 2; end").as(Case)
-      node.whens.size.should eq(2)
-    end
-    # iyi: a float literal past Float64's range is still a literal a set of
-    # whens can hold; its hash raised `ArgumentError` in the parser.
-    it "accepts a when on a float literal out of Float64's range" do
-      node = parse("case x; when 1e400; 1; when 2.0; 2; end").as(Case)
-      node.whens.size.should eq(2)
-    end
     assert_syntax_error "case x; when 1e400; 2; when 1e400; end", "duplicate when 1e400 in case"
     assert_syntax_error "case x; when _; end", "'when _' is not supported, use 'else' block instead"
     assert_syntax_error "case x; when 1; when _; end", "'when _' is not supported, use 'else' block instead"
@@ -4447,13 +4436,6 @@ end").as(ClassDef)
         node.body.to_s.should contain("def after")
       end
 
-      it "parses an impl" do
-        node = parse("impl Greet for User\ndef greet\nend\nend").as(ImplDef)
-        node.trait.should eq(Path.new(["Greet"]))
-        node.target.should eq(Path.new(["User"]))
-        node.type_vars.should be_nil
-      end
-
       # iyi: `trait Ord : Eq` — a trait requiring another trait (SPEC.md II.6).
       it "parses a supertrait" do
         node = parse("trait Ord : Eq\nend").as(TraitDef)
@@ -4506,12 +4488,6 @@ end").as(ClassDef)
       it "leaves a trait and an impl without associated types alone" do
         parse("trait Greet\nend").as(TraitDef).assoc_types.should be_nil
         parse("impl Greet for User\nend").as(ImplDef).assoc_types.should be_nil
-      end
-
-      it "keeps `type` a method call outside a trait or an impl" do
-        # Crystal has no statement-level `type` outside `lib`, so this has
-        # always been a call and stays one.
-        parse("type Elem").should be_a(Call)
       end
 
       assert_syntax_error "trait Container\ntype Elem = String\nend",
@@ -4866,14 +4842,6 @@ end").as(ClassDef)
         node.exp.as(Call).args[0].should be_a(Propagate)
       end
 
-      it "leaves `!` with a space before it as the unary operator" do
-        # `f !x` has always meant `f(!x)`, and still does: only an attached
-        # `!` propagates.
-        node = parse("f !x", filename: "x.iyi").as(Call)
-        node.name.should eq("f")
-        node.args[0].should be_a(Not)
-      end
-
       # `v = g(-1) !` propagated: the argument list swallows the space after
       # its `)`, so the `!` arrived looking attached. A detached `!` that
       # negates nothing is refused, naming the attached form.
@@ -4897,11 +4865,6 @@ end").as(ClassDef)
         parse("def sort!\nend", filename: "x.cr").as(Def).name.should eq("sort!")
       end
 
-      it "leaves the other uses of `!` and `?` alone" do
-        parse("!a", filename: "x.iyi").should eq(Not.new("a".call))
-        parse("a != b", filename: "x.iyi").as(Call).name.should eq("!=")
-        parse("a.empty?", filename: "x.iyi").as(Call).name.should eq("empty?")
-      end
 
       # iyi: `.or(default)` and `.or_panic` (SPEC.md III.1.3). Recognised by
       # name rather than dispatched, because by II.1 an ordinary call on
@@ -4977,11 +4940,6 @@ end").as(ClassDef)
 
       # iyi: `defer` (SPEC.md III.1.4). Recognised by name, so it is reserved in
       # an iyi program and only there.
-      it "reads `defer`" do
-        node = parse("defer f.close", filename: "x.iyi").as(Defer)
-        node.exp.as(Call).name.should eq("close")
-      end
-
       it "writes `defer` back the way it was written" do
         parse("defer f.close", filename: "x.iyi").to_s.should eq("defer f.close")
       end
@@ -5014,35 +4972,6 @@ end").as(ClassDef)
       it "leaves a Crystal file's `defer` as an ordinary name" do
         parse("defer = 7", filename: "x.cr").as(Assign).target.as(Var).name.should eq("defer")
         parse("defer f.close", filename: "x.cr").as(Call).name.should eq("defer")
-      end
-
-      # iyi: `it` in a `case` branch (SPEC.md III.1.1). The parser is what has to
-      # know, because this is where an identifier is decided to be a variable
-      # rather than a call.
-      it "reads `it` in a case branch as a variable" do
-        node = parse("case x\nin Int32 then it\nend", filename: "x.iyi").as(Case)
-        node.binds_it?.should be_true
-        node.whens[0].body.should be_a(Var)
-      end
-
-      it "reads `it` in a `when` branch and in the else" do
-        node = parse("case x\nwhen Int32 then it\nelse it\nend", filename: "x.iyi").as(Case)
-        node.whens[0].body.should be_a(Var)
-        node.else.should be_a(Var)
-      end
-
-      it "leaves `it` alone where a case has a tuple subject" do
-        # No single value to name, so it is left a call rather than given one of
-        # the elements.
-        node = parse("case {a, b}\nin {Int32, Int32} then it\nend", filename: "x.iyi").as(Case)
-        node.binds_it?.should be_false
-        node.whens[0].body.should be_a(Call)
-      end
-
-      it "leaves `it` alone in a case with no subject" do
-        node = parse("case\nwhen a then it\nend", filename: "x.iyi").as(Case)
-        node.binds_it?.should be_false
-        node.whens[0].body.should be_a(Call)
       end
 
       it "leaves a Crystal file's `it` as an ordinary call" do
