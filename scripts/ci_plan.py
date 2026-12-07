@@ -133,6 +133,12 @@ READ_BY = [
     ("the compiler written in iyi", PORT_ONLY["the compiler written in iyi"], SELFHOST),
     ("a self-host path, read by the self-host gates", lambda p: is_selfhost(p), SELFHOST),
     ("this script, which bench/selfhost_formatter_exercise.sh imports", lambda p: p == "scripts/ci_plan.py", SELFHOST),
+    ("what the self-built compile tool compiles: the compiler written in iyi, the prelude, the library and "
+     "iyi's tests; and the list of tests it waits on, which no script names with a suffix this reads",
+     lambda p: ((p.startswith(("src/compiler/", "src/iyi/", "src/std/")) and p.endswith((".iyi", ".ir")))
+                or p.startswith("test/") or re.fullmatch(r"bench/std_\w+_test\.iyi", p) is not None
+                or p == "bench/selfbuilt_tests.waits"),
+     ["selfbuilt"]),
 ]
 
 # Changes to a stale input must exercise the same acceptance, gates and

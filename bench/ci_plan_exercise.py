@@ -228,13 +228,13 @@ fast_jobs = set(planner.FAST)
 selfhost_jobs = set(planner.SELFHOST)
 selfhost_plan = selfhost_jobs | {"build", "darwin-build", "docs"}
 for label, files, expected in [
-    ("A1: an iyi compiler source", ["src/compiler/semantic/main_visitor.iyi"], selfhost_plan | {"format"}),
-    ("A2: the native IR runtime", ["src/compiler/native/rt/builtins.ir"], selfhost_plan),
+    ("A1: an iyi compiler source", ["src/compiler/semantic/main_visitor.iyi"], selfhost_plan | {"format", "selfbuilt"}),
+    ("A2: the native IR runtime", ["src/compiler/native/rt/builtins.ir"], selfhost_plan | {"selfbuilt"}),
     ("A3: a self-host gate", ["bench/selfhost_parser_exercise.sh"], selfhost_plan),
     ("A4: the self-host weights", ["bench/selfhost_gates.weights"], selfhost_plan),
     ("A5: a native fixture", ["bench/fixtures/native_cg/narrow_signext.ir"], selfhost_plan),
-    ("A6: the host helper", ["bench/lib/host.sh"], selfhost_plan),
-    ("A7: an iyi test", ["test/language/x_test.iyi"], {"build", "docs", "format"}),
+    ("A6: the host helper", ["bench/lib/host.sh"], selfhost_plan | {"selfbuilt"}),
+    ("A7: an iyi test", ["test/language/x_test.iyi"], {"build", "docs", "format", "selfbuilt"}),
 ]:
     reason, selected = planned(*files)
     check(f"{label} selects exactly its readers and their needs", selected == expected,
@@ -248,23 +248,37 @@ for module, driver in [
 ]:
     driver_reason, driver_jobs = planned("bench/" + driver)
     reason, selected = planned(f"src/std/{module}.iyi")
-    expected = fast_jobs | driver_jobs
-    check(f"std {module}: a module selects its exercise's jobs and the fast tier",
+    expected = fast_jobs | driver_jobs | {"selfbuilt"}
+    check(f"std {module}: a module selects its exercise's jobs, the fast tier and the self-built job",
           selected == expected, f"{reason}: got {sorted(selected)}, expected {sorted(expected)}; {driver_reason}")
 reason, selected = planned("src/std/list.iyi")
-check("std list: a module without its own driver selects only the fast tier",
-      not (ROOT / "bench" / "std_list_exercise.sh").is_file() and selected == fast_jobs,
+check("std list: a module without its own driver selects the fast tier and the self-built job",
+      not (ROOT / "bench" / "std_list_exercise.sh").is_file() and selected == fast_jobs | {"selfbuilt"},
       f"{reason}: {sorted(selected)}")
 
 reason, selected = planned("src/iyi/string.iyi")
-check("A8: a prelude source selects the fast tier and no self-host jobs",
-      fast_jobs <= selected and not selected & selfhost_jobs, f"{reason}: {sorted(selected)}")
+check("A8: a prelude source selects the fast tier and the self-built job, and no self-host jobs",
+      fast_jobs | {"selfbuilt"} <= selected and not selected & selfhost_jobs, f"{reason}: {sorted(selected)}")
 reason, selected = planned("src/compiler/x.iyi", "src/compiler/iyi/parser.cr")
 check("A9: mixed port and hosted compiler changes select both tiers",
       fast_jobs | selfhost_jobs <= selected, f"{reason}: {sorted(selected)}")
 reason, selected = planned("scripts/ci_plan.py", base=ROOT / ".github" / "workflows" / "iyi.yml")
 check("A10: a planner change selects the fast tier and self-host gates",
       fast_jobs | selfhost_jobs <= selected, f"{reason}: {sorted(selected)}")
+
+# The job with no hosted compiler reads what the self-built compile tool compiles, and its own scripts and list.
+for changed in ["test/language/x_test.iyi", "src/iyi/prelude.iyi", "src/std/bool.iyi", "src/compiler/x.iyi",
+                "bench/std_bool_test.iyi", "bench/selfbuilt_tests.sh", "bench/seed_fetch.py",
+                "bench/selfbuilt_tests.waits", "bench/lib/host.sh"]:
+    reason, selected = planned(changed)
+    check(f"a change to {changed} selects the self-built job", "selfbuilt" in selected,
+          f"{reason}: {sorted(selected)}")
+for changed in ["README.md", "src/compiler/iyi/parser.cr", "bench/selfhost_gates.weights"]:
+    reason, selected = planned(changed)
+    check(f"a change to {changed} does not select the self-built job", "selfbuilt" not in selected,
+          f"{reason}: {sorted(selected)}")
+check("the self-built job is outside the fast tier, and the result needs it",
+      "selfbuilt" not in fast_jobs and "selfbuilt" in actual_jobs["result"]["needs"])
 
 iyi_steps = planner.code(actual_jobs["iyi"]["text"])
 docs_steps = planner.code(actual_jobs["docs"]["text"])
