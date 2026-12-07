@@ -959,7 +959,7 @@ module Iyi::Lsp
       # drains; a busy one must wait for the single drain slot.
       return if @draining && !old.idle?
       if ENV["IYI_LSP_MEMORY_TRACE"]?
-        STDERR.puts "lsp-memory-event time_unix_ms=#{Time.utc.to_unix_ms} pid=#{Process.pid} event=retire_start old_pid=#{old.process.pid} reported_peak_mib=#{old.footprint} warm_now=#{warm_now}"
+        STDERR.puts "lsp-memory-event time_unix_ms=#{Time.utc.to_unix_ms} pid=#{Process.pid} event=retire_start old_pid=#{old.process.pid} reported_peak_mib=#{old.footprint} outstanding=#{old.outstanding.size} verdicts=#{old.verdicts.size} warm_now=#{warm_now}"
         STDERR.flush
       end
       unless successor = spawn_worker
