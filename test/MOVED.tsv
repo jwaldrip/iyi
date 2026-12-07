@@ -1,6 +1,12 @@
 spec_file	example	class	test_file	case
-spec/compiler/codegen/iyi_case_equality_spec.cr	it "matches a range arm by inclusion" do	A	test/language/case_equality_test.iyi	matches a range arm by inclusion
 spec/compiler/codegen/iyi_case_equality_spec.cr	it "compares pointers by the address they hold" do	A	test/language/pointer_equality_test.iyi	compares pointers by the address they hold
+spec/compiler/codegen/iyi_case_equality_spec.cr	it "matches a range arm by inclusion" do	A	test/language/case_equality_test.iyi	matches a range arm by inclusion
 spec/compiler/codegen/iyi_object_type_id_spec.cr	it "dispatches a case over a recursive union once the value arms narrow it to generic instances" do	A	test/language/type_id_dispatch_test.iyi	dispatches a case over a recursive union once the value arms narrow it to generic instances
 spec/compiler/codegen/iyi_object_type_id_spec.cr	it "dispatches a virtual call over an instantiated generic's subclass" do	A	test/language/type_id_dispatch_test.iyi	dispatches a virtual call over an instantiated generic's subclass
 spec/compiler/codegen/iyi_object_type_id_spec.cr	it "writes nothing ahead of a program's output when it names both streams" do	A	test/language/type_id_dispatch_test.iyi	writes nothing ahead of a program's output when it names both streams
+spec/compiler/compiler_spec.cr	it "indexes from the end, writes bases, and pads" do	A	test/language/index_format_test.iyi	indexes from the end, writes bases, and pads
+spec/compiler/compiler_spec.cr	it "names the path when the file is missing" do	A	test/language/file_missing_test.iyi	names the path when the file is missing
+spec/compiler/compiler_spec.cr	it "prints, inspects and interpolates the character" do	A	test/language/char_printing_test.iyi	prints, inspects and interpolates the character
+spec/compiler/compiler_spec.cr	it "refuses to read a directory rather than answering an empty file" do	A	test/language/file_directory_test.iyi	refuses to read a directory rather than answering an empty file
+spec/compiler/compiler_spec.cr	it "round-trips and deletes a file and answers exists?" do	A	test/language/file_roundtrip_test.iyi	round-trips and deletes a file and answers exists?
+spec/compiler/compiler_spec.cr	it "runs the body and the block, and panics with the block's message" do	A	test/language/proc_panic_test.iyi	runs the body and the block, and panics with the block's message
