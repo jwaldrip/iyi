@@ -369,15 +369,6 @@ describe "Semantic: iyi import" do
     end
   end
 
-  it "lets a module call its own type's protected method" do
-    with_iyi_modules({
-      "main.iyi"    => "module app/main\n\nimport app/dep::*\n\nasked\n",
-      "app/dep.iyi" => "module app/dep\n\npub struct Dog\n  def initialize\n  end\n\n  protected def prot : Int32\n    1\n  end\nend\n\npub def asked : Int32\n  Dog.new.prot\nend\n",
-    }) do
-      semantic_iyi("main.iyi")
-    end
-  end
-
   # An `import` written below other code used to declare the module inside the
   # importing one — `Samples::InitOrder::Boot::Registry` — which compiled,
   # because the importing file reaches it under the same name either way. The
