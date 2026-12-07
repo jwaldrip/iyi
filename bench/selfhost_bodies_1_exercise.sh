@@ -568,7 +568,7 @@ dead_typed_literals_at_expected() {
     return 1
   fi
   for side in hosted port; do
-    grep '^define' "$WORK/dead_typed_$side.ll" | sed -E 's/^define [^@]*@("([^"]*)"|([^( ]*))\(.*/\2\3/' | grep '^\*dtl_' | sort -u > "$WORK/dead_typed.$side.names"
+    ir_function_names "$WORK/dead_typed_$side.ll" | grep '^\*dtl_' | sort -u > "$WORK/dead_typed.$side.names"
   done
   if ! grep -Fxq '*dtl_arr<DtlMod+>:(Array(Int32) | Int32)' "$WORK/dead_typed.hosted.names"; then
     echo "INVALID PROOF: hosted did not widen dtl_arr with the narrowed-out branch's Array(Int32)" >&9
