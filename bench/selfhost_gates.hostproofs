@@ -1,0 +1,145 @@
+# Proofs a host runs itself when it leaves the rest to Linux: host<TAB>gate<TAB>label, and
+# after them, optionally, <TAB>the reason a proof stays on that host although Linux catches it too.
+# Add the exact row bench/proof_ledger.py prints: for a proof that was left to Linux and that Linux
+# did not catch (NOT PROVEN), and for a proof a host caught that Linux cannot run and that no row
+# names (UNLISTED HOST-ONLY PROOF). Remove a row that has no reason when the check reports that the
+# proving host caught it too (this row can go).
+darwin-arm64	native_codegen_exercise	asm: a naked body is given a prologue and epilogue
+darwin-arm64	native_codegen_exercise	asm: a register clobber is ignored
+darwin-arm64	native_codegen_exercise	asm: a relocation names the wrong symbol
+darwin-arm64	native_codegen_exercise	asm: each output's register is read from the input operands
+darwin-arm64	native_codegen_exercise	asm: leave a narrow result uncanonicalised
+darwin-arm64	native_codegen_exercise	atomicrmw max: the keep branch selects the smaller value
+darwin-arm64	native_codegen_exercise	byval: the caller passes its own object instead of a copy
+darwin-arm64	native_codegen_exercise	call: do not sign-extend an attributed i1 argument
+darwin-arm64	native_codegen_exercise	call: do not zero-extend an attributed narrow argument
+darwin-arm64	native_codegen_exercise	call: leave a narrow result uncanonicalised
+darwin-arm64	native_codegen_exercise	cmpxchg: compare the zero-extended exclusive load
+darwin-arm64	native_codegen_exercise	constant expression: a product is reduced as a sum
+darwin-arm64	native_codegen_exercise	frame: callee-saved registers are not saved in the prologue
+darwin-arm64	native_codegen_exercise	i128 add: the carry into the high half is dropped
+darwin-arm64	native_codegen_exercise	i128 add: the two halves of the sum are bound in reverse
+darwin-arm64	native_codegen_exercise	i128 argument: the high half is passed in the low half's register
+darwin-arm64	native_codegen_exercise	isel: the subtraction's operands swap
+darwin-arm64	native_codegen_exercise	iyi convention: the second leaf of a split aggregate takes the wrong register
+darwin-arm64	native_codegen_exercise	jump table: the case-0 block is missing from the branch's successors, so a value live into it is clobbered
+darwin-arm64	native_codegen_exercise	jump table: the index is one too high, so every case reads the next entry
+darwin-arm64	native_codegen_exercise	jump table: the range check is dropped, so an out-of-range value indexes past the table
+darwin-arm64	native_codegen_exercise	memmove: a large move calls the copy helper
+darwin-arm64	native_codegen_exercise	parameter: leave a narrow incoming value uncanonicalised
+darwin-arm64	native_codegen_exercise	signed i1: interpret one as positive
+darwin-arm64	native_codegen_exercise	switch: retain the raw narrow case key
+darwin-arm64	native_codegen_exercise	thread-local: the thunk call is skipped, so the descriptor's address is taken for the variable
+darwin-arm64	native_copy_fill_exercise	cycle: routine body can call itself
+darwin-arm64	native_copy_fill_exercise	fill: swap byte and length
+darwin-arm64	native_copy_fill_exercise	overlap: move calls the module copy routine
+darwin-arm64	native_copy_fill_exercise	zeroing: const_len ignores a constant expression
+darwin-arm64	native_first_light_exercise	helper: unsigned division subtracts when the remainder reaches the divisor, not when it exceeds it
+darwin-arm64	native_first_light_exercise	helpers: the runtime object is dropped from the link
+darwin-arm64	native_first_light_exercise	import: a C name libSystem does not export is bound anyway
+darwin-arm64	native_first_light_exercise	import: libSystem resolves to no library at all
+darwin-arm64	native_first_light_exercise	mix: an object marked with another producer
+darwin-arm64	native_first_light_exercise	tripwire: the driver hands linking to cc
+darwin-arm64	native_isel_fold_exercise	deferred: overflow leaf is not a bit test
+darwin-arm64	native_isel_fold_exercise	division: reciprocal constant off by one
+darwin-arm64	native_isel_fold_exercise	frame: dropped slot offset
+darwin-arm64	native_isel_fold_exercise	fusion: wrong comparison condition
+darwin-arm64	native_isel_fold_exercise	immediate: accept an out-of-range value
+darwin-arm64	native_isel_fold_exercise	indexed: omit access-size scale
+darwin-arm64	native_isel_fold_exercise	inversion: leave zero branch unchanged
+darwin-arm64	native_isel_fold_exercise	leaf: discard a required slot frame
+darwin-arm64	native_isel_fold_exercise	multiply-subtract: exchange the addend
+darwin-arm64	native_isel_fold_exercise	narrow overflow: branch on the wrong flag
+darwin-arm64	native_isel_fold_exercise	narrow wrap: skip the extension of a plain add
+darwin-arm64	native_isel_fold_exercise	pair: accept the wrong second offset
+darwin-arm64	native_isel_fold_exercise	select: exchange conditional arms
+darwin-arm64	native_link_exercise	bind one import to the wrong library ordinal
+darwin-arm64	native_link_exercise	drop the rebase of one absolute pointer
+darwin-arm64	native_link_exercise	hash one CodeDirectory page wrong
+darwin-arm64	native_link_exercise	ignore Reloc#addend for absolute pointers
+darwin-arm64	native_macro_exercise	a local def fails to stop macro lookup
+darwin-arm64	native_macro_exercise	ancestor list loses its parents
+darwin-arm64	native_macro_exercise	ancestor methods are omitted
+darwin-arm64	native_macro_exercise	macro overload ignores required argument count
+darwin-arm64	native_macro_exercise	the enclosing type loses its methods
+darwin-arm64	native_macro_exercise	typeof fails to restore local types
+darwin-arm64	native_mir_clean_exercise	condition: leave an inverted branch condition unchanged
+darwin-arm64	native_mir_clean_exercise	copy: remove a result copy without renaming its producer
+darwin-arm64	native_obj_exercise	shift the PAGE21 pc-relative bit by one
+darwin-arm64	native_obj_exercise	stop folding the in-place addend on read
+darwin-arm64	native_obj_exercise	stop writing the in-place addend back
+darwin-arm64	native_regalloc_exercise	asm: do not save the caller's x19 before a callee clobbers it
+darwin-arm64	native_regalloc_exercise	collector: a floating-point value across a call may take an fp register, and the assertion is off
+darwin-arm64	native_regalloc_exercise	floating-point call: assign a caller-saved register across the call
+darwin-arm64	native_regalloc_exercise	frame: a callee-saved register an asm input is staged into is not saved
+darwin-arm64	native_regalloc_exercise	linear: a register is given to an interval that overlaps an active one
+darwin-arm64	native_regalloc_exercise	linear: a value live into a block that starts with a call is not counted as crossing it
+darwin-arm64	native_regalloc_exercise	linear: a value live out of its block is not counted as crossing the block's call
+darwin-arm64	native_regalloc_exercise	linear: a value that crosses a call may take a caller-saved register
+darwin-arm64	native_regalloc_exercise	rewrite: a spilled operand is read without its reload
+darwin-arm64	native_source_exercise	native linker drops the code signature
+darwin-arm64	native_whole_program_exercise	a constant field address loses its offset
+darwin-arm64	native_whole_program_exercise	a def imported with the C convention
+darwin-arm64	native_whole_program_exercise	a library named beside the IR is not loaded
+darwin-arm64	native_whole_program_exercise	a numbered parameter is taken as a name
+darwin-arm64	native_whole_program_exercise	a quote escaped in a name ends the name
+darwin-arm64	native_whole_program_exercise	a ret after a naked function's template is refused
+darwin-arm64	native_whole_program_exercise	a thread-local operand takes the plain symbol address
+darwin-arm64	native_whole_program_exercise	a wide internal result is never passed in memory
+darwin-arm64	native_whole_program_exercise	an i8 saturating conversion uses the i16 clamp
+darwin-arm64	native_whole_program_exercise	the signed 128-bit helper saturates one exponent late
+darwin-arm64	native_whole_program_exercise	the unsigned 128-bit conversion calls the signed helper
+darwin-arm64	native_whole_program_exercise	wide unsigned division helper is absent
+darwin-arm64	selfhost_lower_closure_exercise	Darwin personality is internal
+darwin-arm64	selfhost_pipeline_exercise	a call on a virtual receiver keeps the subclasses it was first typed over
+darwin-arm64	selfhost_pipeline_exercise	a call that reads an untyped local is not lowered as a trap
+darwin-arm64	selfhost_pipeline_exercise	a call through a trait value keeps the implementers it was first typed over
+darwin-arm64	selfhost_pipeline_exercise	a pre-typed class-variable initializer of a unit module is never typed
+darwin-arm64	selfhost_pipeline_exercise	an if whose condition cannot run is tested all the same
+darwin-arm64	selfhost_pipeline_exercise	an initialized instance variable loses its virtual type
+darwin-arm64	selfhost_pipeline_exercise	an uninitialized instance variable loses its virtual type
+darwin-arm64	selfhost_pipeline_exercise	post-splice runtime code is dropped
+darwin-arm64	selfhost_pipeline_exercise	the loader omits class-scoped imports
+darwin-arm64	selfhost_pipeline_exercise	the loader omits module-scoped imports
+darwin-arm64	selfhost_pipeline_exercise	the program's top-level code is dropped
+windows-x86_64	native_pe_exercise	the program's name runs on past its closing quote, as the rule that switches quoting had it
+windows-x86_64	native_source_exercise	the PE import table drops ucrtbase's malloc
+windows-x86_64	native_whole_program_exercise	a def of an MSVC module is imported with the C convention
+windows-x86_64	native_whole_program_exercise	the thread's array of thread-local blocks is read at the wrong offset of the thread environment block
+windows-x86_64	native_win64_codegen_exercise	aggregates: a struct of 16 bytes is passed by value, in its slot
+windows-x86_64	native_win64_codegen_exercise	byval: the callee is given the caller's object, not a copy
+windows-x86_64	native_win64_codegen_exercise	callee-saved registers: a general register an asm template writes is not saved, so x86_asm_clobber's caller loses rbx
+windows-x86_64	native_win64_codegen_exercise	callee-saved registers: rdi and rsi are volatile, as under System V
+windows-x86_64	native_win64_codegen_exercise	callee-saved xmm: a written xmm6..xmm15 is not saved
+windows-x86_64	native_win64_codegen_exercise	callee-saved xmm: the save slots are 8 bytes apart
+windows-x86_64	native_win64_codegen_exercise	callee-saved xmm: the save writes 8 bytes of the register, not 16
+windows-x86_64	native_win64_codegen_exercise	frame: an odd number of pushes leaves the stack 8 bytes off at every call
+windows-x86_64	native_win64_codegen_exercise	hidden result pointer: a function with an sret parameter does not return the pointer in rax
+windows-x86_64	native_win64_codegen_exercise	indirect call: the call goes through rcx, which the argument setup has loaded with the first argument
+windows-x86_64	native_win64_codegen_exercise	internal convention: a call of scalars through a pointer takes the internal walk, and a proc that holds a C function hands it its fifth argument in the shadow space
+windows-x86_64	native_win64_codegen_exercise	positional slots: a floating-point argument takes the xmm register after its slot's
+windows-x86_64	native_win64_codegen_exercise	shadow space: a call reserves no bytes above the callee's return address
+windows-x86_64	native_win64_codegen_exercise	stack arguments: the fifth argument is at the area's start, as if no shadow space lay under it
+windows-x86_64	native_win64_codegen_exercise	thread environment block: a load through %gs reads at the pointer alone, without the block's address
+windows-x86_64	native_win64_codegen_exercise	thread environment block: the block's own address is read at 0x38, not 0x30
+windows-x86_64	native_win64_codegen_exercise	variadic call: a floating-point register argument is not copied into its slot's integer register
+windows-x86_64	native_win64_eh_exercise	epilogue: a call just before an epilogue has no nop after it, so the unwinder takes its frame for one in its epilogue (run)
+windows-x86_64	native_win64_eh_exercise	frame: a function with funclets keeps no shadow space under its slots, so zero_disp's catch object is at displacement 0 (run)
+windows-x86_64	native_win64_eh_exercise	funclet frame: ParentFrameOffset counts no push but rbp's, wrong for nest_in_catch's funclet (run)
+windows-x86_64	native_win64_eh_exercise	funclet frame: a catch funclet's rbp is 8 bytes above its parent's (run)
+windows-x86_64	native_win64_eh_exercise	funclet frame: a funclet saves no callee-saved general register it writes (run)
+windows-x86_64	native_win64_eh_exercise	handler map: a catch object's displacement is 8 bytes past its slot (run)
+windows-x86_64	native_win64_eh_exercise	handler map: a try's handlers are written in reverse order (run)
+windows-x86_64	native_win64_eh_exercise	liveness: an invoke's block has no catchret continuation as a successor, so back's values die at the call (run)
+windows-x86_64	native_win64_eh_exercise	liveness: an invoke's call does not cross what its catchret continuation reads, so loopvar's phi copies after the call end %i and %j there (run)
+windows-x86_64	native_win64_eh_exercise	state numbering: an invoke's call has the state after its own (run)
+windows-x86_64	native_win64_eh_exercise	try map: a try lists one handler fewer than it has (run)
+windows-x86_64	native_win64_eh_exercise	unwind data: a funclet has no row of the function table (run)
+windows-x86_64	selfhost_lower_cast_exercise	a failed cast's place keeps / on a Windows host
+windows-x86_64	selfhost_macros_exercise	Win32 file errors discard the system message
+windows-x86_64	selfhost_pipeline_exercise	a UNC share is not a root
+windows-x86_64	selfhost_samples_exercise	Crystal::IYI_UNSAFE_MODULES is not defined
+windows-x86_64	selfhost_samples_exercise	a StaticArray sized by a constant is refused
+windows-x86_64	selfhost_samples_exercise	a proc pointer's expansion is not lowered
+windows-x86_64	selfhost_samples_exercise	the import libraries the prelude's LibC names for the MSVC link are refused as a link line
+windows-x86_64	selfhost_stage_one_exercise	another Windows triple is taken for this host's target

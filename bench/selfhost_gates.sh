@@ -251,6 +251,8 @@ fi
 
 LOGDIR="${SELFHOST_GATE_LOGS:-$(mktemp -d)}"
 mkdir -p "$LOGDIR"
+# A reused log directory must not contribute proofs from an earlier run.
+rm -f "$LOGDIR"/*.proofs.tsv || { echo "FAIL: cannot clear old proof ledgers in $LOGDIR" >&2; exit 1; }
 cd "$REPO"
 . "$REPO/bench/lib/host.sh" || exit 1
 require_test_host || exit 1
@@ -352,11 +354,21 @@ open(sys.argv[1], "a").write("%s %d\n" % (sys.argv[2], peak))
 sys.exit(rc)' "$STATE/peaks" "$name" "$@"
 }
 
+# Print caught and deferred counts only when this run left a proof elsewhere.
+proof_counts() {
+  awk -F '\t' '
+    $3 == "caught" { caught++ }
+    $3 == "deferred" { deferred++; target = $5 }
+    END {
+      if (deferred) printf "  proofs: %d caught here, %d left to %s\n", caught, deferred, target
+    }' "$@"
+}
+
 # run_gate <checkout> <gate>: one gate in the checkout it is given. Its verdict
 # line and its log are printed when it ends, and "<gate> <exit status>" is
 # recorded. With lanes, mkdir is the lock that keeps one gate's lines together.
 run_gate() {
-  local tree="$1" name="$2" script gate log rc started elapsed limited
+  local tree="$1" name="$2" script gate log ledger rc started elapsed limited defer
   # The script, named apart from `bench/` for scripts/ci_plan.py, as the known
   # list's check above. Its path in the checkout is kept in `gate`, the
   # variable the two globs at the top bind: bench/gates_reachable.py takes a
@@ -365,15 +377,38 @@ run_gate() {
   script="$name.sh"
   gate="$tree/bench/$script"
   log="$LOGDIR/$name.log"
+  ledger="$LOGDIR/$name.proofs.tsv"
+  # The gates a change reaches prove every mutation on this host, whatever
+  # host the rest of the run leaves proofs to: scripts/ci_plan.py names them
+  # in MUTATION_PROVE_HERE, because a changed gate is where a new proof runs
+  # for the first time.
+  defer="${MUTATION_DEFER_TO:-}"
+  case " ${MUTATION_PROVE_HERE:-} " in *" $name "*) defer="" ;; esac
   started=$SECONDS
-  measured bash "$gate" > "$log" 2>&1
-  rc=$?
+  if rm -f "$ledger"; then
+    MUTATION_DEFER_TO="$defer" MUTATION_GATE="$name" MUTATION_LEDGER="$ledger" measured bash "$gate" > "$log" 2>&1
+    rc=$?
+    # The gate's end, with its exit status. bench/proof_ledger.py reads it to
+    # tell a proof the proving host's gate passed without (the other host's
+    # own) from one a failed or unfinished gate never reached.
+    printf '%s\t%s\tended\t%s\t-\n' "$HOST_ID" "$name" "$rc" >> "$ledger"
+  else
+    echo "FAIL: cannot clear proof ledger $ledger" > "$log"
+    rc=1
+  fi
   elapsed=$((SECONDS - started))
   limited="$(grep -c '^host-limited:' "$log" || true)"
   if [ "$LANES" -gt 1 ]; then
     until mkdir "$STATE/printing" 2>/dev/null; do sleep 1; done
   fi
   printf '%-44s exit=%s host-limited=%s seconds=%s\n' "$name" "$rc" "$limited" "$elapsed"
+  [ ! -f "$ledger" ] || proof_counts "$ledger"
+  if [ -n "${MUTATION_DEFER_TO:-}" ] && [ -z "$defer" ]; then
+    echo "  proofs: every proof here, because the change reaches this gate"
+  elif [ "$rc" -ne 0 ] && [ -f "$ledger" ] && grep -q "$(printf '\tdeferred\t')" "$ledger"; then
+    echo "  this gate failed with proofs left to another host. A check that reads what a proof's check leaves"
+    echo "  behind (a marker file, a log) has to ask mutation_ran first: bench/lib/mutation.sh"
+  fi
   [ -n "${CI:-}" ] && printf '::group::%s (%s)\n' "$name" "$HOST_ID"
   cat "$log"
   [ -n "${CI:-}" ] && echo '::endgroup::'
@@ -558,6 +593,13 @@ echo
 echo "== 2. Verdicts"
 passed_count=$(( ran - ${#failed[@]} - ${#known[@]} ))
 echo "  $passed_count/$ran gates passed"
+proof_ledgers=()
+for name in "${names[@]}"; do
+  [ ! -f "$LOGDIR/$name.proofs.tsv" ] || proof_ledgers+=("$LOGDIR/$name.proofs.tsv")
+done
+if [ "${#proof_ledgers[@]}" -gt 0 ]; then
+  proof_counts "${proof_ledgers[@]}"
+fi
 if [ "${#known[@]}" -gt 0 ]; then
   for line in "${known[@]}"; do
     echo "  known on $HOST_ID (bench/selfhost_gates.known): $line"

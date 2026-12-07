@@ -15,6 +15,20 @@
 
 ### Added
 
+- **Pull requests leave to Linux the self-host mutation proofs Linux can
+  run.** The darwin and Windows gates still run their checks and the proofs
+  listed for their host in `bench/selfhost_gates.hostproofs`. Their ledgers
+  record each proof left to Linux, and a job fails if Linux did not catch
+  it, or if a host ran a proof Linux never saw that the list does not name.
+  The plan job decides from the change (`scripts/ci_plan.py`, `proof_plan`):
+  a host proves everything when the change touches its own jobs or source
+  whose path names its platform; a gate proves everything on every host
+  when a bench file it reads changed; and every host proves everything when
+  the change touches what runs or checks the proofs, or a bench file whose
+  reader the plan cannot name. A dispatched branch follows the same rules
+  unless `every_proof_on_every_host` is set. Pushes, the nightly run and a
+  dispatched run of the default branch prove everything on every host.
+
 - **The self-hosted compiler lowers checked multiplication of signed and
   unsigned integers.** It follows the hosted compiler's overflow checks and
   allows a negative result at the signed minimum; constant operands fold as

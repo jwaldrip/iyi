@@ -78,7 +78,28 @@ body_mutation_check() {
 }
 
 
+# A clean baseline runs before every proof, on unmodified sources, and nearly
+# every callback begins by building the typed dump. That build would produce
+# the tool this gate built at its start, so the baseline's compiler hands that
+# tool over instead of building it again: one hosted build per proof where
+# there were two. Any other command a callback gives the compiler still runs,
+# and under the mutation the callback builds the mutant as before.
+BODY_HOSTED="$IYI"
+body_clean_compiler() {
+  if [ "$#" -eq 4 ] && [ "$1" = build ] && [ "$2" = -o ] &&
+     [ "$3" = "$(native_path "$MUT_TD")" ] &&
+     [ "$4" = "$REPO_NATIVE/src/compiler/tools/typed_dump.iyi" ]; then
+    cp "$TYPED" "$MUT_TD"
+    return $?
+  fi
+  "$BODY_HOSTED" "$@"
+}
+
 # Mutation callbacks are only evidence after their clean assertion passes.
+# The clean assertion is this host's own check of unmodified sources, so it
+# runs on every host, also where the proof after it is left to another host:
+# upstream's Windows runs of 2026-12-04 and 2026-12-05 failed at a clean
+# baseline that Linux passed.
 body_prove() {
   local prover="$1"
   shift
@@ -91,7 +112,7 @@ body_prove() {
   while [ "$#" -gt 0 ] && [ "$1" != "--" ]; do prefix+=("$1"); shift; done
   [ "$#" -gt 1 ] || { echo "INVALID PROOF: missing callback" >&9; return 1; }
   shift
-  if ! ( "$@" ) > "$WORK/body_baseline.log" 2>&1; then
+  if ! ( IYI=body_clean_compiler; "$@" ) > "$WORK/body_baseline.log" 2>&1; then
     echo "INVALID PROOF: clean baseline failed for ${original[0]}" >&9
     cat "$WORK/body_baseline.log" >&9
     return 1
