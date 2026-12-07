@@ -1302,9 +1302,16 @@ if [ "$STAGE1_FLOOR" = run ]; then
   prove_test_mutation "test selection omitted" "$RUNNER" \
     '    environment["IYI_TEST_RUN"] = only if only' '    nil' \
     -- check_test_mutant run_good "$WORK/tests" --run good runs/r_cases_test.iyi
-  prove_test_mutation "test death sentence omitted" "$RUNNER" \
-    '      evidence += sentence + "\n"' '      evidence += ""' \
-    -- check_test_mutant walk_abs "$WORK/tests" "$WORK/tests/mixed"
+  # On Windows the runtime's own fault handler prints the memory fault and ends the program with status 1
+  # (prelude.iyi, __iyi_win_fault_exit), so the mixed walk hands the test command no status its death
+  # sentence names and this mutant changes nothing there. A POSIX host ends f_segv_test with the signal.
+  if [ "$HOST_OS" != windows ]; then
+    prove_test_mutation "test death sentence omitted" "$RUNNER" \
+      '      evidence += sentence + "\n"' '      evidence += ""' \
+      -- check_test_mutant walk_abs "$WORK/tests" "$WORK/tests/mixed"
+  else
+    host_limited "no fixture ends a test with a status the death sentence names on Windows"
+  fi
   prove_test_mutation "nilable type answered false" "$REPO/src/compiler/macros/methods.iyi" \
     '          return BoolLiteral.new(answer) unless answer.nil?' '          return BoolLiteral.new(false) unless answer.nil?' \
     -- check_test_mutant bench "$WORK/tests" "$REPO/bench/std_bool_test.iyi" "$REPO/bench/std_box_test.iyi" \
