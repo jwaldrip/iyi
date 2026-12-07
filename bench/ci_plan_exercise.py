@@ -28,6 +28,7 @@ self-host job must run the shards of the count the driver deals, and
 shard. A deal that drops a gate or puts one in two is refused by the same
 check. It runs no gate.
 """
+import copy
 import importlib.util
 import json
 import os
@@ -35,6 +36,8 @@ import re
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.parse
 from collections import Counter
 from pathlib import Path
 
@@ -1010,6 +1013,531 @@ for value in ("x", "1.5", "-1"):
                              encoding="utf-8", env={**os.environ, "SELFHOST_LANE_MEMORY_MB": value})
     check(f"SELFHOST_LANE_MEMORY_MB={value} is refused by name, with exit 2",
           refused.returncode == 2 and f"SELFHOST_LANE_MEMORY_MB={value}" in refused.stderr, refused.stdout + refused.stderr)
+
+print("== remembered passes, using captured jobs and a temporary Git graph")
+captured = json.loads((ROOT / "bench" / "ci_plan_cases" / "history.json").read_text(encoding="utf-8"))
+old_id, middle_id, recent_id = "47647896404", "47661457265", "47777583704"
+repository_id = captured["runs"][middle_id]["repository"]["id"]
+head_repository_id = captured["runs"][middle_id]["head_repository"]["id"]
+head_ref = captured["runs"][middle_id]["head_branch"]
+pass_config = {"darwin_runner": '"macos-15"', "darwin_debug_runner": '"macos-15"',
+               "selfhost_lanes": "2", "selfhost_lanes_darwin": "1"}
+pass_baseline = planner.close_over_needs(actual_jobs, {"selfhost", "selfhost-darwin"})
+
+
+class FixtureGit:
+    def __init__(self, directory):
+        self.directory = Path(directory)
+        self.env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1",
+                        GIT_AUTHOR_NAME="fixture", GIT_AUTHOR_EMAIL="fixture@example.invalid",
+                        GIT_COMMITTER_NAME="fixture", GIT_COMMITTER_EMAIL="fixture@example.invalid",
+                        GIT_AUTHOR_DATE="2026-12-01T00:00:00Z", GIT_COMMITTER_DATE="2026-12-01T00:00:00Z")
+        self.merges, self.trees, self.checked_out = {}, {}, None
+        self.run("init", "-q")
+
+    def run(self, *args, data=None):
+        command = ["git", "-C", str(self.directory), *args]
+        return subprocess.run(command, input=data, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              env=self.env, check=True).stdout.decode("ascii").strip()
+
+    def commit(self, parent, changes):
+        self.checked_out = None
+        if parent:
+            self.run("read-tree", f"{parent}^{{tree}}")
+        for path, content in changes.items():
+            if content is None:
+                self.run("update-index", "--force-remove", "--", path)
+            else:
+                blob = self.run("hash-object", "-w", "--stdin", data=content.encode())
+                self.run("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}")
+        tree = self.run("write-tree")
+        args = ["commit-tree", tree]
+        if parent:
+            args += ["-p", parent]
+        return self.run(*args, "-m", "fixture")
+
+    def merge(self, base, head):
+        if (base, head) not in self.merges:
+            tree = self.run("merge-tree", "--write-tree", base, head)
+            commit = self.run("commit-tree", tree, "-p", base, "-p", head, "-m", "fixture merge")
+            self.merges[base, head], self.trees[commit] = commit, tree
+        return self.merges[base, head]
+
+    def checkout(self, commit):
+        if self.checked_out != commit:
+            self.run("update-ref", "HEAD", commit)
+            self.run("read-tree", "--reset", "-u", commit)
+            self.checked_out = commit
+
+    def tree(self, commit):
+        if commit not in self.trees:
+            self.trees[commit] = self.run("rev-parse", f"{commit}^{{tree}}")
+        return self.trees[commit]
+
+
+class FakeHistory:
+    """The recorded pages with synthetic heads and injected v1 log records."""
+
+    def __init__(self, git, base, heads, current_head, current_merge, included=(middle_id,)):
+        self.git, self.base, self.heads = git, base, heads
+        self.current_head, self.current_merge = current_head, current_merge
+        self.included = list(included)
+        self.runs = copy.deepcopy(captured["runs"])
+        self.pages = copy.deepcopy(captured["jobs"])
+        self.logs = {}
+        self.faults = {}
+        self.headers = {"X-RateLimit-Remaining": "900"}
+        self.urls = []
+        self.current = copy.deepcopy(self.runs["47876116532"])
+        self.current.update(id=999999, run_number=9999, run_attempt=1, event="pull_request",
+                            status="in_progress", created_at="2026-12-07T12:00:00Z",
+                            head_branch=head_ref, head_sha=current_head,
+                            repository={"id": repository_id}, head_repository={"id": head_repository_id})
+        self.context = {"repository": "iyilang/iyi", "repository_id": repository_id,
+                        "workflow_path": planner.PASS_PATH, "event_name": "pull_request",
+                        "ref": "refs/pull/309/merge", "sha": current_merge,
+                        "run_id": self.current["id"], "run_number": self.current["run_number"], "run_attempt": 1}
+        self.event = {"action": "synchronize", "number": 309, "before": heads[recent_id],
+                      "after": current_head, "repository": {"id": repository_id, "full_name": "iyilang/iyi"},
+                      "pull_request": {"number": 309,
+                                       "base": {"ref": "master", "sha": base, "repo": {"id": repository_id}},
+                                       "head": {"sha": current_head, "ref": head_ref,
+                                                "repo": {"id": head_repository_id}}}}
+        for rid, head in heads.items():
+            run = self.runs[rid]
+            run.update(head_sha=head, head_branch=head_ref, repository={"id": repository_id},
+                       head_repository={"id": head_repository_id})
+            for page in self.pages[rid]:
+                for row in page["jobs"]:
+                    row["head_sha"] = head
+            source_merge = git.merge(base, head)
+            record = {"repository_id": repository_id, "workflow_path": planner.PASS_PATH,
+                      "run_id": int(rid), "run_attempt": 1, "event": "pull_request", "pr_number": 309,
+                      "merge_ref": "refs/pull/309/merge", "head_repository_id": head_repository_id,
+                      "head_ref": head_ref, "base_ref": "master", "base_sha": base, "head_sha": head,
+                      "merge_sha": source_merge, "tree_sha": git.tree(source_merge), **pass_config}
+            historical = "\n".join(captured["log_lines"][rid])
+            self.logs[rid] = (historical + "\n2026-12-07T09:00:00.0000000Z "
+                              + planner.encode_pass_record(record) + "\n").encode()
+
+    def plan_row(self, rid):
+        title = planner.job_title("plan", actual_jobs)
+        return next(row for page in self.pages[rid] for row in page["jobs"] if row["name"] == title)
+
+    def job(self, rid, job_id):
+        return next(row for page in self.pages[rid] for row in page["jobs"] if row["id"] == job_id)
+
+    def record(self, rid):
+        return planner.parse_pass_record(self.logs[rid])
+
+    def set_record(self, rid, record):
+        self.logs[rid] = (planner.encode_pass_record(record) + "\n").encode()
+
+    def skipped_recent(self):
+        # GitHub's captured matrix template is skipped; this row and the
+        # completed run status are injected to represent a carry in the middle.
+        template = next(row for page in captured["jobs"]["47648600709"] for row in page["jobs"]
+                        if "${{ matrix.shard }}" in row["name"] and row["conclusion"] == "skipped")
+        template = copy.deepcopy(template)
+        template.update(id=199999, run_id=int(recent_id), run_attempt=1, head_sha=self.heads[recent_id],
+                        name=planner.job_title("selfhost", actual_jobs))
+        self.pages[recent_id] = [{"total_count": 2, "jobs": [self.plan_row(recent_id), template]}]
+        self.runs[recent_id]["status"] = "completed"
+        self.runs[recent_id]["conclusion"] = "cancelled"
+
+    def get(self, url, timeout, limit):
+        self.urls.append(url)
+        parsed = urllib.parse.urlsplit(url)
+        path = parsed.path
+        query = urllib.parse.parse_qs(parsed.query)
+        fault = next((value for key, value in self.faults.items() if key in url), None)
+        if isinstance(fault, int):
+            raise urllib.error.HTTPError(url, fault, "fixture", {}, None)
+        if fault == "timeout":
+            raise TimeoutError("fixture")
+        if path.endswith(f"/runs/{self.current['id']}"):
+            data = self.current
+        elif "/workflows/" in path and path.endswith("/runs"):
+            runs = [self.runs[rid] for rid in self.included]
+            data = {"total_count": len(runs), "workflow_runs": runs}
+        elif "/attempts/1/jobs" in path:
+            rid = path.split("/runs/")[1].split("/")[0]
+            page = int(query.get("page", ["1"])[0]) - 1
+            data = self.pages[rid][page]
+        elif "/jobs/" in path and path.endswith("/logs"):
+            job_id = int(path.split("/jobs/")[1].split("/")[0])
+            rid = next(rid for rid in self.heads if self.plan_row(rid)["id"] == job_id)
+            return self.logs[rid], self.headers
+        else:
+            raise AssertionError(f"unexpected fixture URL {url}")
+        return json.dumps(data, separators=(",", ":")).encode(), self.headers
+
+    def lookup(self, baseline=pass_baseline, remaining=900, **kwargs):
+        self.git.checkout(self.current_merge)
+        return planner.remembered_passes(baseline, actual_jobs, real_bench, self.event, self.context,
+                                         pass_config, self, remaining, directory=self.git.directory, **kwargs)
+
+
+with tempfile.TemporaryDirectory() as directory:
+    git = FixtureGit(directory)
+    base = git.commit(None, {".github/workflows/iyi.yml": "trusted workflow\n",
+                             "scripts/ci_plan.py": "trusted planner\n", "README.md": "base\n"})
+    head0 = git.commit(base, {"one.md": "old\n"})
+    head1 = git.commit(head0, {"two.md": "middle\n"})
+    head2 = git.commit(head1, {"three.md": "recent\n"})
+    head3 = git.commit(head2, {"four.md": "current\n"})
+    heads = {old_id: head0, middle_id: head1, recent_id: head2}
+    merge = git.merge(base, head3)
+
+    def fixture(included=(middle_id,)):
+        return FakeHistory(git, base, heads, head3, merge, included)
+
+    fake = fixture()
+    out = fake.lookup()
+    leg5, leg3, darwin8 = (out["units"][name] for name in
+                           ("selfhost[5/9]", "selfhost[3/9]", "selfhost-darwin[8/9]"))
+    check("a successful Linux leg in a cancelled run keeps its original evidence",
+          leg5.get("run_id") == int(middle_id) and leg5.get("head_sha") == head1
+          and leg5["jobs"][0]["id"] == 146178145447 and out["requests"] == 5, out)
+    check("a newer failure forces its leg to run", leg3.get("reason") == "newer-failure"
+          and leg3.get("run_id") == int(middle_id), leg3)
+    check("a cancelled Darwin leg never earns a pass", "reason" in darwin8, darwin8)
+    check("the 101-job source reads both captured pages",
+          any("page=2" in url for url in fake.urls) and out["requests"] == 5, fake.urls)
+    check("every unit is accounted for without changing baseline selection",
+          set(out["units"]) == planner.proof_units(pass_baseline), out["units"])
+
+    check("a Darwin build earns credit on the recorded runner",
+          out["units"]["darwin-build"].get("run_id") == int(middle_id), out["units"]["darwin-build"])
+    fake = fixture()
+    fake.set_record(middle_id, {**fake.record(middle_id), "darwin_runner": '["other-runner"]'})
+    out = fake.lookup()
+    check("a different Darwin runner prevents its credit",
+          "reason" in out["units"]["darwin-build"], out["units"]["darwin-build"])
+
+    fake = fixture()
+    atomic = {"stale-rg3", "lsp-positions", "std-siblings"}
+    out = fake.lookup(baseline=atomic)
+    check("each atomic matrix needs every captured tuple from one source",
+          all(out["units"][name].get("run_id") == int(middle_id) for name in atomic)
+          and [len(out["units"][name]["jobs"]) for name in ("stale-rg3", "lsp-positions", "std-siblings")] == [8, 5, 4],
+          out)
+    fake = fixture()
+    rg3 = next(row for page in fake.pages[middle_id] for row in page["jobs"] if row["name"].startswith("RG3 "))
+    rg3["conclusion"] = "skipped"
+    out = fake.lookup(baseline={"stale-rg3"})
+    check("one skipped matrix tuple prevents an atomic credit", "reason" in out["units"]["stale-rg3"], out)
+
+    fake = fixture((recent_id, middle_id))
+    fake.skipped_recent()
+    out = fake.lookup()
+    check("a skipped carry resolves to the older real success",
+          out["units"]["selfhost[5/9]"].get("run_id") == int(middle_id), out)
+    fake.current["created_at"] = "2026-12-13T16:00:00Z"
+    out = fake.lookup()
+    check("a carry never refreshes the original pass's seven-day age",
+          "reason" in out["units"]["selfhost[5/9]"], out)
+
+    fake = fixture((middle_id, old_id))
+    old = fake.job(old_id, 146090151814)
+    old.update(status="completed", conclusion="success",
+               started_at="2026-12-06T13:00:00Z", completed_at="2026-12-06T13:30:00Z")
+    for page in fake.pages[old_id]:
+        for row in page["jobs"]:
+            if "${{ matrix." in row["name"] and not row["steps"]:
+                row["conclusion"] = "skipped"
+    out = fake.lookup()
+    check("a newer failed leg wins over an injected older success",
+          out["units"]["selfhost[3/9]"].get("reason") == "newer-failure"
+          and out["units"]["selfhost[3/9]"].get("run_id") == int(middle_id), out)
+
+    record = fake.record(middle_id)
+    encoded = planner.encode_pass_record(record)
+    check("the bounded record round trips with timestamp and ANSI framing",
+          planner.parse_pass_record(("\x1b[32m2026-12-07T09:00:00Z " + encoded + "\x1b[0m\n").encode()) == record)
+    for label, log in [("duplicate", (encoded + "\n" + encoded).encode()),
+                       ("absent", b"no record\n"), ("invalid JSON", b"CI_PASS_SOURCE_V1={\n"),
+                       ("duplicate JSON key", b'CI_PASS_SOURCE_V1={"x":1,"x":2}\n'),
+                       ("oversize", ("CI_PASS_SOURCE_V1=" + "x" * 2048).encode()),
+                       ("invalid UTF-8", b"\xff")]:
+        try:
+            planner.parse_pass_record(log)
+            accepted = True
+        except planner.PassError:
+            accepted = False
+        check(f"record codec rejects {label}", not accepted)
+
+    class FakeLogResponse:
+        headers = {}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self, limit):
+            return b"fixture log"
+
+    observed = {}
+
+    class FakeOpener:
+        def __init__(self, handler):
+            self.handler = handler
+
+        def open(self, request, timeout):
+            redirected = self.handler.redirect_request(request, None, 302, "found", {},
+                                                       "https://storage.example.invalid/log")
+            observed["api_token"] = request.has_header("Authorization")
+            observed["redirect_token"] = redirected.has_header("Authorization")
+            observed["timeout"] = timeout
+            self.handler.headers = {"X-RateLimit-Remaining": "900"}
+            return FakeLogResponse()
+
+    original_opener = planner.urllib.request.build_opener
+    planner.urllib.request.build_opener = lambda handler: FakeOpener(handler)
+    try:
+        body, headers = planner.PassTransport("fixture-token").get("https://api.github.com/log", 4, 100)
+    finally:
+        planner.urllib.request.build_opener = original_opener
+    check("a signed log redirect never receives the GitHub token",
+          observed == {"api_token": True, "redirect_token": False, "timeout": 4}
+          and body == b"fixture log" and headers["X-RateLimit-Remaining"] == "900", observed)
+
+    def refused(label, mutate, expected=None):
+        fake = fixture()
+        mutate(fake)
+        out = fake.lookup()
+        unit = out["units"]["selfhost[5/9]"]
+        check(label, "reason" in unit and (expected is None or out["stop_reason"] == expected), out)
+        return fake, out
+
+    refused("a foreign PR with matching branch and repository cannot supply a pass",
+            lambda f: f.set_record(middle_id, {**f.record(middle_id), "pr_number": 310,
+                                              "merge_ref": "refs/pull/310/merge"}))
+    refused("a foreign repository cannot supply a pass",
+            lambda f: f.runs[middle_id].update(repository={"id": repository_id + 1}))
+    refused("a foreign head repository cannot supply a pass",
+            lambda f: f.runs[middle_id].update(head_repository={"id": head_repository_id + 1}))
+    refused("a different workflow ID cannot supply a pass",
+            lambda f: f.runs[middle_id].update(workflow_id=f.current["workflow_id"] + 1))
+    refused("a different workflow path cannot supply a pass",
+            lambda f: f.runs[middle_id].update(path=".github/workflows/other.yml"))
+    refused("a different base ref cannot supply a pass",
+            lambda f: f.logs.update({middle_id: f.logs[middle_id].replace(b'"base_ref":"master"',
+                                                                          b'"base_ref":"other"')}))
+    refused("a same-head execution cannot supply a pass",
+            lambda f: f.runs[middle_id].update(head_sha=head3))
+    refused("a nonancestor head cannot supply a pass",
+            lambda f: f.runs[middle_id].update(head_sha=git.commit(base, {"other.md": "other\n"})))
+    refused("a source older than seven days cannot supply a pass",
+            lambda f: f.runs[middle_id].update(created_at="2026-11-29T12:00:00Z"))
+    refused("a rerun attempt cannot supply a pass",
+            lambda f: f.runs[middle_id].update(run_attempt=2))
+    refused("a success completed after the cutoff cannot supply a pass",
+            lambda f: f.job(middle_id, 146178145447).update(completed_at="2026-12-07T12:00:00Z"))
+    refused("a changed Linux lane count prevents its credit",
+            lambda f: f.set_record(middle_id, {**f.record(middle_id), "selfhost_lanes": "4"}))
+    refused("an unknown job name blocks older evidence",
+            lambda f: f.pages[middle_id][0]["jobs"][1].update(name="unexpected matrix tuple"),
+            "unknown-or-duplicate-job")
+    refused("a duplicate job identity blocks older evidence",
+            lambda f: f.pages[middle_id][0]["jobs"][1].update(id=f.pages[middle_id][0]["jobs"][0]["id"]),
+            "job-identity")
+    refused("a missing 101st job page blocks older evidence",
+            lambda f: f.faults.update({"page=2": 404}), "http-404")
+    refused("a missing plan log blocks older evidence",
+            lambda f: f.faults.update({"/logs": 404}), "http-404")
+    fake, out = refused("a failed plan job cannot attest its record",
+                        lambda f: f.plan_row(middle_id).update(conclusion="failure"), "plan-not-successful")
+    check("a failed plan job's log is never fetched", not any("/logs" in url for url in fake.urls), fake.urls)
+    refused("a log without a record blocks older evidence",
+            lambda f: f.logs.update({middle_id: b"ordinary log only\n"}), "record-count-or-size")
+    refused("a malformed plan record blocks older evidence",
+            lambda f: f.logs.update({middle_id: b"CI_PASS_SOURCE_V1={\n"}), "record-json")
+    refused("a duplicate plan record blocks older evidence",
+            lambda f: f.logs.update({middle_id: f.logs[middle_id] + f.logs[middle_id]}), "record-count-or-size")
+    refused("a forged source tree cannot supply a pass",
+            lambda f: f.set_record(middle_id, {**f.record(middle_id), "tree_sha": "f" * 40}),
+            "source-merge-parents")
+    refused("a merge with wrong parents cannot supply a pass",
+            lambda f: f.set_record(middle_id, {**f.record(middle_id), "merge_sha": merge}),
+            "source-merge-parents")
+    for fault in (401, 403, 429, "timeout"):
+        refused(f"history failure {fault} discards credits",
+                lambda f, fault=fault: f.faults.update({"/attempts/1/jobs": fault}))
+    fake = fixture()
+    out = fake.lookup(request_budget=4)
+    check("the exact request budget fails wide", out["requests"] == 4
+          and out["stop_reason"] == "request-budget"
+          and all("reason" in unit for unit in out["units"].values()), out)
+    for fault in (403, 429, "timeout", "budget"):
+        fake = fixture((recent_id, middle_id))
+        plan_row = fake.plan_row(recent_id)
+        success = fake.job(recent_id, 146489420260)
+        fake.pages[recent_id] = [{"total_count": 2, "jobs": [plan_row, success]}]
+        fake.runs[recent_id].update(status="completed", conclusion="cancelled")
+        if fault != "budget":
+            fake.faults[f"/runs/{middle_id}/attempts/1/jobs"] = fault
+        out = fake.lookup(request_budget=4 if fault == "budget" else 14)
+        check(f"{fault} after a tentative credit discards it",
+              all("reason" in unit for unit in out["units"].values())
+              and out["units"]["selfhost[5/9]"].get("reason") != "newer-failure", out)
+    for remaining in (None, 100):
+        fake = fixture()
+        out = fake.lookup(remaining=remaining)
+        check(f"baseline quota {remaining} spends no history requests",
+              out["requests"] == 0 and out["stop_reason"] == "rate-reserve", out)
+    fake = fixture()
+    fake.headers = {}
+    out = fake.lookup()
+    check("unknown response quota discards tentative reuse",
+          out["stop_reason"] == "rate-unknown" and out["requests"] == 1, out)
+    fake = fixture()
+    fake.headers["Retry-After"] = "20"
+    out = fake.lookup()
+    check("a Retry-After throttle discards tentative reuse", out["stop_reason"] == "retry-after", out)
+    fake = fixture()
+    fake.event["action"] = "opened"
+    out = fake.lookup()
+    check("an ineligible event spends no history budget", out["requests"] == 0
+          and out["stop_reason"] == "ineligible-event", out)
+    opened = planner.pass_record(fake.event, fake.context, pass_config, git.directory)
+    check("an opened pull request can record its own checkout", opened["merge_sha"] == merge)
+    fake = fixture()
+    fake.event["before"] = git.commit(base, {"unrelated.md": "unrelated\n"})
+    out = fake.lookup()
+    check("a rewind or unrelated before SHA spends no history requests",
+          out["requests"] == 0 and out["stop_reason"] == "non-forward-push", out)
+    fake = fixture()
+    fake.event["before"] = head3
+    out = fake.lookup()
+    check("a non-forward push spends no history budget", out["requests"] == 0
+          and out["stop_reason"] == "missing-forward-push", out)
+    fake = fixture()
+    fake.context["run_attempt"] = 2
+    out = fake.lookup()
+    check("a rerun spends no history budget", out["requests"] == 0
+          and out["stop_reason"] == "ineligible-event", out)
+
+    fake = fixture()
+    source = fake.record(middle_id)
+    source["merge_sha"] = "a" * 40
+    fake.set_record(middle_id, source)
+    out = fake.lookup()
+    check("a missing merge object is rebuilt from the recorded base and head",
+          out["units"]["selfhost[5/9]"].get("run_id") == int(middle_id), out)
+
+    bad_head = git.commit(head1, {"scripts/ci_plan.py": "untrusted planner\n"})
+    clean_head = git.commit(bad_head, {"scripts/ci_plan.py": "trusted planner\n"})
+    fixed_head = git.commit(clean_head, {"later.md": "later\n"})
+    bad_merge = git.merge(base, fixed_head)
+    fake = fixture()
+    fake.current_head, fake.current_merge = fixed_head, bad_merge
+    fake.context["sha"] = bad_merge
+    fake.event["before"], fake.event["after"] = clean_head, fixed_head
+    fake.event["pull_request"]["head"]["sha"] = fixed_head
+    fake.current["head_sha"] = fixed_head
+    fake.runs[middle_id]["head_sha"] = bad_head
+    out = fake.lookup()
+    check("a malicious old planner is rejected before its fabricated clean log",
+          out["stop_reason"] == "protected-change" and out["requests"] == 2
+          and not any("/jobs" in url for url in fake.urls), out)
+
+    advanced = git.commit(base, {".github/workflows/iyi.yml": "changed upstream workflow\n"})
+    advanced_merge = git.merge(advanced, head3)
+    fake = fixture()
+    fake.current_merge = advanced_merge
+    fake.context["sha"] = advanced_merge
+    fake.event["pull_request"]["base"]["sha"] = advanced
+    out = fake.lookup()
+    check("a protected master change refuses reuse before any history request",
+          out["stop_reason"] == "protected-change" and out["requests"] == 0, out)
+
+    advanced = git.commit(base, {"src/compiler/base_change.iyi": "changed upstream\n"})
+    advanced_merge = git.merge(advanced, head3)
+    fake = fixture()
+    fake.current_merge = advanced_merge
+    fake.context["sha"] = advanced_merge
+    fake.event["pull_request"]["base"]["sha"] = advanced
+    out = fake.lookup()
+    check("a base-only input change reaches and invalidates every self-host leg",
+          "reason" in out["units"]["selfhost[5/9]"], out)
+
+    with_old = git.commit(head1, {"bench/removed_reader.sh": "read\n"})
+    without_old = git.commit(with_old, {"bench/removed_reader.sh": None})
+    deleted_merge = git.merge(base, without_old)
+    fake = fixture()
+    fake.current_merge = deleted_merge
+    fake.context["sha"] = deleted_merge
+    fake.event["before"], fake.event["after"] = with_old, without_old
+    fake.event["pull_request"]["head"]["sha"] = without_old
+    fake.current["head_sha"] = without_old
+    fake.runs[middle_id]["head_sha"] = with_old
+    for page in fake.pages[middle_id]:
+        for row in page["jobs"]:
+            row["head_sha"] = with_old
+    old_merge = git.merge(base, with_old)
+    fake.set_record(middle_id, {**fake.record(middle_id), "head_sha": with_old,
+                                "merge_sha": old_merge, "tree_sha": git.tree(old_merge)})
+    out = fake.lookup()
+    check("an unresolved deleted direct bench reader blocks reuse",
+          out["stop_reason"] == "deleted-bench-reach", out)
+
+    renamed = git.commit(with_old, {"bench/removed_reader.sh": None, "bench/renamed_reader.sh": "read\n"})
+    diff = planner.PassGit(git.directory, planner.time.monotonic() + 20).changed(git.tree(with_old), git.tree(renamed))
+    check("a rename contributes both the deleted and added names",
+          set(diff) == {("D", "bench/removed_reader.sh"), ("A", "bench/renamed_reader.sh")}, diff)
+
+    old_base = git.commit(base, {"src/compiler/backmerge.iyi": "original\n"})
+    old_head = git.commit(old_base, {"feature.md": "feature\n"})
+    new_base = git.commit(old_base, {"src/compiler/backmerge.iyi": "upstream\n"})
+    backmerged = git.merge(old_head, new_base)
+    restored = git.commit(backmerged, {"src/compiler/backmerge.iyi": "original\n"})
+    old_merge = git.merge(old_base, old_head)
+    restored_merge = git.merge(new_base, restored)
+    fake = fixture()
+    fake.current_merge = restored_merge
+    fake.context["sha"] = restored_merge
+    fake.event["before"], fake.event["after"] = backmerged, restored
+    fake.event["pull_request"]["head"]["sha"] = restored
+    fake.event["pull_request"]["base"]["sha"] = new_base
+    fake.current["head_sha"] = restored
+    fake.runs[middle_id]["head_sha"] = old_head
+    for page in fake.pages[middle_id]:
+        for row in page["jobs"]:
+            row["head_sha"] = old_head
+    fake.set_record(middle_id, {**fake.record(middle_id), "base_sha": old_base, "head_sha": old_head,
+                                "merge_sha": old_merge, "tree_sha": git.tree(old_merge)})
+    delta = planner.PassGit(git.directory, planner.time.monotonic() + 20).changed(
+        git.tree(old_merge), git.tree(restored_merge))
+    out = fake.lookup()
+    check("a master backmerge with a restored path compares the tested trees",
+          delta == [] and out["units"]["selfhost[5/9]"].get("run_id") == int(middle_id), (delta, out))
+
+    names, expected_names, templates = planner.pass_job_names(actual_jobs)
+    check("the workflow matrix map has eight RG3 legs and all nine legs per self-host",
+          len(expected_names["stale-rg3"]) == 8
+          and all(f"{host}[{shard}/9]" in expected_names for host in planner.SHARDED_PASSES
+                  for shard in range(1, 10)) and len(templates) == 8)
+    changed_jobs = copy.deepcopy(actual_jobs)
+    changed_jobs["stale-rg3"]["text"] = changed_jobs["stale-rg3"]["text"].replace(
+        'observe: ["0", "1"]', 'observe: ["0", "1", "2"]')
+    try:
+        planner.pass_job_names(changed_jobs)
+        axes_rejected = False
+    except planner.PassError:
+        axes_rejected = True
+    check("an unexpected matrix axis value is rejected", axes_rejected)
+    changed_jobs = copy.deepcopy(actual_jobs)
+    changed_jobs["stale-rg3"]["text"] = changed_jobs["stale-rg3"]["text"].replace(
+        '        observe: ["0", "1"]', '        observe: ["0", "1"]\n        include:\n          - target: other')
+    try:
+        planner.pass_job_names(changed_jobs)
+        clause_rejected = False
+    except planner.PassError:
+        clause_rejected = True
+    check("an unexpected matrix include is rejected", clause_rejected)
 
 print()
 if failures:

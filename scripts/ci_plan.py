@@ -56,10 +56,15 @@ JSON list, `jobs=`, when that is set.
 """
 import argparse
 import fnmatch
+import itertools
 import json
 import os
+import subprocess
 import re
 import sys
+import time
+import urllib.error
+import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -180,7 +185,19 @@ def parse_jobs(text):
     return jobs
 
 
-def pull_request_files(event_path, token, repository):
+def observe_rate(quota, headers):
+    """Keep the lowest trusted baseline rate remainder, or mark it unknown."""
+    if quota is None or quota.get("unknown"):
+        return
+    value = headers.get("X-RateLimit-Remaining")
+    if headers.get("Retry-After") is not None or value is None or not re.fullmatch(r"\d+", str(value)):
+        quota.update(unknown=True, remaining=None)
+    else:
+        value = int(value)
+        quota["remaining"] = min(quota.get("remaining", value), value)
+
+
+def pull_request_files(event_path, token, repository, quota=None):
     with open(event_path, encoding="utf-8") as f:
         number = json.load(f)["pull_request"]["number"]
     files = []
@@ -191,8 +208,19 @@ def pull_request_files(event_path, token, repository):
             "Authorization": f"Bearer {token}",
             "Accept": "application/vnd.github+json",
         })
-        with urllib.request.urlopen(request, timeout=30) as response:
-            batch = json.load(response)
+        try:
+            with urllib.request.urlopen(request, timeout=30) as response:
+                observe_rate(quota, response.headers)
+                batch = json.load(response)
+            if (not isinstance(batch, list) or any(
+                    not isinstance(entry, dict) or not isinstance(entry.get("filename"), str)
+                    or ("previous_filename" in entry and not isinstance(entry["previous_filename"], str))
+                    for entry in batch)):
+                raise ValueError("invalid pull request files page")
+        except (OSError, TypeError, ValueError):
+            if quota is not None:
+                quota.update(unknown=True, remaining=None)
+            raise
         files += [entry["filename"] for entry in batch]
         # A rename's old name was changed too: a moved gate still ran there.
         files += [entry["previous_filename"] for entry in batch if entry.get("previous_filename")]
@@ -366,7 +394,7 @@ def touches_ci(files):
     return any(f.startswith(".github/") or f == "scripts/ci_plan.py" for f in files)
 
 
-def base_workflow(event_path, token, repository):
+def base_workflow(event_path, token, repository, quota=None):
     """The workflow as the pull request's base commit has it, or None."""
     if not (event_path and token and repository):
         return None
@@ -382,8 +410,11 @@ def base_workflow(event_path, token, repository):
     })
     try:
         with urllib.request.urlopen(request, timeout=30) as response:
+            observe_rate(quota, response.headers)
             return response.read().decode("utf-8")
-    except OSError:
+    except (OSError, UnicodeDecodeError):
+        if quota is not None:
+            quota.update(unknown=True, remaining=None)
         return None
 
 
@@ -399,7 +430,7 @@ def changed_ci_jobs(jobs, base_text):
             if name not in NOT_PLANNED and (name not in base or code(base[name]["text"]) != code(job["text"]))}
 
 
-def plan(jobs, event, ref, files, bench, ci_jobs=None):
+def plan(jobs, event, ref, files, bench, ci_jobs=None, reach=None):
     """The selected job ids and the reason, in one sentence."""
     every = {name for name in jobs if name not in NOT_PLANNED}
     if event == "push" and ref.startswith("refs/tags/editor-v"):
@@ -436,7 +467,8 @@ def plan(jobs, event, ref, files, bench, ci_jobs=None):
             if driver in bench:
                 std_drivers.append("bench/" + driver)
     helper_changed = any(f.startswith("tools/iyi-fetch/") for f in code_files)
-    reach = Reach(jobs, bench) if changed_bench or helper_changed or std_drivers else None
+    if (changed_bench or helper_changed or std_drivers) and reach is None:
+        reach = Reach(jobs, bench)
     running = {f: reach.running_jobs(f) for f in changed_bench}
     for found in running.values():
         selected |= found
@@ -464,6 +496,693 @@ def plan(jobs, event, ref, files, bench, ci_jobs=None):
     if selfhost:
         reason = "the fast tier, the self-host gates, and the jobs that run a changed bench file"
     return close_over_needs(jobs, selected), reason
+
+
+# A pass record identifies the checkout, never a prior verdict or its carries.
+PASS_MARKER = "CI_PASS_SOURCE_V1="
+PASS_LIMIT = 2048
+LOG_LIMIT = 512 * 1024
+PASS_PATH = ".github/workflows/iyi.yml"
+PASS_CONFIG = ("darwin_runner", "darwin_debug_runner", "selfhost_lanes", "selfhost_lanes_darwin")
+PASS_FIELDS = {
+    "repository_id", "workflow_path", "run_id", "run_attempt", "event", "pr_number",
+    "merge_ref", "head_repository_id", "head_ref", "base_ref", "base_sha", "head_sha",
+    "merge_sha", "tree_sha", *PASS_CONFIG,
+}
+SHARDED_PASSES = {"selfhost", "selfhost-darwin", "selfhost-windows"}
+MATRIX_PASSES = {
+    "stale-rg3": {"target": ["x86_64-linux-gnu", "aarch64-linux-gnu", "aarch64-darwin",
+                              "x86_64-windows-msvc"], "observe": ["0", "1"]},
+    "lsp-positions": {"shard": ["1", "2", "3", "4", "5"]},
+    "std-siblings": {"shard": ["1", "2", "3", "4"]},
+    "darwin-std-siblings": {"shard": ["1", "2", "3", "4"]},
+    "windows-std-siblings": {"shard": ["1", "2", "3", "4"]},
+    **{name: {"shard": [str(n) for n in range(1, 10)]} for name in SHARDED_PASSES},
+}
+SHA = re.compile(r"^[0-9a-f]{40}$")
+ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+LOG_PREFIX = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ")
+
+
+class PassError(Exception):
+    """A reason an earlier run cannot prove a pass."""
+
+
+class PassFatal(PassError):
+    """A lookup failure that discards even previously found credits."""
+
+
+def _positive_int(value):
+    return type(value) is int and value > 0
+
+
+def _sha(value):
+    return isinstance(value, str) and SHA.fullmatch(value) is not None
+
+
+def _time(value):
+    if not isinstance(value, str) or not re.fullmatch(
+            r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z", value):
+        raise PassError("invalid-time")
+    try:
+        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError as error:
+        raise PassError("invalid-time") from error
+
+
+def _unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate key")
+        result[key] = value
+    return result
+
+
+def _validate_record(record):
+    if not isinstance(record, dict) or set(record) != PASS_FIELDS:
+        raise PassError("record-fields")
+    if any(not _positive_int(record[k]) for k in
+           ("repository_id", "run_id", "run_attempt", "pr_number", "head_repository_id")):
+        raise PassError("record-id")
+    if record["run_attempt"] != 1 or record["event"] != "pull_request":
+        raise PassError("record-attempt")
+    if record["workflow_path"] != PASS_PATH or record["base_ref"] != "master":
+        raise PassError("record-workflow")
+    if record["merge_ref"] != f"refs/pull/{record['pr_number']}/merge":
+        raise PassError("record-ref")
+    if not isinstance(record["head_ref"], str) or not record["head_ref"] or len(record["head_ref"]) > 255:
+        raise PassError("record-head-ref")
+    if any(not _sha(record[k]) for k in ("base_sha", "head_sha", "merge_sha", "tree_sha")):
+        raise PassError("record-sha")
+    if any(not isinstance(record[k], str) or not record[k] or len(record[k]) > 256 for k in PASS_CONFIG):
+        raise PassError("record-config")
+    return record
+
+
+def encode_pass_record(record):
+    """Return the single bounded log line for a validated execution record."""
+    _validate_record(record)
+    line = PASS_MARKER + json.dumps(record, ensure_ascii=True, separators=(",", ":"), sort_keys=True)
+    if len(line.encode("ascii")) > PASS_LIMIT:
+        raise PassError("record-too-large")
+    return line
+
+
+def parse_pass_record(log):
+    """Read exactly one bounded, timestamped or bare record from plan output."""
+    if not isinstance(log, bytes) or len(log) > LOG_LIMIT:
+        raise PassError("log-too-large")
+    try:
+        text = log.decode("utf-8", errors="strict")
+    except UnicodeDecodeError as error:
+        raise PassError("log-encoding") from error
+    found = []
+    for line in text.splitlines():
+        line = ANSI.sub("", line)
+        line = LOG_PREFIX.sub("", line)
+        if line.startswith(PASS_MARKER):
+            found.append(line)
+    if len(found) != 1 or len(found[0].encode("utf-8")) > PASS_LIMIT:
+        raise PassError("record-count-or-size")
+    try:
+        value = json.loads(found[0][len(PASS_MARKER):], object_pairs_hook=_unique_object,
+                           parse_constant=lambda _: (_ for _ in ()).throw(ValueError("constant")))
+    except (ValueError, TypeError) as error:
+        raise PassError("record-json") from error
+    return _validate_record(value)
+
+
+class PassGit:
+    """Git object reads share the lookup deadline and never run tree programs."""
+
+    def __init__(self, directory, deadline):
+        self.directory = str(directory)
+        self.deadline = deadline
+        self.first_parents = {}
+        self.environment = dict(os.environ, GIT_TERMINAL_PROMPT="0", GIT_NO_REPLACE_OBJECTS="1",
+                                GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull,
+                                GIT_OPTIONAL_LOCKS="0")
+
+    def run(self, *args, allow_failure=False):
+        remaining = self.deadline - time.monotonic()
+        if remaining <= 0:
+            raise PassFatal("deadline")
+        try:
+            result = subprocess.run(["git", "-C", self.directory, *args], capture_output=True,
+                                    env=self.environment, timeout=remaining)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise PassFatal("git-timeout-or-error") from error
+        if result.returncode and not allow_failure:
+            raise PassError("git-error")
+        return result
+
+    def text(self, *args):
+        try:
+            return self.run(*args).stdout.decode("ascii", "strict").strip()
+        except UnicodeDecodeError as error:
+            raise PassError("git-output") from error
+
+    def checkout(self, merge, base, head):
+        if self.text("rev-parse", "--verify", "HEAD") != merge:
+            raise PassError("checkout-sha")
+        lines = self.run("cat-file", "-p", merge).stdout.split(b"\n\n", 1)[0].splitlines()
+        tree = [line[5:].decode("ascii") for line in lines if line.startswith(b"tree ")]
+        parents = [line[7:].decode("ascii") for line in lines if line.startswith(b"parent ")]
+        if len(tree) != 1 or not _sha(tree[0]) or parents != [base, head]:
+            raise PassError("checkout-parents")
+        return tree[0]
+
+    def deepen(self, merge):
+        shallow = self.text("rev-parse", "--is-shallow-repository")
+        if shallow == "true":
+            self.run("fetch", "--unshallow", "--no-tags", "--no-recurse-submodules",
+                     "--filter=blob:none", "origin", merge)
+        elif shallow != "false":
+            raise PassError("shallow-state")
+
+    def ancestor(self, old, new):
+        result = self.run("merge-base", "--is-ancestor", old, new, allow_failure=True)
+        if result.returncode not in (0, 1):
+            raise PassError("ancestry-unavailable")
+        return result.returncode == 0
+
+    def protected(self, revision):
+        return self.run("ls-tree", "-r", "-z", "--full-tree", revision, "--",
+                        ".github", "scripts/ci_plan.py").stdout
+
+    def protected_agree(self, base, head, anchor):
+        bases = self.text("merge-base", "--all", base, head).splitlines()
+        if len(bases) != 1 or not _sha(bases[0]):
+            raise PassError("ambiguous-merge-base")
+        if any(self.protected(rev) != anchor for rev in (bases[0], base, head)):
+            raise PassError("protected-change")
+
+    def source_tree(self, record, current_base, anchor):
+        if current_base not in self.first_parents:
+            self.first_parents[current_base] = set(self.text("rev-list", "--first-parent", current_base).splitlines())
+        if record["base_sha"] not in self.first_parents[current_base]:
+            raise PassError("base-not-first-parent")
+        self.protected_agree(record["base_sha"], record["head_sha"], anchor)
+        if self.protected(record["base_sha"]) != anchor:
+            raise PassError("protected-source-base")
+        merge = record["merge_sha"]
+        exists = self.run("cat-file", "-e", f"{merge}^{{commit}}", allow_failure=True).returncode == 0
+        if exists:
+            raw = self.run("cat-file", "-p", merge).stdout.split(b"\n\n", 1)[0].splitlines()
+            trees = [line[5:].decode("ascii") for line in raw if line.startswith(b"tree ")]
+            parents = [line[7:].decode("ascii") for line in raw if line.startswith(b"parent ")]
+            if parents != [record["base_sha"], record["head_sha"]] or trees != [record["tree_sha"]]:
+                raise PassError("source-merge-parents")
+            tree = trees[0]
+        else:
+            result = self.run("merge-tree", "--write-tree", record["base_sha"], record["head_sha"])
+            try:
+                tree = result.stdout.decode("ascii", "strict").strip()
+            except UnicodeDecodeError as error:
+                raise PassError("source-tree") from error
+            if not _sha(tree) or tree != record["tree_sha"]:
+                raise PassError("source-tree")
+        if self.protected(tree) != anchor:
+            raise PassError("protected-source-tree")
+        return tree
+
+    def changed(self, old, new):
+        raw = self.run("diff", "--no-ext-diff", "--no-renames", "--name-status", "-z",
+                       old, new, "--").stdout
+        if not raw:
+            return []
+        pieces = raw.split(b"\0")
+        if pieces.pop() != b"" or len(pieces) % 2:
+            raise PassError("diff-shape")
+        changes = []
+        try:
+            for status, path in zip(pieces[::2], pieces[1::2]):
+                if status not in (b"A", b"D", b"M", b"T") or not path:
+                    raise PassError("diff-status")
+                changes.append((status.decode("ascii"), path.decode("utf-8", "strict")))
+        except UnicodeDecodeError as error:
+            raise PassError("diff-encoding") from error
+        return changes
+
+
+def pass_record(event, context, config, directory=ROOT, deadline=None):
+    """Identify the actual merge checkout for a first-attempt PR plan job.
+
+    `context` has repository_id, event_name, ref, sha, run_id and run_attempt.
+    `config` holds the four effective runner and lane strings in PASS_CONFIG.
+    Raise PassError when the checkout cannot be recorded.
+    """
+    try:
+        pr = event["pull_request"]
+        record = {
+            "repository_id": context["repository_id"], "workflow_path": PASS_PATH,
+            "run_id": context["run_id"], "run_attempt": context["run_attempt"],
+            "event": context["event_name"], "pr_number": pr["number"], "merge_ref": context["ref"],
+            "head_repository_id": pr["head"]["repo"]["id"], "head_ref": pr["head"]["ref"],
+            "base_ref": pr["base"]["ref"], "base_sha": pr["base"]["sha"], "head_sha": pr["head"]["sha"],
+            "merge_sha": context["sha"], "tree_sha": "0" * 40,
+            **{key: config[key] for key in PASS_CONFIG},
+        }
+        if (event["repository"]["id"] != context["repository_id"]
+                or pr["base"]["repo"]["id"] != context["repository_id"]
+                or event["number"] != pr["number"] or event["action"] not in ("opened", "reopened", "synchronize")
+                or context["workflow_path"] != PASS_PATH):
+            raise PassError("event-repository-or-action")
+        if event["action"] == "synchronize" and event.get("after") != record["head_sha"]:
+            raise PassError("event-head")
+        _validate_record(record)
+        git = PassGit(directory, deadline if deadline is not None else time.monotonic() + 20)
+        record["tree_sha"] = git.checkout(record["merge_sha"], record["base_sha"], record["head_sha"])
+        encode_pass_record(record)
+        return record
+    except (KeyError, TypeError, UnicodeDecodeError) as error:
+        raise PassError("event-fields") from error
+
+
+def proof_units(baseline):
+    return {f"{name}[{shard}/9]" if name in SHARDED_PASSES else name
+            for name in baseline - NOT_PLANNED
+            for shard in (range(1, 10) if name in SHARDED_PASSES else (None,))}
+
+
+def pass_job_names(jobs):
+    """Map every supported exact Actions display name to its proof unit."""
+    names, expected, templates = {}, {}, {}
+    for name in jobs:
+        title = job_title(name, jobs)
+        axes = MATRIX_PASSES.get(name)
+        block = jobs[name]["text"]
+        if axes is None:
+            if re.search(r"^      matrix:\s*$", block, re.M) or "${{ matrix." in title:
+                raise PassError("unknown-matrix")
+            variations = [({}, title)]
+        else:
+            matrix = re.search(r"^      matrix:\s*\n((?:        [^\n]*\n?)+)", block, re.M)
+            if not matrix:
+                raise PassError("matrix-missing")
+            declared = {}
+            for line in matrix.group(1).splitlines():
+                match = re.fullmatch(r"        ([A-Za-z_][A-Za-z0-9_]*):\s*\[([^\]]*)\]\s*", line)
+                if not match:
+                    raise PassError("matrix-clause")
+                axis, values = match.groups()
+                if axis in declared:
+                    raise PassError("matrix-duplicate-axis")
+                declared[axis] = [v.strip().strip("'\"") for v in values.split(",")]
+            if declared != axes:
+                raise PassError("matrix-axes")
+            variables = re.findall(r"\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}", title)
+            if set(variables) != set(axes) or len(variables) != len(axes):
+                raise PassError("matrix-name")
+            variations = []
+            for combination in itertools.product(*(axes[key] for key in axes)):
+                values = dict(zip(axes, combination))
+                expanded = re.sub(r"\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_]*)\s*\}\}",
+                                  lambda match: values[match.group(1)], title)
+                variations.append((values, expanded))
+            templates[title] = name
+        for values, display in variations:
+            unit = f"{name}[{values['shard']}/9]" if name in SHARDED_PASSES else name
+            if display in names:
+                raise PassError("duplicate-display-name")
+            names[display] = unit
+            expected.setdefault(unit, set()).add(display)
+    if len(templates) != len(MATRIX_PASSES):
+        raise PassError("matrix-template")
+    return names, expected, templates
+
+
+class _PassRedirect(urllib.request.HTTPRedirectHandler):
+    def __init__(self):
+        self.headers = None
+
+    def redirect_request(self, request, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme != "https":
+            raise PassError("log-redirect")
+        self.headers = headers
+        return super().redirect_request(request, fp, code, msg, headers, newurl)
+
+
+class PassTransport:
+    """GitHub REST transport; a signed log redirect never receives the token."""
+
+    def __init__(self, token):
+        self.token = token
+
+    def get(self, url, timeout, limit):
+        redirect = _PassRedirect()
+        request = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json"})
+        request.add_unredirected_header("Authorization", f"Bearer {self.token}")
+        with urllib.request.build_opener(redirect).open(request, timeout=timeout) as response:
+            body = response.read(limit + 1)
+            if len(body) > limit:
+                raise PassError("response-too-large")
+            return body, redirect.headers if redirect.headers is not None else response.headers
+
+
+class PassLookup:
+    def __init__(self, transport, deadline, budget, remaining):
+        self.transport, self.deadline, self.budget = transport, deadline, budget
+        self.remaining, self.requests = remaining, 0
+
+    def get(self, url, limit=4 * 1024 * 1024):
+        seconds = self.deadline - time.monotonic()
+        if seconds <= 0:
+            raise PassFatal("deadline")
+        if self.requests >= self.budget:
+            raise PassFatal("request-budget")
+        if type(self.remaining) is not int or self.remaining <= 100:
+            raise PassFatal("rate-reserve")
+        self.requests += 1
+        try:
+            body, headers = self.transport.get(url, min(4, seconds), limit)
+        except urllib.error.HTTPError as error:
+            if error.code in (401, 403, 429):
+                raise PassFatal(f"http-{error.code}") from error
+            raise PassError(f"http-{error.code}") from error
+        except (TimeoutError, urllib.error.URLError, OSError) as error:
+            raise PassFatal("http-timeout-or-error") from error
+        if self.deadline <= time.monotonic():
+            raise PassFatal("deadline")
+        if not isinstance(body, bytes) or len(body) > limit or not hasattr(headers, "get"):
+            raise PassFatal("response-shape")
+        if headers.get("Retry-After") is not None:
+            raise PassFatal("retry-after")
+        try:
+            value = headers.get("X-RateLimit-Remaining")
+            if value is None or not re.fullmatch(r"\d+", str(value)):
+                raise ValueError("missing rate")
+            self.remaining = int(value)
+        except (TypeError, ValueError) as error:
+            raise PassFatal("rate-unknown") from error
+        if self.remaining < 100:
+            raise PassFatal("rate-reserve")
+        return body
+
+    def json(self, url):
+        body = self.get(url)
+        try:
+            return json.loads(body.decode("utf-8", "strict"), object_pairs_hook=_unique_object,
+                              parse_constant=lambda _: (_ for _ in ()).throw(ValueError("constant")))
+        except (UnicodeDecodeError, ValueError) as error:
+            raise PassFatal("response-json") from error
+
+
+def _job_rows(lookup, actions, run, cutoff, names, templates):
+    rows = []
+    total = None
+    for page in (1, 2):
+        data = lookup.json(f"{actions}/runs/{run['id']}/attempts/1/jobs?per_page=100&page={page}")
+        if not isinstance(data, dict) or type(data.get("total_count")) is not int or not isinstance(data.get("jobs"), list):
+            raise PassFatal("jobs-page-shape")
+        if total is None:
+            total = data["total_count"]
+        if data["total_count"] != total or total < 0 or total > 200:
+            raise PassError("jobs-incomplete")
+        batch = data["jobs"]
+        if len(batch) != min(100, max(0, total - len(rows))):
+            raise PassError("jobs-incomplete")
+        rows.extend(batch)
+        if len(rows) == total:
+            break
+    if len(rows) != total:
+        raise PassError("jobs-incomplete")
+    seen_ids, by_name, template_jobs = set(), {}, set()
+    for row in rows:
+        if not isinstance(row, dict) or not _positive_int(row.get("id")):
+            raise PassError("job-row")
+        if row["id"] in seen_ids or row.get("run_id") != run["id"] or row.get("run_attempt") != 1:
+            raise PassError("job-identity")
+        seen_ids.add(row["id"])
+        if row.get("head_sha") != run["head_sha"] or not isinstance(row.get("name"), str):
+            raise PassError("job-head")
+        display = row["name"]
+        if display in templates:
+            if row.get("status") != "completed" or row.get("conclusion") != "skipped" or row.get("steps") != []:
+                raise PassError("matrix-template-row")
+            if templates[display] in template_jobs:
+                raise PassError("duplicate-template")
+            template_jobs.add(templates[display])
+            continue
+        if display not in names or display in by_name:
+            raise PassError("unknown-or-duplicate-job")
+        if not isinstance(row.get("steps"), list):
+            raise PassError("job-steps")
+        by_name[display] = row
+    for display in by_name:
+        unit = names[display]
+        if unit.split("[", 1)[0] in template_jobs:
+            raise PassError("mixed-matrix-template")
+    return by_name
+
+
+def _row_outcome(row, cutoff):
+    if row is None:
+        return "missing"
+    if row.get("status") != "completed":
+        return "unknown"
+    conclusion = row.get("conclusion")
+    if conclusion in ("skipped", "cancelled"):
+        return conclusion
+    if conclusion not in ("success", "failure", "timed_out"):
+        return "unknown"
+    try:
+        start, end = _time(row.get("started_at")), _time(row.get("completed_at"))
+    except PassError:
+        return "unknown"
+    if start > end:
+        return "unknown"
+    if end >= cutoff:
+        return "after-cutoff"
+    return conclusion
+
+
+def _compatible_config(unit, jobs, current, source):
+    name = unit.split("[", 1)[0]
+    text = jobs[name]["text"]
+    fields = set()
+    if "needs.plan.outputs.darwin_runner" in text:
+        fields.add("darwin_runner")
+    if "needs.plan.outputs.darwin_debug_runner" in text:
+        fields.add("darwin_debug_runner")
+    if name in ("selfhost", "selfhost-windows"):
+        fields.add("selfhost_lanes")
+    if name == "selfhost-darwin":
+        fields.add("selfhost_lanes_darwin")
+    return all(current[k] == source[k] for k in fields)
+
+
+def _source_metadata(run, current, record, cutoff):
+    if not isinstance(run, dict) or not _positive_int(run.get("id")):
+        raise PassFatal("run-row")
+    try:
+        number, attempt, created = run["run_number"], run["run_attempt"], _time(run["created_at"])
+        workflow_id, path, event = run["workflow_id"], run["path"], run["event"]
+        repository_id, head_repository_id = run["repository"]["id"], run["head_repository"]["id"]
+        branch, head, status, associations = run["head_branch"], run["head_sha"], run["status"], run["pull_requests"]
+    except (KeyError, TypeError, PassError) as error:
+        raise PassFatal("run-row-fields") from error
+    if (not _positive_int(number) or not _positive_int(attempt) or not _positive_int(workflow_id)
+            or not _positive_int(repository_id) or not _positive_int(head_repository_id)
+            or not isinstance(branch, str) or not _sha(head) or not isinstance(associations, list)):
+        raise PassFatal("run-row-fields")
+    if (run["id"] == record["run_id"] or number >= current["run_number"] or created >= cutoff
+            or cutoff - created >= RECHECK_AFTER or attempt != 1 or status != "completed"
+            or event != "pull_request" or workflow_id != current["workflow_id"] or path != PASS_PATH
+            or repository_id != record["repository_id"] or head_repository_id != record["head_repository_id"]
+            or branch != record["head_ref"]):
+        return False
+    if associations:
+        if len(associations) != 1 or not isinstance(associations[0], dict) or not _positive_int(associations[0].get("number")):
+            raise PassError("run-pr-association")
+        if associations[0]["number"] != record["pr_number"]:
+            return False
+    return True
+
+
+def _source_record_matches(source, current, run):
+    for field in ("repository_id", "workflow_path", "event", "pr_number", "merge_ref",
+                  "head_repository_id", "head_ref", "base_ref"):
+        if source[field] != current[field]:
+            return False
+    return source["run_id"] == run["id"] and source["run_attempt"] == 1 and source["head_sha"] == run["head_sha"]
+
+
+def remembered_passes(baseline, jobs, bench, event, context, config, transport, remaining,
+                      directory=ROOT, request_budget=14, deadline_seconds=20):
+    """Find original passes for units in `baseline`, without changing the plan.
+
+    `context` also includes repository (owner/name) and workflow_path. `remaining`
+    is the least rate-limit remainder observed by the baseline API calls, or
+    None when it is unknown. `transport.get(url, timeout, limit)` returns bytes
+    and response headers. Each unit has either evidence (run_id, attempt,
+    head_sha, merge_sha, tree_sha, base_sha, jobs) or a reason it must run.
+    The result also has `requests` and `stop_reason`.
+    """
+    units = proof_units(set(baseline))
+    result = {unit: {"reason": "no-pass"} for unit in sorted(units)}
+    deadline = time.monotonic() + min(20, max(0, deadline_seconds))
+    lookup = PassLookup(transport, deadline, min(14, max(0, request_budget)), remaining)
+
+    def done(reason, discard=False):
+        if discard:
+            for unit in result:
+                result[unit] = {"reason": reason}
+        return {"units": result, "requests": lookup.requests, "stop_reason": reason}
+
+    try:
+        if not units:
+            return done("no-units")
+        if event.get("action") != "synchronize" or context.get("run_attempt") != 1:
+            return done("ineligible-event", True)
+        if (context.get("workflow_path") != PASS_PATH or not isinstance(context.get("repository"), str)
+                or not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", context["repository"])
+                or event.get("repository", {}).get("full_name") != context["repository"]):
+            return done("ineligible-context", True)
+        before, after = event.get("before"), event.get("after")
+        if not _sha(before) or not _sha(after) or before == after:
+            return done("missing-forward-push", True)
+        current_record = pass_record(event, context, config, directory, deadline)
+        if after != current_record["head_sha"]:
+            return done("event-head", True)
+        if type(remaining) is not int or remaining <= 100:
+            return done("rate-reserve", True)
+        if lookup.budget == 0:
+            return done("request-budget", True)
+        names, expected, templates = pass_job_names(jobs)
+        if not units <= expected.keys():
+            return done("job-mapping", True)
+        git = PassGit(directory, deadline)
+        def current_anchor():
+            if not git.ancestor(before, after):
+                raise PassError("non-forward-push")
+            anchor = git.protected(current_record["base_sha"])
+            paths = [entry.split(b"\t", 1)[-1] for entry in anchor.split(b"\0") if entry]
+            if b"scripts/ci_plan.py" not in paths or not any(path.startswith(b".github/") for path in paths):
+                raise PassError("protected-anchor-missing")
+            git.protected_agree(current_record["base_sha"], current_record["head_sha"], anchor)
+            if git.protected(current_record["tree_sha"]) != anchor:
+                raise PassError("protected-current-tree")
+            return anchor
+
+        shallow = git.text("rev-parse", "--is-shallow-repository")
+        if shallow not in ("true", "false"):
+            raise PassError("shallow-state")
+        anchor = current_anchor() if shallow == "false" else None
+        actions = f"https://api.github.com/repos/{context['repository']}/actions"
+        current = lookup.json(f"{actions}/runs/{current_record['run_id']}")
+        if not isinstance(current, dict):
+            raise PassFatal("current-run-shape")
+        try:
+            cutoff = _time(current["created_at"])
+            associations = current["pull_requests"]
+            if not isinstance(associations, list):
+                raise PassFatal("current-run-associations")
+            same_pr = (not associations or
+                       (len(associations) == 1 and isinstance(associations[0], dict)
+                        and associations[0].get("number") == current_record["pr_number"]))
+            current_ok = (
+                current["id"] == current_record["run_id"] and current["run_attempt"] == 1
+                and _positive_int(current["run_number"]) and current["run_number"] == context["run_number"]
+                and _positive_int(current["workflow_id"])
+                and current["path"] == PASS_PATH and current["event"] == "pull_request"
+                and current["head_sha"] == current_record["head_sha"]
+                and current["head_branch"] == current_record["head_ref"]
+                and current["repository"]["id"] == current_record["repository_id"]
+                and same_pr
+                and current["head_repository"]["id"] == current_record["head_repository_id"]
+            )
+        except (KeyError, TypeError, PassError) as error:
+            raise PassFatal("current-run-fields") from error
+        if not current_ok:
+            return done("current-run-mismatch", True)
+        query = urllib.parse.urlencode({
+            "event": "pull_request", "branch": current_record["head_ref"],
+            "created": f"{(cutoff - RECHECK_AFTER).date()}..{cutoff.date()}", "per_page": 30,
+        })
+        history = lookup.json(f"{actions}/workflows/{current['workflow_id']}/runs?{query}")
+        if (not isinstance(history, dict) or type(history.get("total_count")) is not int
+                or not isinstance(history.get("workflow_runs"), list) or history["total_count"] < 0
+                or len(history["workflow_runs"]) != min(30, history["total_count"])):
+            raise PassFatal("history-shape")
+        runs = history["workflow_runs"]
+        if any(not isinstance(run, dict) or not _positive_int(run.get("run_number")) for run in runs):
+            raise PassFatal("history-runs")
+        if len({run["run_number"] for run in runs}) != len(runs):
+            raise PassFatal("history-duplicate")
+        runs = sorted(runs, key=lambda run: run["run_number"], reverse=True)
+        if anchor is None:
+            if not any(_source_metadata(run, current, current_record, cutoff)
+                       and run["head_sha"] != current_record["head_sha"] for run in runs):
+                return done("history-exhausted")
+            git.deepen(current_record["merge_sha"])
+            anchor = current_anchor()
+        unresolved = set(units)
+        reach = Reach(jobs, bench)
+        inspected = 0
+        for run in runs:
+            if not unresolved or inspected == 4:
+                break
+            if not _source_metadata(run, current, current_record, cutoff):
+                continue
+            if run["head_sha"] == current_record["head_sha"] or not git.ancestor(run["head_sha"], current_record["head_sha"]):
+                continue
+            inspected += 1
+            try:
+                git.protected_agree(current_record["base_sha"], run["head_sha"], anchor)
+                rows = _job_rows(lookup, actions, run, cutoff, names, templates)
+                plan_row = rows.get(job_title("plan", jobs))
+                if _row_outcome(plan_row, cutoff) != "success":
+                    raise PassError("plan-not-successful")
+                log = lookup.get(f"{actions}/jobs/{plan_row['id']}/logs", LOG_LIMIT)
+                source = parse_pass_record(log)
+                if source["pr_number"] != current_record["pr_number"]:
+                    continue
+                if not _source_record_matches(source, current_record, run):
+                    raise PassError("record-scope")
+                old_tree = git.source_tree(source, current_record["base_sha"], anchor)
+                changes = git.changed(old_tree, current_record["tree_sha"])
+                if any(status == "D" and path.startswith("bench/") and path.count("/") == 1
+                       and path[6:] not in bench for status, path in changes):
+                    raise PassError("deleted-bench-reach")
+                reached, _ = plan(jobs, "pull_request", current_record["merge_ref"],
+                                  [path for _, path in changes], bench, reach=reach)
+                for unit in sorted(unresolved.copy()):
+                    job = unit.split("[", 1)[0]
+                    if job in reached or not _compatible_config(unit, jobs, current_record, source):
+                        continue
+                    displays = expected[unit]
+                    outcomes = [_row_outcome(rows.get(display), cutoff) for display in displays]
+                    if any(outcome in ("failure", "timed_out") for outcome in outcomes):
+                        result[unit] = {"reason": "newer-failure", "run_id": run["id"]}
+                        unresolved.remove(unit)
+                    elif all(outcome == "success" for outcome in outcomes):
+                        evidence_rows = [rows[display] for display in sorted(displays)]
+                        result[unit] = {
+                            "run_id": run["id"], "attempt": 1, "head_sha": source["head_sha"],
+                            "merge_sha": source["merge_sha"], "tree_sha": source["tree_sha"],
+                            "base_sha": source["base_sha"], "jobs": [
+                                {"id": row["id"], "name": row["name"],
+                                 "steps": [{"name": step.get("name"), "status": step.get("status"),
+                                            "conclusion": step.get("conclusion")} for step in row["steps"]
+                                           if isinstance(step, dict)]} for row in evidence_rows],
+                        }
+                        unresolved.remove(unit)
+                    elif "unknown" in outcomes:
+                        result[unit] = {"reason": "unknown-outcome"}
+                        unresolved.remove(unit)
+            except PassFatal:
+                raise
+            except PassError as error:
+                for unit in unresolved:
+                    result[unit] = {"reason": str(error)}
+                return done(str(error))
+        return done("settled" if not unresolved else "candidate-limit" if inspected == 4 else "history-exhausted")
+    except PassFatal as error:
+        return done(str(error), True)
+    except (PassError, KeyError, TypeError, ValueError) as error:
+        return done(str(error) or "invalid-input", True)
 
 
 def main():
@@ -495,8 +1214,12 @@ def main():
 
     files = args.files
     if files is None and args.event == "pull_request":
-        files = pull_request_files(os.environ["GITHUB_EVENT_PATH"], os.environ["GITHUB_TOKEN"],
-                                   os.environ["GITHUB_REPOSITORY"])
+        try:
+            files = pull_request_files(os.environ["GITHUB_EVENT_PATH"], os.environ["GITHUB_TOKEN"],
+                                       os.environ["GITHUB_REPOSITORY"])
+        except (KeyError, OSError, TypeError, ValueError):
+            files = None
+            print("ci_plan: could not read pull request files, so every job runs", file=sys.stderr)
 
     ci_jobs = None
     if args.event == "pull_request" and files is not None and touches_ci(files):
