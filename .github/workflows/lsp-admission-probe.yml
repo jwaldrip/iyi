@@ -1,0 +1,116 @@
+name: LSP admission platform probe
+
+on:
+  push:
+    branches: [probe/lsp-verdict-grant-20261208]
+
+permissions:
+  contents: read
+
+env:
+  PYTHONUTF8: "1"
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: safe.directory
+  GIT_CONFIG_VALUE_0: "*"
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    container:
+      image: crystallang/crystal:1.21.0-build
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the compiler
+        run: |
+          make crystal
+          make -o .build/crystal iyi
+      - name: Worker recovery and verdict ownership
+        run: python3 bench/lsp_memory.py --controls-only
+      - name: Admission and protocol
+        run: |
+          python3 bench/lsp_memory.py --editor-only
+          python3 bench/lsp_memory.py --tabs-only
+          python3 bench/lsp_session.py
+          python3 bench/lsp_soak.py
+          python3 bench/lsp_orphan_negative.py
+
+  darwin:
+    needs: linux
+    runs-on: macos-15
+    timeout-minutes: 90
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "14.4"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install the bootstrap toolchain
+        run: |
+          for f in crystal coreutils pkgconf; do brew list --versions "$f" >/dev/null || brew install "$f"; done
+          echo "TMPDIR=$RUNNER_TEMP" >> "$GITHUB_ENV"
+          echo "IYI_CACHE_DIR=$RUNNER_TEMP/iyi-cache" >> "$GITHUB_ENV"
+          echo "CRYSTAL_CACHE_DIR=$RUNNER_TEMP/crystal-cache" >> "$GITHUB_ENV"
+          for v in LDFLAGS CPPFLAGS CFLAGS CXXFLAGS LIBRARY_PATH CPATH; do echo "$v=" >> "$GITHUB_ENV"; done
+          echo "$(brew --prefix)/opt/coreutils/libexec/gnubin" >> "$GITHUB_PATH"
+      - name: Restore static LLVM
+        id: llvm-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: ~/llvm-static
+          key: llvm-static-${{ runner.os }}-${{ runner.arch }}-macos-15-${{ env.MACOSX_DEPLOYMENT_TARGET }}-${{ hashFiles('scripts/build-static-llvm.sh') }}
+      - name: Prepare static LLVM
+        env:
+          LLVM_CACHE_HIT: ${{ steps.llvm-cache.outputs.cache-hit }}
+          LLVM_RECIPE_HASH: ${{ hashFiles('scripts/build-static-llvm.sh') }}
+        run: bash bench/ci_darwin_llvm.sh
+      - name: Build the release-like compiler
+        run: make iyi release=1 LLVM_CONFIG="$LLVM_STATIC/bin/llvm-config"
+      - name: Admission and protocol
+        run: |
+          python3 bench/lsp_memory.py --admission-only
+          python3 bench/lsp_session.py
+          python3 bench/lsp_soak.py
+
+  windows:
+    needs: linux
+    runs-on: windows-2025
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8
+        with:
+          crystal: 1.21.0
+      - name: Prepare native libraries and make
+        shell: pwsh
+        run: |
+          if (-not (Get-Command make -ErrorAction SilentlyContinue)) {
+            choco install make --version 4.4.1 --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'make install failed' }
+            $make = Join-Path $env:ChocolateyInstall 'lib\make\tools\install\bin\make.exe'
+            $hash = (Get-FileHash -Algorithm SHA256 $make).Hash.ToLower()
+            if ($hash -ne 'cc6dc291113dcbcc7735835acbfc23c52ed037e4e124ff2d7a0aeae6df563a9f') { throw 'make checksum mismatch' }
+          }
+          $lib = (crystal env CRYSTAL_LIBRARY_PATH).Trim()
+          if (-not (Test-Path "$lib\llvm_VERSION")) { throw 'LLVM version missing' }
+          $llvm = (Get-Content "$lib\llvm_VERSION")[0].Trim()
+          "CRYSTAL_LIBRARY_PATH=$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "LLVM_VERSION=$llvm" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Build the native compiler
+        shell: cmd
+        run: |
+          make -f Makefile.win crystal || exit /b 1
+          make -f Makefile.win iyi
+      - name: Admission and protocol
+        shell: bash
+        run: |
+          export IYI="$(cygpath -m "$PWD")/.build/iyi.exe"
+          python bench/lsp_memory.py --admission-only
+          python bench/lsp_session.py
+          python bench/lsp_soak.py
+          python bench/lsp_orphan_negative.py
