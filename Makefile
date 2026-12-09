@@ -258,8 +258,11 @@ check_llvm_config = $(eval \
 # `crystal` and nothing called `iyi` is a confusing way to build iyi.
 all: crystal iyi iyi-fetch
 
-.PHONY: test
-test: spec ## Run tests
+.PHONY: test iyi_test
+test: spec iyi_test ## Run tests
+
+iyi_test: $(O)/iyi$(EXE) ## Run iyi's own tests (test/)
+	$(O)/iyi$(EXE) test test/
 
 .PHONY: spec
 spec: std_spec primitives_spec compiler_spec
@@ -339,9 +342,6 @@ iyi-daemon: $(O)/$(IYI_DAEMON_BIN) ## iyi: build iyi's own single-threaded build
 
 .PHONY: iyi-fetch
 iyi-fetch: $(O)/$(IYI_FETCH_BIN) ## Build the HTTPS fetch helper
-
-.PHONY: iyi-compile
-iyi-compile: $(O)/iyi-compile$(EXE) ## iyi: build the self-hosted end-to-end compiler tool
 
 .PHONY: build
 build: ## Build all files for a package install (currently the compiler and manpages)
@@ -444,7 +444,7 @@ install_iyi: $(O)/iyi$(EXE) $(O)/$(IYI_DAEMON_BIN) $(O)/$(IYI_FETCH_BIN)
 	cp -R -p $(if $(deref_symlinks),-L,-P) src/. "$(DESTDIR)$(DATADIR)/iyi/crystal/"
 	rm -rf "$(DESTDIR)$(DATADIR)/iyi/crystal/iyi"
 # And `std/`, for the reason it is above under its own name: nothing in
-# Crystal's library requires `std/...`, the directory's 5,170 KB is a second
+# Crystal's library requires `std/...`, the directory's 5,171 KB is a second
 # copy of a library that already shipped, and while it is there it answers
 # `import std/text` out of `share/iyi/crystal` — which is how the accident
 # looked before `src/std` was installed at all, and which would let that
@@ -636,13 +636,6 @@ $(O)/$(IYI_DAEMON_BIN): $(DEPS) $(SOURCES)
 	$(EXPORTS) $(EXPORTS_BUILD) IYI_CONFIG_PATH='$$ORIGIN/../share/iyi/src:$$ORIGIN/../share/iyi/crystal:$$ORIGIN/../src' \
 	  ./bin/crystal build $(FLAGS) $(COMPILER_FLAGS) $(BINARY_GC_FLAGS) $(SELF_RPATH) -Dwithout_mt -o $@ src/compiler/iyi.cr
 	@echo "built $@ — \`iyi daemon start\` finds it beside iyi"
-
-# The self-hosted tool depends on its compiler and library sources, including
-# the runtime IR embedded by the backend.
-$(O)/iyi-compile$(EXE): $(O)/iyi$(EXE) $(shell find src -name '*.iyi' -o -name '*.ir') scripts/build-llvm-tool.sh bench/lib/host.sh
-	@mkdir -p $(O)
-	LLVM_CONFIG="$(LLVM_CONFIG)" bash scripts/build-llvm-tool.sh "$(O)/iyi$(EXE)" "$@" src/compiler/tools/compile.iyi
-	@echo "built $@"
 
 $(O)/$(IYI_FETCH_BIN): $(O)/iyi$(EXE) tools/iyi-fetch/fetch.iyi $(shell find src/iyi src/std -name '*.iyi')
 	@mkdir -p $(O)

@@ -40,14 +40,14 @@ import compiler/ir/inst::{Block, CallConv}
 import compiler/ir/types::{IrType}
 import compiler/ir/values::{Value}
 import compiler/lower/typer::{LowerTyper, passed_by_value?}
-import compiler/types/types::{MixedUnionType, ReferenceUnionType, NilableType, NilableReferenceUnionType, NilableProcType, PointerInstanceType, ProcInstanceType, TypeQueries, VirtualType}
+import compiler/types/types::{MixedUnionType, ReferenceUnionType, NilableType, NilableReferenceUnionType, NilableProcType, PointerInstanceType, ProcInstanceType, TypeQueries, VirtualMetaclassType, VirtualType}
 import compiler/lower/context::{BodyVisit, BranchPhi, Lowerer, LowerVar}
 import compiler/lower/locals::{preallocate_locals}
 import compiler/lower/helpers::{abi_name, int1, llvm_nil, load_aligned, store_aligned, at_terminator?, raise_overflow_name, windows_personality_fun}
 import compiler/lower/cond::{cond_bool, nil_condition?}
 import compiler/lower/phi::{LowerPhi}
 import compiler/lower/pending::{refuse_port, pending_visit_node}
-import compiler/lower/call::{codegen_call_node, codegen_responds_to, responds_to_value, declare_lib_var, folded_size_of?}
+import compiler/lower/call::{codegen_call_node, codegen_responds_to, responds_to_value, declare_lib_var, folded_size_of?, static_is_a}
 import compiler/lower/block::{branch_to_phi, lower_yield}
 import compiler/lower/ensure::{lower_exception_handler, execute_ensures_until, set_ensure_exception_handler}
 import compiler/lower/fun::{block_ended?, declared_or_defined_fun, function_attributes, target_def_fun, clear_fun_emission_done}
@@ -62,8 +62,8 @@ import compiler/semantic/spawn_placement::{SpawnAnalysis, SpawnTarget, spawn_cal
 import compiler/lower/cast::{assign, clear_value_holes, downcast, match_type_id, mixed_union_type?, pointer_of_value, to_lhs, to_rhs, type_id_of_value, type_id_value, union_temp, upcast}
 import compiler/semantic/main_visitor::{MainVisitor, node_class_name}
 import compiler/semantic/top_level::{Type, NilType, MetaclassType, UnionType, TopLevelVisitor}
-import compiler/semantic/top_level::{LibType}
-import compiler/lower/const::{codegen_path, codegen_path_assign, initialize_program_constants, path_const, literal_of_type}
+import compiler/semantic/top_level::{LibType, VoidType}
+import compiler/lower/const::{clean_fun_consts, codegen_path, codegen_path_assign, initialize_program_constants, path_const, literal_of_type, unsettle_fun_consts}
 import compiler/lower/class_var::{class_body_enter, class_body_leave, module_body_enter, codegen_class_var_read, codegen_class_var_assign, codegen_pointerof_class_var, codegen_type_declaration_class_var, in_class_body?, store_class_var}
 import compiler/lower/instance_var::{read_instance_var, self_argument}
 import compiler/lower/instance_var::{codegen_instance_var_read, codegen_pointerof_instance_var, store_instance_var}
@@ -150,6 +150,9 @@ end
 # The hosted `codegen` of a program into `m`: the entry of the unit. `root` is the program's
 # parsed tree, `analysed` the semantic pass that typed it.
 pub def codegen_program(root : ASTNode, analysed : MainVisitor, typer : LowerTyper, m : Module, stub_defs : Hash(String, String)? = nil, stubbed_defs : Hash(String, String)? = nil, context_out : Array(Lowerer)? = nil) : Nil
+  # Hosted marks the constants code that runs reads once the program is typed (semantic.cr:78); a declaration
+  # initialises only those (codegen_path_assign).
+  analysed.mark_reached_constants
   low = Lowerer.new(m, typer, analysed)
   if contexts = context_out
     contexts << low
@@ -200,6 +203,9 @@ pub def codegen_program(root : ASTNode, analysed : MainVisitor, typer : LowerTyp
   emit_well_known_funs(low)
   facts = ClosureFacts.new(analysed)
   program_frame = facts.analyse_program(root)
+  if reason = facts.refusal
+    refuse_port(reason)
+  end
   low.current_context.closure_facts = facts
   captured = [] of String
   program_frame.closured.each { |var| captured << var.name }
@@ -247,6 +253,8 @@ pub def codegen_fun_def(low : Lowerer, node : FunDef, well_known : Bool) : Nil
     return
   end
   rec = rec_opt.as(LibFun)
+  # Hosted visit(FunDef) (codegen.cr:870): a fun a later one of its real name replaced emits nothing (External#dead).
+  return if rec.dead
   name = rec.real_name
   if low.fun_defs_done[name]?
     return
@@ -263,8 +271,9 @@ pub def codegen_fun_def(low : Lowerer, node : FunDef, well_known : Bool) : Nil
   low.fun_defs_done[name] = true
   ret = rt.as(Type)
   if !well_known && !rec.used
-    # The allocator can have declared __iyi_new already. Hosted codegen_fun (fun.cr:717-725)
-    # reuses that declaration before the unused-fun pass fills in its body.
+    # Declared here and filled in by the unused-fun pass. A receiverless call lowered before the main code reaches the
+    # fun's definition (lowcross_defer_marks' `later_lit`, wait_lowcross_defer_constfunearly) has declared it already:
+    # hosted codegen_fun (fun.cr:717-725) reuses that declaration, and so does this.
     fn = declared_or_defined_fun(low, name, fun_def_type(low, rec, ret))
     fn.call_convention = CallConv::C
     low.unused_fun_defs << node
@@ -343,6 +352,8 @@ pub def emit_well_known_funs(low : Lowerer, census : Bool = false) : Nil
   low.analysed.program.global_funs.each do |record|
     next unless well_known_fun?(low, record.name)
     if node = record.node
+      # Lowered here, not where the hosted cleanup cleans it (cleanup_transformer.cr:2643-2652): its reads are unsettled.
+      unsettle_fun_consts(low, node)
       codegen_fun_def(low, node, false)
     end
   end
@@ -670,6 +681,9 @@ pub def codegen_node(low : Lowerer, node : ASTNode) : Nil
     return
   end
   if node.is_a?(FunDef)
+    if fun_body = node.as(FunDef).body
+      clean_fun_consts(low, fun_body.as(ASTNode))
+    end
     codegen_fun_def(low, node.as(FunDef), false)
     low.last = llvm_nil(low)
     return
@@ -692,7 +706,6 @@ pub def codegen_node(low : Lowerer, node : ASTNode) : Nil
   end
   if node.is_a?(Call)
     # The hosted cleanup replaces expanded calls before codegen (call.cr:4-7).
-    # Body typing also records bare local reads that arrived as Call syntax.
     call = node.as(Call)
     if analysis = low.spawn_analysis
       if spawn_call?(low.analysed, call)
@@ -1280,9 +1293,12 @@ end
 # The branch shared by `if`, `unless`, `&&` and `||`. `node` gives the merged type.
 pub def codegen_branch(low : Lowerer, node : ASTNode, cond_node : ASTNode, then_node : ASTNode, else_node : ASTNode) : Nil
   if calls_c_question?(low, cond_node)
-    # The answer is no for every program this pipeline links: an x86_64 Linux executable links no libc, so a program
-    # that calls C is refused at the link by the symbol's name, and one that links calls none. The hosted compiler's
-    # count of C calls outside the prelude (Program#iyi_calls_c?) is not ported, and nothing here needs it.
+    # No, on every target, where hosted answers yes for a program whose own code calls C (Program#iyi_calls_c?). A
+    # deliberate difference: the question is whether the program's C needs libc's thread state, which only a thread
+    # libc made has (issue #158). An x86_64 Linux executable built here links no libc: the C it calls is the C subset
+    # (native/rt/libc_linux_x86_64.ir), which keeps no per-thread state and has no pthread_create, and any other C name
+    # is refused at the link by its name. So a raw clone runs that C as libc's thread runs glibc's, and the libc branch
+    # could not link (bench/fixtures/calls_c_threads.iyi, lower/NEEDS.md). Darwin and Windows never ask.
     codegen_folded_branch(low, node, else_node)
     return
   end
@@ -1420,24 +1436,6 @@ def codegen_folded_branch(low : Lowerer, node : ASTNode, branch : ASTNode) : Nil
   else
     low.last = upcast(low, value, b, m)
   end
-end
-
-# Whether the analysed types decide a type test: true when the object's type is what the test narrows it to,
-# false when nothing of it is, nil when the value decides (a union, or a virtual type with other subclasses). The
-# object and the tested type must both be typed.
-pub def static_is_a(low : Lowerer, node : IsA) : Bool?
-  obj_t = low.analysed.type_of?(node.obj)
-  const_t = low.analysed.type_of?(node.const)
-  return nil if obj_t.nil? || const_t.nil?
-  ot = TypeIndirection.remove_indirection(obj_t.as(Type))
-  ct = TypeIndirection.remove_indirection(const_t.as(Type))
-  if ct.is_a?(MetaclassType)
-    ct = ct.as(MetaclassType).instance_type
-  end
-  filtered = TypeIntersect.common_descendent(low.analysed.program, ot, ct)
-  return false if filtered.nil?
-  return true if filtered.as(Type).full_name == ot.full_name
-  nil
 end
 
 # An `if`'s condition as hosted transform(If) reads it (cleanup_transformer.cr:2481-2505): a lone parenthesized
@@ -1816,14 +1814,22 @@ pub def codegen_is_a(low : Lowerer, node : IsA) : Nil
   if const_t.nil?
     refuse_port("lower: is_a? of #{ot.full_name}: the restriction has no analysed type (hosted codegen.cr: codegen_type_filter)")
   end
-  ct = TypeIndirection.remove_indirection(const_t.as(Type))
-  if ct.is_a?(MetaclassType)
-    ct = ct.as(MetaclassType).instance_type
+  # Hosted codegen_type_filter (codegen.cr 2185-2203): the value's type filtered by the restriction (`filter_by`,
+  # common_descendent) is matched against the value's type id. A restriction written `Kid.class` is typed Kid.class or
+  # Kid+.class, so a metaclass value (`c.is_a?(Kid.class)` on a Base+.class, `Kid.is_a?(Base.class)`) is filtered as one.
+  # The restriction is filtered as written and its indirection removed by the match (match.cr 4-5): `o.is_a?(GB)`
+  # on a Base+ filters to GB, whose including types (GB(T) among them) the match function compares one by one.
+  filtered = TypeIntersect.common_descendent(low.analysed.program, ot, const_t.as(Type))
+  # No common descendent: hosted cleanup folds the test to false (cleanup_transformer.cr transform_is_a_or_responds_to).
+  if filtered.nil?
+    low.last = int1(low, 0_i64)
+    return
   end
-  ct = TypeQueries.virtual_type(ct)
-  is_union_or_virtual = mixed_union_type?(ot) || ot.is_a?(ReferenceUnionType) || ot.is_a?(NilableType) || ot.is_a?(NilableReferenceUnionType) || ot.is_a?(NilableProcType) || ot.is_a?(VirtualType)
-  if !is_union_or_virtual && !ct.is_a?(VirtualType) && !ct.is_a?(UnionType)
-    if low.type_ids.type_id(ct) == low.type_ids.type_id(ot)
+  ft = filtered.as(Type)
+  fr = TypeIndirection.remove_indirection(ft)
+  is_union_or_virtual = mixed_union_type?(ot) || ot.is_a?(ReferenceUnionType) || ot.is_a?(NilableType) || ot.is_a?(NilableReferenceUnionType) || ot.is_a?(NilableProcType) || ot.is_a?(VirtualType) || ot.is_a?(VirtualMetaclassType)
+  if !is_union_or_virtual && !fr.is_a?(VirtualType) && !fr.is_a?(UnionType) && !fr.is_a?(VirtualMetaclassType)
+    if low.type_ids.type_id(fr) == low.type_ids.type_id(ot)
       low.last = int1(low, 1_i64)
     else
       low.last = int1(low, 0_i64)
@@ -1831,7 +1837,7 @@ pub def codegen_is_a(low : Lowerer, node : IsA) : Nil
     return
   end
   tid = type_id_of_value(low, node.obj, obj_val, ot)
-  low.last = match_type_id(low, ot, ct, tid)
+  low.last = match_type_id(low, ot, ft, tid)
 end
 
 # Evaluates a cast's operand. For a stored by-value union variable, returns its storage pointer
@@ -1940,7 +1946,9 @@ pub def codegen_nilable_cast(low : Lowerer, node : NilableCast) : Nil
   resulting_type = TypeIndirection.remove_indirection(res_t.as(Type))
   nil_t = low.analysed.program.nil_type
 
-  filtered = TypeIntersect.common_descendent(low.analysed.program, obj_type, to_type)
+  # Hosted filters by the written type (`obj_type.filter_by(to_type)`); the match and the casts remove its indirection:
+  # `o.as?(GB)` on a Base+ is GB, matched as GB's including union member by member (GB(T) among them).
+  filtered = TypeIntersect.common_descendent(low.analysed.program, obj_type, to_raw.as(Type))
   if filtered.nil?
     low.last = upcast(low, llvm_nil(low), nil_t, resulting_type)
     return

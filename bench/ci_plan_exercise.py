@@ -128,8 +128,10 @@ check("a change to CI whose base workflow cannot be read runs everything",
 
 # Each compiler component change selects macOS, Linux and Windows.
 for files, what in [
-    (["src/compiler/codegen/codegen.iyi"], "a self-host compiler source"),
+    (["src/compiler/compiler.iyi"], "a self-host compiler source"),
     (["bench/selfhost_lexer_exercise.sh"], "a self-host gate"),
+    (["bench/selfhost_std_programs_exercise.sh"], "the stage-one standard library program gate"),
+    (["bench/selfhost_std_programs.floor"], "the stage-one standard library program floor"),
     (["bench/native_elf_run.sh"], "the native Linux ELF execution gate"),
     (["bench/native_pe_exercise.sh"], "the native PE linker gate"),
     (["bench/native_win64_codegen_exercise.sh"], "the x86_64 Windows codegen gate"),
@@ -183,6 +185,27 @@ for changed in ["samples/iyi/hello.iyi", "samples/iyi/calc/parser.iyi"]:
     check(f"a change to {changed} does not select component-only jobs",
           not {"selfhost", "selfhost-ir-oracle", "selfhost-darwin", "selfhost-windows", "selfhost-linux-arm64"} & jobs,
           f"{reason}: {sorted(jobs)}")
+
+reason, jobs = planned("test/language/x_test.iyi")
+check("an iyi test change selects the fast tier without self-host jobs",
+      reason.startswith("the fast tier") and "iyi" in jobs
+      and not {"selfhost", "selfhost-ir-oracle", "selfhost-darwin", "selfhost-windows", "selfhost-linux-arm64"} & jobs,
+      f"{reason}: {sorted(jobs)}")
+
+# The parser gate already reads std exercises on master. This set holds the
+# selection a change to one such exercise had before the program floor.
+reason, jobs = planned("bench/" + "std_base32" + "_exercise.iyi")
+std_exercise_before = {
+    "build", "darwin", "darwin-build", "darwin-std", "darwin-std-siblings",
+    "docs", "iyi", "samples", "samples-surfaces", "selfhost", "selfhost-darwin",
+    "selfhost-ir-oracle", "selfhost-windows", "stale-callpath", "stale-darwin",
+    "stale-darwin-fresh", "stale-darwin-gates", "stale-equivalence", "stale-fresh",
+    "stale-rg3", "stale-windows", "stale-windows-fresh", "stale-windows-gates",
+    "std", "std-platforms", "std-siblings", "windows-gates", "windows-native",
+    "windows-native-gates", "windows-std", "windows-std-platforms", "windows-std-siblings",
+}
+check("a std exercise change selects what it selected before",
+      jobs == std_exercise_before, f"{reason}: {sorted(jobs)}")
 
 stale_jobs = {
     "iyi", "compiler-specs", "stale-rg3", "stale-callpath", "stale-equivalence", "stale-fresh",
@@ -501,6 +524,37 @@ check("a deal that drops one gate is refused", bool(deal_problems(rows[1:], on_d
 check("a deal that puts one gate in two shards is refused", bool(deal_problems(rows + rows[:1], on_disk, shards)),
       "the check accepted a gate in two shards")
 
+# A weight is the largest of a gate's host shares, as the weights file's header
+# says; a row left at one host's seconds deals by that host alone.
+weights_text = (ROOT / "bench" / "selfhost_gates.weights").read_text(encoding="utf-8")
+formula = re.search(r"max\(linux, darwin \* (\d+) / (\d+),\s*#\s*windows \* (\d+) / (\d+)\)", weights_text)
+
+
+def share_problems(text):
+    problems = []
+    darwin, windows = int(formula.group(1)) / int(formula.group(2)), int(formula.group(3)) / int(formula.group(4))
+    for found in re.finditer(r"^(\S+)\s+(\d+)\s+#\s*(.*)$", text, re.M):
+        gate, weight, note = found.group(1), int(found.group(2)), found.group(3)
+        hosts = {host: int(n.group(1)) for host in ("linux", "darwin", "windows")
+                 for n in [re.search(rf"\b{host} (\d+) \(n=", note)] if n}
+        if gate not in on_disk or not hosts:
+            continue
+        share = round(max(hosts.get("linux", 0), hosts.get("darwin", 0) * darwin, hosts.get("windows", 0) * windows))
+        # The rows round each host's median, so a share may differ by one.
+        if abs(weight - share) > 1:
+            problems.append(f"{gate}: weight {weight}, largest host share {share}")
+    return problems
+
+
+check("each measured weight is its gate's largest host share",
+      formula is not None and not share_problems(weights_text),
+      "\n".join(share_problems(weights_text)) if formula else "no max(linux, darwin * A / B, windows * C / D) in the header")
+linux_only = re.sub(r"^(selfhost_macros_exercise\s+)\d+(\s+#.*\blinux (\d+) \(n=)",
+                    lambda m: m.group(1) + m.group(3) + m.group(2), weights_text, count=1, flags=re.M)
+check("a weight left at its Linux seconds is refused",
+      formula is not None and linux_only != weights_text and bool(share_problems(linux_only)),
+      "the check accepted selfhost_macros_exercise weighed by Linux alone")
+
 # The lanes hold a memory limit. bench/selfhost_gates.memory is each gate's largest process, and what a shard's
 # lanes can hold at one moment, the largest gate of each lane, is within SELFHOST_LANE_MEMORY_MB.
 memory_file = ROOT / "bench" / "selfhost_gates.memory"
@@ -520,8 +574,8 @@ check("the lanes' memory limit is DEFAULT_LANE_MEMORY unless SELFHOST_LANE_MEMOR
 
 
 def is_large(gate, peaks, unmeasured, limit):
-    """Whether two of *gate*'s largest process are over *limit*: the gates the deal spreads first."""
-    return 2 * peaks.get(gate, unmeasured) > limit
+    """Whether *gate* and the largest measured peak exceed *limit* together."""
+    return peaks.get(gate, unmeasured) + unmeasured > limit
 
 
 def deal_uneven(rows, shards, peaks, unmeasured, limit):
@@ -538,6 +592,57 @@ def deal_uneven(rows, shards, peaks, unmeasured, limit):
             uneven.append(f"the {what}: shard {load.index(max(load)) + 1} holds {max(load)} s and shard "
                           f"{load.index(min(load)) + 1} holds {min(load)} s, more than the heaviest of them apart ({heaviest} s)")
     return uneven
+
+
+check("the large-gate check counts 4 beside 7 under a limit of 10",
+      is_large("b", {"a": 7, "b": 4, "c": 3}, 7, 10)
+      and not is_large("c", {"a": 7, "b": 4, "c": 3}, 7, 10)
+      and not is_large("a", {}, 0, 10)
+      and bool(deal_uneven([(1, 100, "a"), (2, 90, "c"), (2, 80, "b"), (3, 95, "x")],
+                           3, {"a": 7, "b": 4, "c": 7, "x": 1}, 7, 10))
+      and not deal_uneven([(1, 100, "a"), (2, 90, "c"), (3, 80, "b"), (3, 95, "x")],
+                          3, {"a": 7, "b": 4, "c": 7, "x": 1}, 7, 10),
+      "the checker missed a gate that cannot fit beside the largest gate")
+
+# Run the real shell dealer against a small gate set. The middle-sized gate
+# fits beside itself but not beside the largest one, and its shard changes
+# when it is dealt in the large phase. No fixture gate is executed.
+with tempfile.TemporaryDirectory() as temp:
+    fixture_bench = Path(temp) / "bench"
+    fixture_bench.mkdir()
+    fixture_driver = fixture_bench / "selfhost_gates.sh"
+    fixture_driver.write_bytes(driver.read_bytes())
+    fixture_gates = [("a", 100, 7204), ("c", 90, 7204), ("b", 80, 5555), ("x", 95, 1000)]
+    for name, _, _ in fixture_gates:
+        (fixture_bench / f"selfhost_{name}_exercise.sh").touch()
+    (fixture_bench / "selfhost_gates.weights").write_text(
+        "".join(f"selfhost_{name}_exercise {weight}\n" for name, weight, _ in fixture_gates), encoding="utf-8")
+    fixture_memory = fixture_bench / "selfhost_gates.memory"
+    fixture_memory.write_text(
+        "".join(f"selfhost_{name}_exercise {peak}\n" for name, _, peak in fixture_gates), encoding="utf-8")
+    fixture_env = {k: v for k, v in os.environ.items() if k != "SELFHOST_LANE_MEMORY_MB"}
+    fixture_env["SELFHOST_LANES"] = "1"
+
+    def fixture_listing():
+        return subprocess.run(["bash", str(fixture_driver), "--list", "3"], cwd=temp,
+                              capture_output=True, text=True, encoding="utf-8", env=fixture_env)
+
+    def fixture_shards(result):
+        found = [re.fullmatch(r"(\d+) \d+ selfhost_(\w+)_exercise", line)
+                 for line in result.stdout.splitlines()]
+        return {m.group(2): int(m.group(1)) for m in found if m}
+
+    fixture = fixture_listing()
+    check("the shell dealer spreads 5,555 MB beside a 7,204 MB largest gate before smaller gates",
+          fixture.returncode == 0 and fixture_shards(fixture) == {"a": 1, "c": 2, "b": 3, "x": 3}
+          and "# shard 3 of 3: 2 of 4 gates, 175 s by the weights, 80 s of it large gates" in fixture.stdout,
+          fixture.stdout + fixture.stderr)
+    fixture_memory.unlink()
+    fixture = fixture_listing()
+    check("the shell dealer treats every gate as small without a memory file",
+          fixture.returncode == 0 and fixture_shards(fixture) == {"a": 1, "x": 2, "c": 3, "b": 3}
+          and "# shard 3 of 3: 2 of 4 gates, 170 s by the weights, 0 s of it large gates" in fixture.stdout,
+          fixture.stdout + fixture.stderr)
 
 
 check("the deal's evenness check sees every large gate in one shard, and passes them spread",

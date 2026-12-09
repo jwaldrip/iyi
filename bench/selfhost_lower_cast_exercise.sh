@@ -409,7 +409,7 @@ checked_downcast_check() {
 }
 checked_downcast_check || { echo "  baseline: checked cast metadata differs"; status=1; }
 prove_mutation "checked cast swaps target and location" "$REPO/src/compiler/lower/primitives.iyi" \
-  '  low.builder.call(raise_fn.fn_type, raise_fn, [from_name, to_name, location] of Value, "")' '  low.builder.call(raise_fn.fn_type, raise_fn, [from_name, location, to_name] of Value, "")' -- checked_downcast_check || status=1
+  '  call_raise(low, raise_fn, [from_name, to_name, location] of Value)' '  call_raise(low, raise_fn, [from_name, location, to_name] of Value)' -- checked_downcast_check || status=1
 cross_cast_check() {
   cast_build -o "$WORK_NATIVE/cross_mut$EXE" "$REPO_NATIVE/bench/selfhost_lower_cast_exercise.iyi" > "$WORK/cross_mut.build.log" 2>&1 || return 2
   # shellcheck disable=SC2086
@@ -526,7 +526,7 @@ prove_mutation "wide boolean union store uses scalar alignment" "$REPO/src/compi
 cast_fixture=virtual_range
 new_cast_check || { echo "  baseline: virtual range differs"; status=1; }
 prove_mutation "an IsA restriction loses its virtual range" "$REPO/src/compiler/lower/lower.iyi" \
-  '  ct = TypeQueries.virtual_type(ct)' '  ct = TypeIndirection.remove_indirection(ct)' -- new_cast_check || status=1
+  '  ft = filtered.as(Type)' '  ft = filtered.is_a?(VirtualType) ? filtered.as(VirtualType).base_type : filtered.as(Type)' -- new_cast_check || status=1
 prove_mutation "virtual range excludes its first type id" "$REPO/src/compiler/lower/cast.iyi" \
   '      lower = low.builder.icmp(IntPredicate::SGE, param_tid, min_id)' '      lower = low.builder.icmp(IntPredicate::SGT, param_tid, min_id)' -- new_cast_check || status=1
 no_return_check() {
