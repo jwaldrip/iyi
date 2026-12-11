@@ -46,8 +46,12 @@ export IYI_PATH="$REPO_NATIVE/src"
 IYI="$REPO/bin/iyi"
 . "$REPO/bench/lib/mutation.sh"
 . "$REPO/bench/lib/pipeline_report.sh"
-WORK="$(mktemp -d "${TMPDIR:-/tmp}/iyi-pipeline.XXXXXX")" || exit 1
-ARTIFACT_DIR="${PIPELINE_ARTIFACT_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/iyi-pipeline-artifacts.XXXXXX")}"
+# macOS's own TMPDIR ends in a slash. The R-3 check from a linked directory matches hosted's sentence against $WORK,
+# and hosted names a directory with one slash, so the work directory is made without the doubled one.
+TMP_ROOT="${TMPDIR:-/tmp}"
+TMP_ROOT="${TMP_ROOT%/}"
+WORK="$(mktemp -d "$TMP_ROOT/iyi-pipeline.XXXXXX")" || exit 1
+ARTIFACT_DIR="${PIPELINE_ARTIFACT_DIR:-$(mktemp -d "$TMP_ROOT/iyi-pipeline-artifacts.XXXXXX")}"
 mkdir -p "$ARTIFACT_DIR"
 echo "  table sidecars: $ARTIFACT_DIR"
 trap 'rm -rf "$WORK"' EXIT
