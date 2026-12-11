@@ -39,6 +39,29 @@
   setter which checks the value and never hands it to the collector is
   caught.
 
+- **`Int64` counts and answers parity, and `String#split` takes a string.**
+  `3_i64.times { |i| ... }` yields `Int64`s and `odd?` and `even?` answer as
+  `Int32`'s do, on `UInt8` and `UInt64` too. `"a,b".split(",")` splits
+  at a separator of any length without `import std/text`, empty pieces
+  kept, and `"abc".split("")` is `["a", "b", "c"]`, as Crystal answers;
+  `std/text` keeps the form with a limit (#319, reported by @Lillevang).
+
+- **An x86_64 Linux program the self-hosted compiler builds may call any C,
+  and then links libc, as Go links a cgo program** (decided by the owner,
+  2026-12-08). A program whose C stays inside the C subset, or that calls
+  none, is still the static executable that loads nothing. One that calls a
+  C function outside the subset, or whose libs name a library such as
+  `@[Link("sqlite3")]`, is linked with glibc by the host's C compiler
+  (`$CC` or `cc`), as the hosted compiler links every Linux program, and
+  its threads are glibc's. `IyiThread.program_calls_c?` now answers as
+  the hosted compiler does, so a program that calls only subset C starts
+  its threads through `pthread_create` too; the subset gained the five
+  thread functions the runtime calls, a raw clone, so that program stays
+  static. A program that calls a `pthread_` function itself links glibc.
+  A lib's `ldflags:` go on the link line, split into words as the shell
+  splits them; one that asks the shell for more (an expansion, a pipe) is
+  refused by name. `pkg_config:` is still refused.
+
 - **The self-hosted compiler lowers checked multiplication of signed and
   unsigned integers.** It follows the hosted compiler's overflow checks and
   allows a negative result at the signed minimum; constant operands fold as
@@ -1051,6 +1074,22 @@
 
 ### Changed
 
+- **`"42".to_i64` without `import std/text` names the import.** The error
+  said "Did you mean 'to_i'?", a different method answering a different
+  type that `iyi fix` would have written in, and the `import std/text`
+  hint `"abc".chars` gets went unsaid. When a std module adds the very
+  method to a prelude receiver, the import is now the answer and no near
+  spelling is offered; a name no std module has still gets the suggestion.
+  A name the prelude has, called with what only a std overload takes, names
+  the module too (`"a,b".split(",", 2)`: "`std/text` adds `split` to String
+  taking 2 arguments"), and `String.to_i64` is no longer told an instance
+  method is on it (#319, reported by @Lillevang).
+
+- **Unchanged upstream source files are materialized from a pin.** `make`
+  puts missing files listed in `crystal-upstream.lock` in place before building.
+  Git ignores those files; run `scripts/crystal-upstream.sh adopt path/to/file`
+  to bring an edited file into the repository.
+
 - **The body-typing checks run as three independently runnable gates.**
   The second gate's checks and mutation proofs are split between parts 2
   and 3, with the same shared setup and only part 1 writing the fixture
@@ -1130,6 +1169,32 @@
   host) catches a copy that skips the live-in rows and one that drops bit
   63, and `native_regalloc/live_in_backward.ir` runs wrong on macOS arm64
   without the live-in rows.
+
+- **The shared linear register allocator solves a function's liveness
+  once.** A function with a copy to merge had it solved twice: once to
+  find the copies that do not interfere, and once more by the scan after
+  they were merged. The scan now takes the first solve's rows. A merge
+  changes only the columns of the registers it touched (a merged source,
+  a merged destination, a register whose `x = x` copy was dropped), so
+  those are cleared and worked out again from the rewritten blocks, and
+  every other column is kept. When the dropped copy was a block's last
+  instruction and the block's fall-through changes with it, the scan
+  solves from nothing as before. The solve itself evaluates a block again
+  only when a successor's live-in set has changed since the block was
+  last evaluated. The allocator decides nothing differently: the
+  compiler's own source compiled to the same bytes before and after the
+  change, by the LLVM-built compiler and by the self-built one. On macOS
+  arm64 that compile took 3.7 % fewer instructions on the compile thread
+  when the LLVM-built compiler did it (91.84 to 88.41 billion, the native
+  phase 35.26 to 32.32) and 5.8 % fewer when the self-built one did
+  (447.91 to 422.02 billion, the native phase 166.32 to 139.78).
+  `IYI_NATIVE_LIVENESS=solve` keeps the second solve as the reference.
+  `bench/native_regalloc_exercise.sh` emits each of its 71 fixtures under
+  both settings and requires the same object, and catches five broken
+  copies: a merged source's column left as it was, a definition that does
+  not stop the propagation, rows carried across a changed fall-through,
+  and a block not evaluated again after its successor, or after itself,
+  changed.
 
 - **Whether a type holds a `Pointer` no longer depends on which type the
   unsafe check asks about first, and a spawn's reach of unsafe code is
@@ -2803,20 +2868,25 @@
   literal the test becomes; lowering now does the same
   (`bench/fixtures/lower_responds_receiver.iyi`). Found while reviewing
   #281.
-- **Stage one refuses `responds_to?` of a union or virtual receiver whose
-  types answer differently.** Lowering answered such a test from the
-  static type alone: `false` for every union, and the base class's answer
-  for a virtual receiver whose subclass alone has the method, so the
-  program linked and gave the wrong answer. The hosted compiler folds the
-  test only when every run-time type answers alike and otherwise matches
-  the type id at run time (`codegen.cr`, `codegen_type_filter`). Lowering
-  now folds the alike cases the same way
+- **Stage one tests `responds_to?` of a union or virtual receiver whose
+  types answer differently as the hosted compiler does.** Lowering
+  answered such a test from the static type alone: `false` for every
+  union, and the base class's answer for a virtual receiver whose subclass
+  alone has the method, so the program linked and gave the wrong answer.
+  The hosted compiler folds the test only when every run-time type answers
+  alike and otherwise matches the type id at run time (`codegen.cr`,
+  `codegen_type_filter`), and narrows the variable it tests to the types
+  that answer. Lowering now folds the alike cases the same way
   (`bench/fixtures/lower_responds_union.iyi`, the hosted module function
-  for function) and refuses the others by name
-  (`bench/fixtures/responds_union_refuse.iyi`,
-  `responds_virtual_refuse.iyi`); the lowering-core gate holds three
-  broken copies, the old fold among them. The run-time test itself is not
-  ported (`src/compiler/lower/NEEDS.md`).
+  for function) and matches the others at run time, and the typer narrows
+  the variable, so `x.only_a` under `if x.responds_to?(:only_a)` builds
+  (`bench/fixtures/lower_responds_runtime_union.iyi`,
+  `lower_responds_runtime_virtual.iyi`); the lowering-core gate holds
+  broken copies of the fold, the run-time match and the narrowing. A method
+  an included module gives, or a generic instance's generic defines, now
+  answers as it does for a call (`lower_responds_runtime_module.iyi`), and
+  an `&&` that a `responds_to?` decides no longer lowers the branch it never
+  takes (`lower_responds_and_else.iyi`).
 - **A yield in a def that also captures or forwards its block calls the
   captured proc** (#282, @jwaldrip). The port refused such a yield ("yield
   with no block in scope"). As in the hosted `visit(Yield)`, the yield is
@@ -32317,7 +32387,7 @@ the same flags.
 
 - **`samples/iyi/calc`: a language, in the language.** Three modules — a
   scanner, a parser and an evaluator — reading a program from standard input,
-  written against iyi's own 37,361-line library and nothing else. Every other
+  written against iyi's own 37,405-line library and nothing else. Every other
   sample is a page long, and a language that has only been used for pages has
   not been used.
 
