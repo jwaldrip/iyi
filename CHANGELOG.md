@@ -26,18 +26,20 @@
   compiler writes does not depend on the setting. A compile keeps most of
   what it allocates, so a larger growth trades memory for the collector's
   work. Measured on macOS arm64 (18 cores), the tool built at the release
-  tier compiling the compiler's own source at `-O0`: unset, 31.8 to 32.4 s
-  of processor time and a 4.0 GB peak; at 400, 25.4 s and 6.5 GB; at 800,
-  17.0 s and 8.2 GB; at 1600, 19.6 s and 6.3 GB. The compile thread does
-  the same work at every setting (261.4 to 262.7 billion instructions).
-  The saving is the collector's marker threads (97 billion instructions
-  unset, 24 billion at 800), so with cores to spare the wall time does not
-  move (12.8 to 14.0 s). `bench/native_opt_pipeline_exercise.sh` holds the
-  setting on macOS arm64 and Linux x86_64: a program that calls the setter
-  alone reads the growth back, the tool's IR and stage one's executable are
-  the same with the variable set, the refusals, and a mutation proof that a
-  setter which checks the value and never hands it to the collector is
-  caught.
+  tier compiling the compiler's own source at `-O0`, five runs unset and
+  four at each setting: unset, 31.1 to 33.4 s of processor time and a peak
+  of 4.9 to 5.2 GB; at 400, 23.2 to 24.2 s and 5.5 to 5.7 GB; at 800, 22.2
+  to 22.6 s and 7.7 to 7.8 GB; at 1600, 19.6 to 21.1 s and 7.7 to 7.8 GB.
+  The compile thread's work stays within 3% (260.5 to 267.2 billion
+  instructions). The saving is the collector's marker threads (86 to 92
+  billion instructions unset, 54 to 61 billion at 400, 37 to 38 billion at
+  1600), so with cores to spare the wall time barely moves (14.1 to 14.7 s
+  unset, 13.5 to 13.8 s at the three settings).
+  `bench/native_opt_pipeline_exercise.sh` holds the setting on macOS arm64
+  and Linux x86_64: a program that calls the setter alone reads the growth
+  back, the tool's IR and stage one's executable are the same with the
+  variable set, the refusals, and a mutation proof that a setter which
+  checks the value and never hands it to the collector is caught.
 
 - **`Int64` counts and answers parity, and `String#split` takes a string.**
   `3_i64.times { |i| ... }` yields `Int64`s and `odd?` and `even?` answer as
