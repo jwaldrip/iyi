@@ -6,6 +6,7 @@ src/compiler/backend/llvm/emit.iyi 4
 src/compiler/backend/llvm/import.iyi 0
 src/compiler/backend/llvm/translate.iyi 2
 src/compiler/backend/native.iyi 3
+src/compiler/collector_growth.iyi 2
 src/compiler/command/daemon.iyi 4
 src/compiler/command/driver.iyi 7
 src/compiler/command/execute.iyi 2
@@ -130,6 +131,7 @@ src/compiler/native/link/codesign.iyi 5
 src/compiler/native/link/elf_exe.iyi 4
 src/compiler/native/link/host_exports.iyi 5
 src/compiler/native/link/imports.iyi 5
+src/compiler/native/link/libc_link.iyi 1
 src/compiler/native/link/link.iyi 6
 src/compiler/native/link/macho_exe.iyi 9
 src/compiler/native/link/pe_exe.iyi 4
@@ -173,7 +175,7 @@ src/compiler/semantic/instance_vars.iyi 8
 src/compiler/semantic/lib_call.iyi 4
 src/compiler/semantic/literal_expander.iyi 3
 src/compiler/semantic/macro_bindings.iyi 2
-src/compiler/semantic/main_visitor.iyi 30
+src/compiler/semantic/main_visitor.iyi 31
 src/compiler/semantic/match.iyi 7
 src/compiler/semantic/math_interpreter.iyi 8
 src/compiler/semantic/method_lookup.iyi 4
@@ -184,7 +186,7 @@ src/compiler/semantic/restrictions.iyi 4
 src/compiler/semantic/share.iyi 5
 src/compiler/semantic/share_reach.iyi 11
 src/compiler/semantic/spawn_placement.iyi 14
-src/compiler/semantic/top_level.iyi 54
+src/compiler/semantic/top_level.iyi 55
 src/compiler/semantic/type_node_host.iyi 2
 src/compiler/semantic/type_nodes.iyi 1
 src/compiler/semantic/typed.iyi 4
