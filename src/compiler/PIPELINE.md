@@ -250,9 +250,9 @@ can show it.
 ```text
 table: hello defs-reached=984 defs-typed-clean=984 root-refusals=0 refusal-sites=0
 table: hello defs-lowered-clean=801 defs-probed=801 lowering-refusal-sites=0
-table: parse defs-reached=5103 defs-typed-clean=5103 root-refusals=0 refusal-sites=0
-table: parse defs-lowered-clean=4390 defs-probed=4390 lowering-refusal-sites=0
-table: compile_native defs-reached=42885 defs-typed-clean=42885 root-refusals=0 refusal-sites=0
-table: compile_native defs-lowered-clean=38390 defs-probed=38390 lowering-refusal-sites=0
+table: parse defs-reached=5108 defs-typed-clean=5108 root-refusals=0 refusal-sites=0
+table: parse defs-lowered-clean=4395 defs-probed=4395 lowering-refusal-sites=0
+table: compile_native defs-reached=42888 defs-typed-clean=42888 root-refusals=0 refusal-sites=0
+table: compile_native defs-lowered-clean=38393 defs-probed=38393 lowering-refusal-sites=0
 ```
 <!-- table:end -->
