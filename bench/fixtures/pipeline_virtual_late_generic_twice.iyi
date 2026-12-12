@@ -2,7 +2,7 @@
 # later. The new lookup over Base+ meets K twice (under GB and under GB(Int32)) next to GD(Int32), whose superclass
 # GB(Int32) is K's too. Hosted's dispatch drops the call for GD(Int32) (it prints `no` and nothing for
 # `show(arr[2])`; NEEDS.md), so the port refuses it by name instead of printing `gd`
-# (bench/selfhost_pipeline_exercise.sh).
+# (bench/selfhost_pipeline.sh).
 class Base
   def name : String
     "base"
