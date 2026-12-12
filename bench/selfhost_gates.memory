@@ -1,7 +1,7 @@
 # The largest process each gate runs, in MB, which bench/selfhost_gates.sh
 # reads to keep its lanes within a host's memory. Each row is the gate name
-# without .sh, then the largest resident size of any one process the gate ran:
-# the largest of four runs of jwaldrip/iyi on GitHub's ubuntu-24.04 with two
+# without .sh, then the largest resident size of any one process the gate ran.
+# The original rows use four runs of jwaldrip/iyi on ubuntu-24.04 with two
 # lanes: 46383941610, 46396609552 and 46408443827 on eight shards, and
 # 46494731480 on nine. The first three agree within 25 MB for 75 of the 83
 # gates there were then. The fourth is within 25 MB of 68 of the 82 rows it
@@ -46,13 +46,16 @@
 # python's resource module, which Windows does not have).
 # bench/ci_plan_exercise.py holds the lanes to the rule.
 #
-# selfhost_pipeline_1_exercise's row is the one pipeline gate's, before it
-# was split into four, from jwaldrip/iyi run 46688594534 (job 142790711274,
-# ubuntu-24.04, the gate alone at ba793c6a5b): with the compile_native root,
-# section 6's --keep-going table build is its largest process, 5,555 MB
-# resident (5,736 MB working set on windows-2025). Without the root it was
-# 2,781. Section 6 is in part 1. Parts 2, 3 and 4 keep the row until a run
-# measures them: each runs a subset of the same work.
+# The four pipeline rows are Linux peaks from jwaldrip/iyi run 48917091522.
+# Part 1 includes the compile_native root and reached 8,455 MB. The original
+# gate measured 5,555 MB in run 46688594534. The 7 GB Mac skipped that root,
+# and the Windows runner cannot report per-gate peaks.
+#
+# The same Linux run raised six other peaks enough to change which gates
+# can share 12,500 MB: native_selfcompile, native_whole_program, daemon,
+# lower_gc_table, lower_types and proc_declaration. With the old rows,
+# shard 5 could pair part 1 with platform (8,455 + 5,151 MB). These sums
+# bound the recorded peaks; the processes need not peak at the same time.
 #
 # selfhost_fixed_point_exercise's row is the largest stage peak it printed:
 # 4,797 MB working set on Windows (tssh at e469cad44, stage three; the
@@ -81,10 +84,10 @@ native_obj_exercise 773
 native_opt_exercise 745
 native_pe_exercise 791
 native_regalloc_exercise 695
-native_selfcompile_exercise 2859
+native_selfcompile_exercise 4412
 native_source_exercise 2819
 native_wasm_exercise 2701
-native_whole_program_exercise 6899
+native_whole_program_exercise 8783
 native_x86_64_exercise 372
 selfhost_arg_arms_exercise 2703
 selfhost_ast_exercise 987
@@ -96,7 +99,7 @@ selfhost_call_cover_exercise 1010
 selfhost_closures_exercise 7132
 selfhost_command_exercise 7051
 selfhost_compile_exercise 2819
-selfhost_daemon_exercise 5117
+selfhost_daemon_exercise 6355
 selfhost_default_values_exercise 2699
 selfhost_diagnostic_total_exercise 1254
 selfhost_enum_primitive_exercise 7131
@@ -116,24 +119,24 @@ selfhost_lower_core_1_exercise 2702
 selfhost_lower_core_2_exercise 2702
 selfhost_lower_ensure_exercise 2701
 selfhost_lower_gc_barrier_exercise 2778
-selfhost_lower_gc_table_exercise 5116
+selfhost_lower_gc_table_exercise 6355
 selfhost_lower_globals_exercise 2699
 selfhost_lower_group_output_exercise 2778
 selfhost_lower_primitives_exercise 2702
-selfhost_lower_types_exercise 5112
+selfhost_lower_types_exercise 6351
 selfhost_lowering_census_exercise 2698
 selfhost_macros_exercise 7131
 selfhost_native_process_exercise 2752
 selfhost_normalizer_exercise 7146
 selfhost_parser_exercise 1354
-selfhost_pipeline_1_exercise 5555
-selfhost_pipeline_2_exercise 5555
-selfhost_pipeline_3_exercise 5555
-selfhost_pipeline_4_exercise 5555
+selfhost_pipeline_1_exercise 8455
+selfhost_pipeline_2_exercise 3516
+selfhost_pipeline_3_exercise 3516
+selfhost_pipeline_4_exercise 4282
 selfhost_platform_exercise 5095
 selfhost_prelude_exercise 2817
 selfhost_prelude_whole_exercise 2798
-selfhost_proc_declaration_exercise 5110
+selfhost_proc_declaration_exercise 6352
 selfhost_samples_exercise 2839
 selfhost_semantic_calls_exercise 7119
 selfhost_semantic_declarations_exercise 7139
