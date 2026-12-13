@@ -6,6 +6,7 @@ src/compiler/backend/llvm/emit.iyi 4
 src/compiler/backend/llvm/import.iyi 0
 src/compiler/backend/llvm/translate.iyi 2
 src/compiler/backend/native.iyi 3
+src/compiler/collector_growth.iyi 2
 src/compiler/command/daemon.iyi 5
 src/compiler/command/driver.iyi 7
 src/compiler/command/execute.iyi 2
@@ -85,7 +86,8 @@ src/compiler/lower/phi.iyi 2
 src/compiler/lower/preempt.iyi 2
 src/compiler/lower/primitives.iyi 3
 src/compiler/lower/proc.iyi 2
-src/compiler/lower/program.iyi 6
+# file shrank: the file declares 5 types and every one is identical; this row was 6 while the file declared more
+src/compiler/lower/program.iyi 5
 # file shrank: the file declares 1 types and every one is identical; this row was 2 while the file declared more
 src/compiler/lower/symbols.iyi 1
 src/compiler/lower/type_id.iyi 2

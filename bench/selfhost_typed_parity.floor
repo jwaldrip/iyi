@@ -38,9 +38,10 @@ src/compiler/backend/llvm/translate.iyi 66
 # file shrank: the file holds 13 nodes and every one matches; this row was 22 while the file held more
 src/compiler/backend/native.iyi 13
 src/compiler/codegen/codegen.iyi 291
+src/compiler/collector_growth.iyi 4
 src/compiler/command/daemon.iyi 87
 src/compiler/command/driver.iyi 292
-src/compiler/command/execute.iyi 35
+src/compiler/command/execute.iyi 37
 src/compiler/command/test_runner.iyi 32
 src/compiler/compiler.iyi 86
 src/compiler/exception_handlers.iyi 24
@@ -121,7 +122,8 @@ src/compiler/lower/preempt.iyi 75
 src/compiler/lower/primitives.iyi 160
 # file shrank: the file holds 47 nodes and every one matches; this row was 48 while the file held more
 src/compiler/lower/proc.iyi 50
-src/compiler/lower/program.iyi 117
+# file shrank: the file holds 114 nodes and every one matches; this row was 117 while the file held more
+src/compiler/lower/program.iyi 114
 # file shrank: the file holds 18 nodes and every one matches; this row was 25 while the file held more
 src/compiler/lower/symbols.iyi 19
 src/compiler/lower/type_id.iyi 32
@@ -182,9 +184,8 @@ src/compiler/native/obj/coff.iyi 138
 src/compiler/native/obj/elf.iyi 144
 src/compiler/native/obj/macho.iyi 179
 src/compiler/native/obj/object.iyi 106
-src/compiler/native/regalloc.iyi 15
-# file shrank: the file holds 83 nodes and every one matches; this row was 87 while the file held more
-src/compiler/native/regalloc_linear.iyi 105
+src/compiler/native/regalloc.iyi 16
+src/compiler/native/regalloc_linear.iyi 110
 src/compiler/native/rt/builtins_text.iyi 4
 src/compiler/native/rt/libc_linux_amd64_text.iyi 4
 src/compiler/native/rt/start_linux_amd64_text.iyi 4
@@ -241,7 +242,7 @@ src/compiler/syntax/transformer.iyi 119
 src/compiler/syntax/visitor.iyi 342
 src/compiler/tools/bind.iyi 76
 src/compiler/tools/compile.iyi 15
-src/compiler/tools/compile_native.iyi 52
+src/compiler/tools/compile_native.iyi 54
 src/compiler/tools/format.iyi 9
 # file shrank: the duplicate visit(Metaclass) the train5 merge kept went (oracle 354 -> 353, one matched node); the 41 unmatched nodes are unchanged; this row was 313 while the file held more
 src/compiler/tools/formatter.iyi 314
