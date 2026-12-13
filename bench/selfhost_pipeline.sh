@@ -1447,6 +1447,27 @@ prove_mutation "a class variable's declaration is read as an unsafe value" "$REP
   builds_mutation_check pipeline_unsafe_ivar_decl "\`@@registry\` is a \`(Pointer(Int64) | Nil)\`" || status=1
 fi # part 1
 
+# Both the block checks in part 2 and the declarations in part 3 use these.
+# port_refuses_with TOOL FIXTURE TEXT: 0 when TOOL refuses bench/fixtures/FIXTURE.iyi with TEXT, 1 when it builds
+# it or refuses it without TEXT, 2 when it could not be run.
+port_refuses_with() {
+  local rc=0
+  rm -f "$WORK/$2.with$EXE"
+  "$1" "$REPO_NATIVE/bench/fixtures/$2.iyi" -o "$WORK_NATIVE/$2.with$EXE" --pipeline typed --prelude --probe-phase \
+    > "$WORK/$2.with.log" 2>&1 || rc=$?
+  [ "$rc" -eq 1 ] && [ ! -e "$WORK/$2.with$EXE" ] && grep -Fq -- "$3" "$WORK/$2.with.log" && return 0
+  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
+    echo "decisive: $2 is not refused with: $3"
+    return 1
+  fi
+  cat "$WORK/$2.with.log"
+  return 2
+}
+refuses_with_mutation_check() {
+  build_tool "$TOOL_SRC" "$WORK/refuses_with_tool" || return 2
+  port_refuses_with "$WORK/refuses_with_tool$EXE" "$@"
+}
+
 if part 2; then # sections 4i-c to 4j and the two link sections 4k
 echo "== 4i-c. Blocks never yielded, typed block parameters never read, captured blocks forwarded, a block given to a def that takes none or none to one that needs it, typeof in a declared type"
 # Section 4i runs pipeline_unyielded_block, pipeline_unread_typed_block, pipeline_block_forward and
@@ -1486,25 +1507,6 @@ for pair in "unread_typed_block_body:undefined method 'zork' for Int32" \
     status=1
   fi
 done
-# port_refuses_with TOOL FIXTURE TEXT: 0 when TOOL refuses bench/fixtures/FIXTURE.iyi with TEXT, 1 when it builds
-# it or refuses it without TEXT, 2 when it could not be run.
-port_refuses_with() {
-  local rc=0
-  rm -f "$WORK/$2.with$EXE"
-  "$1" "$REPO_NATIVE/bench/fixtures/$2.iyi" -o "$WORK_NATIVE/$2.with$EXE" --pipeline typed --prelude --probe-phase \
-    > "$WORK/$2.with.log" 2>&1 || rc=$?
-  [ "$rc" -eq 1 ] && [ ! -e "$WORK/$2.with$EXE" ] && grep -Fq -- "$3" "$WORK/$2.with.log" && return 0
-  if [ "$rc" -eq 0 ] || [ "$rc" -eq 1 ]; then
-    echo "decisive: $2 is not refused with: $3"
-    return 1
-  fi
-  cat "$WORK/$2.with.log"
-  return 2
-}
-refuses_with_mutation_check() {
-  build_tool "$TOOL_SRC" "$WORK/refuses_with_tool" || return 2
-  port_refuses_with "$WORK/refuses_with_tool$EXE" "$@"
-}
 prove_mutation_all "a block parameter the normalizer drops leaves its def taking no block" \
   "$REPO/src/compiler/semantic/normalizer.iyi" \
   '        res.macro_yields = true' '        res.macro_yields = false' -- \

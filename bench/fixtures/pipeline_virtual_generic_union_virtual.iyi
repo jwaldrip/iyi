@@ -2,7 +2,7 @@
 # makes GD(Int32) (`GD(T) < GB(T)`) under the GB(Int32) that K (`K < GB(Int32)`) made before. The call observes Oth,
 # the last type its lookup attached to, and making GD(Int32) notifies GB(Int32) and Base, not Oth, so hosted's
 # dispatch has no arm for GD(Int32): it prints `no k oth oth2` and nothing for it (NEEDS.md). The port refuses it by
-# name (bench/selfhost_pipeline_exercise.sh).
+# name (bench/selfhost_pipeline.sh).
 class Base
   def name : String
     "base"
