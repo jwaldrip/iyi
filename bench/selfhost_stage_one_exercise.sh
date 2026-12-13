@@ -35,6 +35,10 @@ ORIGINAL_PATH="$PATH"
 mkdir -p "$WORK/tmp" "$WORK/out" "$WORK/out2" "$WORK/dir"
 tripwire_setup "$WORK/tripwire" "$WORK/tripwire.log" || exit 1
 
+# The temporary directory stage one runs under: the gate's own, which `empty_tmp` finds empty after a run,
+# unless a check names another here for one run.
+STAGE1_TMPDIR=""
+
 run_stage1() {
   local arg
   local -a native_args=()
@@ -46,7 +50,7 @@ run_stage1() {
   done
   # STAGE1_PATH replaces the tripwire's PATH for a build that links libc, which runs the host's cc by design.
   env -u IYI_PATH -u CRYSTAL_PATH -u IYI_OPTS -u CRYSTAL_OPTS \
-    TMPDIR="$WORK_NATIVE/tmp" PATH="${STAGE1_PATH:-$TRIPWIRE_PATH:$ORIGINAL_PATH}" "$STAGE1" "${native_args[@]}"
+    TMPDIR="${STAGE1_TMPDIR:-$WORK_NATIVE/tmp}" PATH="${STAGE1_PATH:-$TRIPWIRE_PATH:$ORIGINAL_PATH}" "$STAGE1" "${native_args[@]}"
 }
 
 invoke_stage1() {
@@ -328,6 +332,24 @@ check_hello_paths() {
   after="$(ls -i "$WORK/out/hello$EXE" | awk '{ print $1 }')"
   [ "$before" != "$after" ] || { echo "  FAIL: rebuild reused executable inode $before"; return 1; }
   execute_native "$WORK/out/hello$EXE" && [ "$NATIVE_RC" -eq 0 ] &&
+    cmp -s "$WORK/hello.expected" "$WORK/native.stdout"
+}
+
+# The link makes its file beside the output and never under the temporary directory. It made that file through a
+# path from the temporary directory to the output's, and stage one panicked where there is no such path: an
+# output on another Windows drive than %TEMP% (GitHub's Windows runner: C: and D:). A temporary directory that
+# does not exist stands for that one on every host: the build must not need it, and must not leave its file.
+check_build_without_tmp() {
+  rm -f "$WORK/out/notmp$EXE"
+  STAGE1_TMPDIR="$WORK_NATIVE/no-such-tmp"
+  invoke_stage1 build "$REPO/samples/iyi/hello.iyi" -o "$WORK/out/notmp$EXE"
+  STAGE1_TMPDIR=""
+  [ "$RC" -eq 0 ] && [ ! -s "$WORK/stdout" ] && [ ! -s "$WORK/stderr" ] ||
+    { show_failure "build with no temporary directory exited $RC"; return 1; }
+  [ ! -e "$WORK/no-such-tmp" ] || { echo "  FAIL: the build made the temporary directory it must not need"; return 1; }
+  [ -z "$(ls -A "$WORK/out" | grep '^\.iyi-link')" ] ||
+    { echo "  FAIL: a link left its file beside the output"; ls -A "$WORK/out"; return 1; }
+  execute_native "$WORK/out/notmp$EXE" && [ "$NATIVE_RC" -eq 0 ] &&
     cmp -s "$WORK/hello.expected" "$WORK/native.stdout"
 }
 
@@ -1091,6 +1113,7 @@ if [ "$STAGE1_FLOOR" = run ]; then
   fi
   if [ "$primary_ok" -eq 1 ]; then
     case_run "output directories and new-inode rebuild" check_hello_paths
+    case_run "the link needs no temporary directory and leaves no file" check_build_without_tmp
     case_run "accepted options and empty prelude" check_accepted_options
     case_run "--release sets the release flag and -O 3 does not" check_release_flag
     make_test_fixtures
@@ -1242,6 +1265,18 @@ check_windows_triple_regresses() {
   return 0
 }
 
+# A link that makes its file under the temporary directory builds nothing where there is none.
+check_tmp_regresses() {
+  build_mutant || return 2
+  [ "$primary_ok" -eq 1 ] || { echo "  hello baseline failed; mutation detection is unproven"; return 2; }
+  rm -f "$WORK/out/mut-notmp$EXE"
+  STAGE1_TMPDIR="$WORK_NATIVE/no-such-tmp"
+  invoke_stage1 build "$REPO/samples/iyi/hello.iyi" -o "$WORK/out/mut-notmp$EXE"
+  STAGE1_TMPDIR=""
+  if [ "$RC" -ne 0 ] && [ ! -e "$WORK/out/mut-notmp$EXE" ]; then return 1; fi
+  return 0
+}
+
 check_test_mutant() {
   local name="$1" directory="$2" rc
   shift 2
@@ -1302,6 +1337,14 @@ if [ "$STAGE1_FLOOR" = run ]; then
   if prove_mutation "run drops the child exit status" "$REPO/src/compiler/command/execute.iyi" \
     '      return child.exit_code' '      return 0' \
     -- check_run_regresses; then
+    mutations_caught=$((mutations_caught + 1))
+  else
+    status=1
+  fi
+  mutations_run=$((mutations_run + 1))
+  if prove_mutation "the link makes its file under the temporary directory" "$REPO/src/compiler/lower/program.iyi" \
+    '  temp = fresh_link_file(File.dirname(File.expand_path(output)))' '  temp = File.tempfile(".iyi-link")' \
+    -- check_tmp_regresses; then
     mutations_caught=$((mutations_caught + 1))
   else
     status=1

@@ -15,6 +15,42 @@
 
 ### Added
 
+- **The self-hosted compiler's own collector takes its growth from `IYI_GC_GROWTH`.**
+  Growth is what the compiler may allocate before its next collection, in
+  hundredths of what survived the last one: 200 when the variable is unset,
+  the runtime's default. The runtime does not change, and a program the
+  compiler builds does not read the variable. `iyi-compile-native` and the
+  command (`iyi build`, `iyi run`) read it before they compile
+  (`compiler/collector_growth.iyi`). A value that is not a whole percentage
+  from 1 to 100000 is refused by name with nothing written, and what the
+  compiler writes does not depend on the setting. A compile keeps most of
+  what it allocates, so a larger growth trades memory for the collector's
+  work. Measured on macOS arm64 (18 cores), the tool built at the release
+  tier compiling the compiler's own source at `-O0`, five runs unset and
+  four at each setting: unset, 31.1 to 33.4 s of processor time and a peak
+  of 4.9 to 5.2 GB; at 400, 23.2 to 24.2 s and 5.5 to 5.7 GB; at 800, 22.2
+  to 22.6 s and 7.7 to 7.8 GB; at 1600, 19.6 to 21.1 s and 7.7 to 7.8 GB.
+  The compile thread's work stays within 3% (260.5 to 267.2 billion
+  instructions). The saving is the collector's marker threads (86 to 92
+  billion instructions unset, 54 to 61 billion at 400, 37 to 38 billion at
+  1600), so with cores to spare the wall time barely moves (14.1 to 14.7 s
+  unset, 13.5 to 13.8 s at the three settings).
+  `bench/native_opt_pipeline_exercise.sh` holds the setting on macOS arm64
+  and Linux x86_64: a program that calls the setter alone reads the growth
+  back, the tool's IR and stage one's executable are the same with the
+  variable set, the refusals, and a mutation proof that a setter which
+  checks the value and never hands it to the collector is caught.
+
+- **`iyi doc` and `iyi mod context` show a module's overview** (#316): the
+  comment above its `module` line, printed as comment lines right under
+  that line (the `mod context` text pack keeps its first paragraph) and
+  given whole as `doc` in the API JSON (`doc --json`, `mod context --json`,
+  `mod dump --json`). Blank lines between two comment groups are one
+  paragraph break, and an annotation line above the header is read past.
+  The artifact carries it in a section of its own (`.iyimod` format v66, so
+  v65 artifacts are rebuilt) outside every hash, so editing an overview
+  rebuilds no dependent.
+
 - **`Int64` counts and answers parity, and `String#split` takes a string.**
   `3_i64.times { |i| ... }` yields `Int64`s and `odd?` and `even?` answer as
   `Int32`'s do, on `UInt8` and `UInt64` too. `"a,b".split(",")` splits
@@ -1146,6 +1182,32 @@
   63, and `native_regalloc/live_in_backward.ir` runs wrong on macOS arm64
   without the live-in rows.
 
+- **The shared linear register allocator solves a function's liveness
+  once.** A function with a copy to merge had it solved twice: once to
+  find the copies that do not interfere, and once more by the scan after
+  they were merged. The scan now takes the first solve's rows. A merge
+  changes only the columns of the registers it touched (a merged source,
+  a merged destination, a register whose `x = x` copy was dropped), so
+  those are cleared and worked out again from the rewritten blocks, and
+  every other column is kept. When the dropped copy was a block's last
+  instruction and the block's fall-through changes with it, the scan
+  solves from nothing as before. The solve itself evaluates a block again
+  only when a successor's live-in set has changed since the block was
+  last evaluated. The allocator decides nothing differently: the
+  compiler's own source compiled to the same bytes before and after the
+  change, by the LLVM-built compiler and by the self-built one. On macOS
+  arm64 that compile took 2.5 % fewer instructions on the compile thread
+  when the LLVM-built compiler did it (115.32 to 112.49 billion, the native
+  phase 38.48 to 35.76) and 4.2 % fewer when the self-built one did
+  (594.73 to 569.69 billion, the native phase 180.36 to 155.65).
+  `IYI_NATIVE_LIVENESS=solve` keeps the second solve as the reference.
+  `bench/native_regalloc_exercise.sh` emits each of its 72 fixtures under
+  both settings and requires the same object, and catches five broken
+  copies: a merged source's column left as it was, a definition that does
+  not stop the propagation, rows carried across a changed fall-through,
+  and a block not evaluated again after its successor, or after itself,
+  changed.
+
 - **Whether a type holds a `Pointer` no longer depends on which type the
   unsafe check asks about first, and a spawn's reach of unsafe code is
   settled once per call-graph cycle.** `alias R = Array(R) |
@@ -2273,6 +2335,35 @@
   which both formatters leave as written.
 
 ### Fixed
+
+- **`iyi build -o` in the self-hosted compiler builds to another Windows
+  drive than `%TEMP%`: the link no longer goes through the temporary
+  directory.** The link phase writes the executable to a new file beside
+  the output and renames it into place. It made that file with
+  `File.tempfile`, which makes its file under the temporary directory, by
+  way of a path from there to the output's directory. No such path exists
+  between two Windows drives, and stage one panicked `no relative path from`
+  the one `to` the other on GitHub's Windows runner, where `%TEMP%` is on
+  `C:` and the checkout on `D:`; the gates did not see it because each
+  sets `TMPDIR` under its own work directory. `link_program` now makes the
+  file itself, beside the output, with the exclusive create `File.tempfile`
+  uses (`File.open_new?`), named `.iyi-link_0` or the first after it that
+  nothing is at. `bench/selfhost_stage_one_exercise.sh` builds hello under
+  a temporary directory that does not exist, on every host, and finds no
+  such file left beside the output; a link put back under the temporary
+  directory fails it.
+
+- **A constant after an `of` literal is the next argument.**
+  `total({} of String => Int32, ZERO)` read `ZERO` as a second value type
+  and refused `Int32, ZERO` as a list of types; a literal or a local in
+  that place parsed. A type inside an expression (after `of`, after
+  `uninitialized`, in a type declaration such as `f(y : T, ZERO)`) now
+  goes on past a comma only when the list ends in `->`, a proc type's
+  inputs, so `{} of String => Int32, String -> Nil` still parses, with a
+  line break after a comma or a `|` and strings inside a bracket of it;
+  otherwise the comma ends the type, in call arguments, array and tuple
+  elements alike. Both compilers read it the same way (#321, reported by
+  @Lillevang).
 
 - **A type declared with its module's own name is no longer taken for the
   module.** In a package, `pub struct Fraction` in `module fraction` drew
