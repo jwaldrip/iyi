@@ -6184,14 +6184,13 @@ jobs:
   # --shard K/9): one job per shard, so no job holds every gate. PR #217's
   # Linux job ran 17 of its 22 gates in 86 minutes and was cancelled at its
   # 90-minute limit. semantic_calls alone took 2,151.5 s of that: its mutation
-  # proofs each rebuild the port driver. The shard dealer first spreads gates
-  # that cannot fit beside the largest measured peak under the default memory
-  # budget, then places the other gates by weight. The weights and their
-  # measurement limits are in bench/selfhost_gates.weights.
+  # proofs each rebuild the port driver. The shard dealer spreads large gates
+  # first, counting work that must share a lane as well as total weight.
+  # The weights and measurement limits are in bench/selfhost_gates.weights.
   # The pipeline and body-typing gates each run in four parts, calls in two.
   # For each shard, sum the host seconds in bench/selfhost_gates.weights
   # by lane and take the longer lane (one lane on darwin). Before setup the
-  # largest sums are 67.5 minutes on Linux, 108.3 on Windows and 63.5 on
+  # largest sums are 73.4 minutes on Linux, 130.7 on Windows and 74.5 on
   # darwin. These are scheduling inputs. Runner speeds vary: a Linux build
   # step that took 53 s on the median runner took 102 s on the slowest.
   # ci_plan_exercise holds each host to the driver's one shard count.

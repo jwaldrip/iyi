@@ -32,9 +32,9 @@
 # CI runs one job per shard on each host, so no job holds every gate. The deal is
 # by weight in two rounds, with ties settled by name and shard number. Gates
 # whose measured peak cannot fit beside the largest measured peak within
-# DEFAULT_LANE_MEMORY go first, each to the shard with the least weight of
-# such gates so far. The rest go to the lightest shard by total weight. This
-# spreads gates that may otherwise have to share one lane with a large gate.
+# DEFAULT_LANE_MEMORY go first. The dealer counts both their weight and how
+# much of it the shard's largest peak forces onto one lane. The rest go to
+# the lightest shard by total weight.
 # By weight alone one Windows shard of eight held six such gates, 100 minutes
 # one after another while its other lane was done in 8 (run 46396609552 of
 # jwaldrip/iyi), and another shard held none.
@@ -130,11 +130,14 @@ if [ "${#gates[@]}" -eq 0 ]; then
 fi
 
 # "NAME WEIGHT [unweighted]" for every gate, heaviest first, by name on a tie.
-# Then "SHARD WEIGHT NAME [unweighted]" in that order: the large gates first,
-# each to the shard with the least weight of large gates so far, then the rest,
-# each to the lightest shard so far. A gate is large when its peak plus the
-# largest measured peak exceeds DEFAULT_LANE_MEMORY. A gate with no row is
-# taken at that largest peak. With no memory file no gate is large.
+# Then "SHARD WEIGHT NAME [unweighted]" in the same order. A gate is large when
+# it cannot fit beside the largest measured peak. A gate with no row counts at
+# that peak. With no memory file no gate is large.
+#
+# In two lanes, a shard takes at least half its weight, and at least as long as
+# the gates forced onto lane 1. Compare twice that lower bound after placing a
+# large gate. A new largest peak can force earlier gates onto lane 1 too.
+# Keep the spread within one gate even on hosts that use only one lane.
 deal() {
   local table memory
   table="$(awk '$1 ~ /^(selfhost|native)_/ && $2 ~ /^[0-9]+$/ { printf "%s %s ", $1, $2 }' "$WEIGHTS")"
@@ -148,15 +151,32 @@ deal() {
     LC_ALL=C sort -k2,2nr -k1,1 |
     awk -v n="$shards" -v memory="$memory" -v limit="$DEFAULT_LANE_MEMORY" '
       BEGIN { m = split(memory, t, " "); for (i = 1; i < m; i += 2) { mb[t[i]] = t[i + 1] + 0; if (mb[t[i]] > most) most = mb[t[i]] } }
+      function cost(k, i,    j, top, serial, total) {
+        top = peak[i] > high[k] ? peak[i] : high[k]
+        serial = top + peak[i] > limit ? weight[i] : 0
+        for (j = first[k]; j; j = following[j]) if (top + peak[j] > limit) serial += weight[j]
+        total = load[k] + weight[i]
+        return total > 2 * serial ? total : 2 * serial
+      }
       {
         name[NR] = $1; weight[NR] = $2; note[NR] = $3
-        large[NR] = (($1 in mb) ? mb[$1] : most) + most > limit
+        peak[NR] = ($1 in mb) ? mb[$1] : most
+        large[NR] = peak[NR] + most > limit
+        if (large[NR] && $2 > heaviest) heaviest = $2
       }
       END {
         for (i = 1; i <= NR; i++) if (large[i]) {
           k = 1
-          for (j = 2; j <= n; j++) if (heavy[j] < heavy[k]) k = j
-          heavy[k] += weight[i]; load[k] += weight[i]; shard[i] = k
+          for (j = 2; j <= n; j++) if (load[j] < load[k]) k = j
+          ceiling = load[k] + heaviest
+          best = cost(k, i)
+          for (j = 1; j <= n; j++) if (load[j] + weight[i] <= ceiling) {
+            c = cost(j, i)
+            if (c < best) { best = c; k = j }
+          }
+          if (peak[i] > high[k]) high[k] = peak[i]
+          following[i] = first[k]; first[k] = i
+          load[k] += weight[i]; shard[i] = k
         }
         for (i = 1; i <= NR; i++) if (!large[i]) {
           k = 1

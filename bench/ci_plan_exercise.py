@@ -579,10 +579,9 @@ def is_large(gate, peaks, unmeasured, limit):
 
 
 def deal_uneven(rows, shards, peaks, unmeasured, limit):
-    """What is uneven in a deal, as *rows* of (shard, weight, gate) say it. The large gates are dealt first,
-    each to the shard with the least weight of them so far, so no two shards differ in that weight by more
-    than the heaviest large gate. The rest then go by all the weight so far, so no two shards differ in
-    weight by more than the heaviest gate."""
+    """Large gates are spread within the weight of the heaviest large gate, even when the dealer
+    prefers a shard where more work can run in parallel. All gates together have the same bound
+    with the heaviest gate of either kind."""
     uneven = []
     for what, chosen in (("large gates", [row for row in rows if is_large(row[2], peaks, unmeasured, limit)]),
                          ("gates", rows)):
@@ -613,18 +612,22 @@ with tempfile.TemporaryDirectory() as temp:
     fixture_driver = fixture_bench / "selfhost_gates.sh"
     fixture_driver.write_bytes(driver.read_bytes())
     fixture_gates = [("a", 100, 7204), ("c", 90, 7204), ("b", 80, 5555), ("x", 95, 1000)]
-    for name, _, _ in fixture_gates:
-        (fixture_bench / f"selfhost_{name}_exercise.sh").touch()
-    (fixture_bench / "selfhost_gates.weights").write_text(
-        "".join(f"selfhost_{name}_exercise {weight}\n" for name, weight, _ in fixture_gates), encoding="utf-8")
     fixture_memory = fixture_bench / "selfhost_gates.memory"
-    fixture_memory.write_text(
-        "".join(f"selfhost_{name}_exercise {peak}\n" for name, _, peak in fixture_gates), encoding="utf-8")
+
+    def write_fixture(gates):
+        for name, _, _ in gates:
+            (fixture_bench / f"selfhost_{name}_exercise.sh").touch()
+        (fixture_bench / "selfhost_gates.weights").write_text(
+            "".join(f"selfhost_{name}_exercise {weight}\n" for name, weight, _ in gates), encoding="utf-8")
+        fixture_memory.write_text(
+            "".join(f"selfhost_{name}_exercise {peak}\n" for name, _, peak in gates), encoding="utf-8")
+
+    write_fixture(fixture_gates)
     fixture_env = {k: v for k, v in os.environ.items() if k != "SELFHOST_LANE_MEMORY_MB"}
     fixture_env["SELFHOST_LANES"] = "1"
 
-    def fixture_listing():
-        return subprocess.run(["bash", str(fixture_driver), "--list", "3"], cwd=temp,
+    def fixture_listing(count=3):
+        return subprocess.run(["bash", str(fixture_driver), "--list", str(count)], cwd=temp,
                               capture_output=True, text=True, encoding="utf-8", env=fixture_env)
 
     def fixture_shards(result):
@@ -642,6 +645,25 @@ with tempfile.TemporaryDirectory() as temp:
     check("the shell dealer treats every gate as small without a memory file",
           fixture.returncode == 0 and fixture_shards(fixture) == {"a": 1, "x": 2, "c": 3, "b": 3}
           and "# shard 3 of 3: 2 of 4 gates, 170 s by the weights, 0 s of it large gates" in fixture.stdout,
+          fixture.stdout + fixture.stderr)
+
+    # All five are large. Only a forces every other gate onto its own lane.
+    # By weight alone a, d and x ran in series (180 s). The other shard can
+    # take d alongside b, but taking x too would break the one-gate spread.
+    serial_gates = [("a", 100, 10000), ("b", 90, 5000), ("c", 60, 4000), ("d", 50, 4000), ("x", 30, 4000)]
+    write_fixture(serial_gates)
+    fixture_env["SELFHOST_LANES"] = "2"
+    fixture = fixture_listing(2)
+    gate_cost = {name: weight for name, weight, _ in serial_gates}
+    lane_seconds = Counter()
+    lane_names = []
+    for lane, gate in re.findall(r"^(\d+/\d+) \d+ selfhost_(\w+)_exercise$", fixture.stdout, re.M):
+        lane_seconds[lane] += gate_cost[gate]
+        lane_names.append(gate)
+    check("the dealer balances work forced onto one lane without overfilling another shard",
+          fixture.returncode == 0 and sorted(lane_names) == sorted(gate_cost)
+          and max(lane_seconds.values()) <= 130
+          and abs(sum(lane_seconds.values()) - 2 * (lane_seconds["1/1"] + lane_seconds["1/2"])) <= 100,
           fixture.stdout + fixture.stderr)
 
 

@@ -1936,11 +1936,11 @@
   `bash bench/selfhost_pipeline_4_exercise.sh`. Only part 1 updates the
   floors with `SELFHOST_PIPELINE_RAISE=1`. Part 4 measures the inherited
   generic initializer fixture again for its mutation proof.
-  On macOS arm64 the four parts caught the same 303 mutations as the
-  original gate. All four passed on Linux, Windows and macOS in
-  [the first split run](https://github.com/jwaldrip/iyi/actions/runs/48917091522).
-  The longest part on Linux took 2,153 s. The scheduler uses the measured
-  costs of the parts, including 8,455 MB for part 1 with the compiler root.
+  The gate checks the hosted compiler's missing generic dispatch arms
+  in its IR. Running those calls could trap on macOS before the port's
+  refusal checks ran. Part 1 reached 10,509 MB on Linux with the compiler
+  root. When assigning large gates, the scheduler now accounts for work
+  that cannot run beside a shard's largest process.
 
 - **The compiler written in iyi builds and runs the std exercise programs
   (#307).** `bench/selfhost_std_programs_exercise.sh` builds stage one,
