@@ -1528,11 +1528,11 @@ prove_mutation "a block given to a def that takes none never names the def's _by
   refuses_with_mutation_check pipeline_unyielded_block_by_broken "\`rank_by\` is the block form" || status=1
 # A call on a value narrowed to the generic GB (`case o when GB`, or by a module GB includes) is looked up through GB's
 # including types, and hosted looks it up again only when GB gets a new instance. GD(Int32) (`GD(T) < GB(T)`) made
-# after the call was typed, under the GB(Int32) that K (`K < GB(Int32)`) made before, gets no arm there:
-# pipeline_virtual_late_generic_twice (late) and pipeline_virtual_generic_pick (pick) print nothing for it (`no`,
-# `no k`), and pipeline_virtual_generic_module_narrow sends it to the arm on GB(Int32)+ (`no k gb`; NEEDS.md). With
-# (GB | Oth+) the call observes Oth, which GD(Int32) does not notify (pipeline_virtual_generic_union_virtual,
-# `no k oth oth2`). The port refuses all four by name rather than print `gd`. The first mutation drops the refusal,
+# after the call was typed, under the GB(Int32) that K (`K < GB(Int32)`) made before, gets no arm there. With
+# (GB | Oth+) the call observes Oth, which GD(Int32) does not notify either. Three fixtures reach `unreachable`
+# in hosted's dispatch: the same missing arm has both continued past the call and trapped on macOS. Read the
+# dispatch from the IR instead. Only the module narrowing has a defined fallback, the arm on GB(Int32)+.
+# The port refuses all four by name rather than print `gd`. The first mutation drops the refusal,
 # and all four build; the second lets a call observing a non-generic class see every later instance, and the
 # union one builds.
 GENERIC_MISSED_REFUSAL="is made after the call was typed and after the generic class hosted's lookup observes got its last instance"
@@ -1553,13 +1553,79 @@ generic_missed_mutation_check() {
   echo "  the mutant still refuses $((4 - built)) of the generic-notice fixtures"
   return 0
 }
+# The first match narrows the receiver. Only the tests after it choose the implementation of `name`.
+# A match elsewhere in the module (including a definition probe) says nothing about this call.
+generic_dispatch_arm() {
+  "$PY" - "$1" "$2" <<'PY'
+import re
+import sys
+
+path, fixture = sys.argv[1:]
+with open(path, encoding="utf-8") as ir:
+    bodies = []
+    for line in ir:
+        if not line.startswith("define ") or "show" not in line:
+            continue
+        # MSVC escapes punctuation as .XX. and omits the quotes around the symbol.
+        header = re.sub(r"\.([0-9A-F]{2})\.", lambda m: chr(int(m[1], 16)), line)
+        if re.search(r'@"?\*show<Base\+>:Nil"?\(', header):
+            body = []
+            for instruction in ir:
+                if instruction.startswith("}"):
+                    break
+                body.append(instruction)
+            else:
+                sys.exit(f"{fixture}: incomplete show function")
+            bodies.append("".join(body))
+if len(bodies) != 1:
+    sys.exit(f"{fixture}: expected one show<Base+>, found {len(bodies)}")
+body = bodies[0]
+matches = re.findall(r'call i1 @"~match<([^"\n]*)>"\(', body)
+arms = re.findall(r'load i32, [^@\n]*@"([^"]+):type_id"', body)
+if not matches or "K" not in arms or "GB(Int32)" not in arms:
+    sys.exit(f"{fixture}: cannot identify the narrowing and dispatch in show")
+if fixture == "pipeline_virtual_generic_module_narrow":
+    if "GB(Int32)+" not in matches[0] or "GB(Int32)+" not in matches[1:]:
+        sys.exit(f"{fixture}: missing the generic base fallback")
+elif "GD(Int32)" not in matches[0]:
+    sys.exit(f"{fixture}: the narrowing no longer admits GD(Int32)")
+if fixture == "pipeline_virtual_generic_union_virtual" and ("Oth2" not in arms or "Oth+" not in matches):
+    sys.exit(f"{fixture}: missing the Oth arms")
+if any("GD(Int32)" in m for m in matches[1:]):
+    sys.exit(f"{fixture}: the dispatch now matches GD(Int32) through a type test")
+print("present" if "GD(Int32)" in arms else "missing")
+PY
+}
+hosted_generic_dispatch() {
+  local fixture="$1" expected="$2" actual
+  mkdir -p "$WORK/$fixture.dispatch" || return 1
+  if ! "$IYI" build --single-module --emit llvm-ir --no-debug -o "$WORK_NATIVE/$fixture.dispatch/hosted$EXE" \
+       "$REPO_NATIVE/bench/fixtures/$fixture.iyi" > "$WORK/$fixture.hosted.log" 2>&1; then
+    cat "$WORK/$fixture.hosted.log"
+    return 1
+  fi
+  actual="$(generic_dispatch_arm "$WORK_NATIVE/$fixture.dispatch/hosted.ll" "$fixture")" || return 1
+  [ "$actual" = "$expected" ] || { echo "  $fixture: GD(Int32) arm $actual, expected $expected"; return 1; }
+  if [ "$fixture" = pipeline_virtual_generic_module_narrow ]; then
+    run_fixture "$WORK/$fixture.dispatch/hosted$EXE" "$fixture.dispatch" || return 1
+    if [ "$RUN_KIND" != exit ] || [ "$RUN_STATUS" != 0 ] ||
+       ! printf 'no\nk\ngb\n' | cmp -s - "$WORK/$fixture.dispatch.out"; then
+      echo "  $fixture: hosted fallback ($RUN_KIND $RUN_STATUS) did not print no, k, gb"
+      cat "$WORK/$fixture.dispatch.out" "$WORK/$fixture.dispatch.err"
+      return 1
+    fi
+  fi
+}
 generic_missed_ok=1
-for pair in 'pipeline_virtual_late_generic_twice|no' 'pipeline_virtual_generic_pick|no\nk' 'pipeline_virtual_generic_module_narrow|no\nk\ngb' 'pipeline_virtual_generic_union_virtual|no\nk\noth\noth2'; do
-  fixture=${pair%%|*} hosted_out=${pair#*|}
-  "$IYI" run "$REPO_NATIVE/bench/fixtures/$fixture.iyi" > "$WORK/$fixture.hosted" 2> "$WORK/$fixture.hosted.err" || true
-  if [ "$(cat "$WORK/$fixture.hosted")" != "$(printf "$hosted_out")" ]; then
-    echo "  FAIL: hosted no longer misses GD(Int32) in $fixture; revisit the refusal (NEEDS.md)"
-    cat "$WORK/$fixture.hosted" "$WORK/$fixture.hosted.err"
+if hosted_generic_dispatch pipeline_virtual_generic_two_instances present; then
+  echo "  hosted dispatch sees GD(Int32) after the second instance"
+else
+  echo "  FAIL: the hosted dispatch check did not find the GD(Int32) arm in the positive control"
+  status=1 generic_missed_ok=0
+fi
+for fixture in $GENERIC_MISSED_FIXTURES; do
+  if ! hosted_generic_dispatch "$fixture" missing; then
+    echo "  FAIL: could not confirm hosted's missing GD(Int32) arm in $fixture (NEEDS.md)"
     status=1 generic_missed_ok=0
   elif port_refuses_with "$WORK/tool$EXE" "$fixture" "$GENERIC_MISSED_REFUSAL"; then
     echo "  $fixture refused by name, where hosted's dispatch has no arm for GD(Int32)"

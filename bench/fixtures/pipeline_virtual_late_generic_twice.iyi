@@ -1,7 +1,7 @@
 # `show` narrows `o` to the generic GB (`case o when GB`) and its `o.name` is typed while only Base exists; GD(Int32)
 # (`GD(T) < GB(T)`) is made later, under the GB(Int32) that K (`K < GB(Int32)`) made before. GB gets no new instance
-# after that, so hosted never looks the call up again and its dispatch has no arm for GD(Int32) (it prints `no` and
-# nothing for `show(arr[2])`; NEEDS.md). The port refuses it by name instead of printing `gd`
+# after that, so hosted never looks the call up again and its dispatch has no arm for GD(Int32). `show(arr[2])`
+# reaches `unreachable` (NEEDS.md). The gate checks the emitted arms and the port refuses the call by name
 # (bench/selfhost_pipeline.sh).
 class Base
   def name : String
