@@ -15,6 +15,16 @@
 
 ### Added
 
+- **`iyi doc` and `iyi mod context` show a module's overview** (#316): the
+  comment above its `module` line, printed as comment lines right under
+  that line (the `mod context` text pack keeps its first paragraph) and
+  given whole as `doc` in the API JSON (`doc --json`, `mod context --json`,
+  `mod dump --json`). Blank lines between two comment groups are one
+  paragraph break, and an annotation line above the header is read past.
+  The artifact carries it in a section of its own (`.iyimod` format v66, so
+  v65 artifacts are rebuilt) outside every hash, so editing an overview
+  rebuilds no dependent.
+
 - **`Int64` counts and answers parity, and `String#split` takes a string.**
   `3_i64.times { |i| ... }` yields `Int64`s and `odd?` and `even?` answer as
   `Int32`'s do, on `UInt8` and `UInt64` too. `"a,b".split(",")` splits
@@ -2285,6 +2295,18 @@
   which both formatters leave as written.
 
 ### Fixed
+
+- **A constant after an `of` literal is the next argument.**
+  `total({} of String => Int32, ZERO)` read `ZERO` as a second value type
+  and refused `Int32, ZERO` as a list of types; a literal or a local in
+  that place parsed. A type inside an expression (after `of`, after
+  `uninitialized`, in a type declaration such as `f(y : T, ZERO)`) now
+  goes on past a comma only when the list ends in `->`, a proc type's
+  inputs, so `{} of String => Int32, String -> Nil` still parses, with a
+  line break after a comma or a `|` and strings inside a bracket of it;
+  otherwise the comma ends the type, in call arguments, array and tuple
+  elements alike. Both compilers read it the same way (#321, reported by
+  @Lillevang).
 
 - **A type declared with its module's own name is no longer taken for the
   module.** In a package, `pub struct Fraction` in `module fraction` drew
