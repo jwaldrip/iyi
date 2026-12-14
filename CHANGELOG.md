@@ -2382,6 +2382,20 @@
 
 ### Fixed
 
+- **A package whose last path segment has a `-` can have its root module
+  imported (#328).** `iyi init github.com/me/iyi-web` writes `iyi_web.iyi`,
+  the CHANGELOG has said since 0.15.1 that a consumer's `import` reads that
+  file, and the package's namespace is named the same way; the import
+  resolver alone kept the `-` and looked for `iyi-web.iyi`, which no module
+  can be named, so neither `import web::*` (a short name) nor
+  `import github.com/me/iyi-web::*` built, and the names half of the import
+  looked for a type called `Iyi-web`. Both now name the root module through
+  `ModFile.root_module` - `package_name`, as `init` does - and so do
+  `iyi doc` and `iyi mod context`, which could not find such a package's
+  root either; a last segment that names no module keeps today's refusal.
+  `bench/init_project.sh` imports the package `init` writes by both
+  spellings, bare and bringing a name in.
+
 - **`iyi build -o` in the self-hosted compiler builds to another Windows
   drive than `%TEMP%`: the link no longer goes through the temporary
   directory.** The link phase writes the executable to a new file beside
