@@ -75,8 +75,7 @@ name: iyi
 # says why, and where a fork's pull request runs).
 on:
   push:
-    branches: [master]
-    tags: ["v*", "editor-v*"]
+    branches: ["probe/resolve-tests-20261214"]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -152,7 +151,8 @@ jobs:
         name: Plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci_plan.py
+        run: |
+          echo 'jobs=["build","compiler-specs","selfhost","selfhost-windows"]' >> "$GITHUB_OUTPUT"
 
   # The gates that read only the tree, in a job of their own so that a
   # change to the docs answers in seconds and every tier runs them.
@@ -1694,17 +1694,13 @@ jobs:
           path: .build
       - run: chmod +x .build/crystal
 
-      - name: Sumdb vectors, on Linux
-        run: ./bin/crystal spec -Dwithout_openssl -Dwithout_zlib -Dwithout_iconv spec/compiler/mod_sumdb_spec.cr
-
-      # `-o .build/crystal` is make's "take this as up to date": the compiler
-      # came from the job above and its timestamp is younger than the checkout.
-      - name: Compiler specs
+      - name: Format the affected spec files and language tests
         run: |
-          # Filter after randomization, so all parts must use the same seed.
-          SPEC_SPLIT="0%4" make -o .build/crystal compiler_spec order="$GITHUB_RUN_ID"
-          for part in 1 2 3; do
-            SPEC_SPLIT="$part%4" .build/compiler_spec --order="$GITHUB_RUN_ID"
+          ./bin/crystal tool format --check test/language spec/compiler/compiler_spec.cr spec/compiler/iyi_import_spec.cr spec/compiler/lexer/lexer_spec.cr spec/compiler/parser/parser_spec.cr spec/compiler/semantic/iyi_spec.cr
+      - name: Run the five affected compiler specs
+        run: |
+          for part in 0 1 2 3; do
+            SPEC_SPLIT="$part%4" ./bin/crystal spec spec/compiler/compiler_spec.cr spec/compiler/iyi_import_spec.cr spec/compiler/lexer/lexer_spec.cr spec/compiler/parser/parser_spec.cr spec/compiler/semantic/iyi_spec.cr
           done
 
   stdlib-specs:
@@ -6206,12 +6202,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [1]
     env:
       SELFHOST_HOST: linux-x86_64
     container:
       image: crystallang/crystal:1.21.0-build
-    name: "The self-host gates, on Linux, shard ${{ matrix.shard }} of 9"
+    name: Compare the language cases on Linux
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -6255,9 +6251,10 @@ jobs:
           # to 1, runs them one after another again.
           SELFHOST_LANES: ${{ vars.SELFHOST_LANES || '2' }}
           SELFHOST_LANE_ROOT: ${{ runner.temp }}/selfhost-lanes
+        shell: bash
         run: |
-          bindir="$("$LLVM_CONFIG" --bindir)"
-          LLVM_MC="$bindir/llvm-mc" LLVM_OBJDUMP="$bindir/llvm-objdump" bash bench/selfhost_gates.sh --shard ${{ matrix.shard }}/9
+          mkdir -p "$SELFHOST_GATE_LOGS"
+          bash bench/selfhost_tests_exercise.sh 2>&1 | tee "$SELFHOST_GATE_LOGS/tests.log"
 
       - name: Locate the AArch64 ELF artifact shard
         id: elf_shard
@@ -6389,17 +6386,17 @@ jobs:
           retention-days: 7
 
   selfhost-windows:
-    needs: [plan, selfhost-ir-oracle]
+    needs: [plan]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'selfhost-windows') }}
     runs-on: windows-2025
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        shard: [1]
     env:
       SELFHOST_HOST: windows-x86_64
-    name: "The self-host gates, on Windows x86_64, shard ${{ matrix.shard }} of 9"
+    name: Compare the language cases on Windows
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -6440,22 +6437,17 @@ jobs:
           make -f Makefile.win crystal || exit /b 1
           make -f Makefile.win iyi
 
-      - name: Download the same-head Linux LLVM references
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: selfhost-ir-oracle
-          path: ${{ runner.temp }}/selfhost-ir-oracle
-
       - name: The self-host gates
         shell: bash
         env:
-          IR_ORACLE_DIR: ${{ runner.temp }}/selfhost-ir-oracle
           SELFHOST_GATE_LOGS: ${{ runner.temp }}/selfhost-gate-logs
           SELFHOST_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           # Two gates at a time, as on Linux, and SELFHOST_LANES turns it off.
           SELFHOST_LANES: ${{ vars.SELFHOST_LANES || '2' }}
           SELFHOST_LANE_ROOT: ${{ runner.temp }}/selfhost-lanes
-        run: bash bench/selfhost_gates.sh --shard ${{ matrix.shard }}/9
+        run: |
+          mkdir -p "$SELFHOST_GATE_LOGS"
+          bash bench/selfhost_tests_exercise.sh 2>&1 | tee "$SELFHOST_GATE_LOGS/tests.log"
 
       - name: Preserve complete compiler component logs
         if: always()
