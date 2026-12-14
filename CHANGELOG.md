@@ -2370,22 +2370,19 @@
 
 ### Fixed
 
-- **`iyi build -o` in the self-hosted compiler builds to another Windows
-  drive than `%TEMP%`: the link no longer goes through the temporary
-  directory.** The link phase writes the executable to a new file beside
-  the output and renames it into place. It made that file with
-  `File.tempfile`, which makes its file under the temporary directory, by
-  way of a path from there to the output's directory. No such path exists
-  between two Windows drives, and stage one panicked `no relative path from`
-  the one `to` the other on GitHub's Windows runner, where `%TEMP%` is on
-  `C:` and the checkout on `D:`; the gates did not see it because each
-  sets `TMPDIR` under its own work directory. `link_program` now makes the
-  file itself, beside the output, with the exclusive create `File.tempfile`
-  uses (`File.open_new?`), named `.iyi-link_0` or the first after it that
-  nothing is at. `bench/selfhost_stage_one_exercise.sh` builds hello under
-  a temporary directory that does not exist, on every host, and finds no
-  such file left beside the output; a link put back under the temporary
-  directory fails it.
+- **A package whose last path segment has a `-` can have its root module
+  imported (#328).** `iyi init github.com/me/iyi-web` writes `iyi_web.iyi`,
+  the CHANGELOG has said since 0.15.1 that a consumer's `import` reads that
+  file, and the package's namespace is named the same way; the import
+  resolver alone kept the `-` and looked for `iyi-web.iyi`, which no module
+  can be named, so neither `import web::*` (a short name) nor
+  `import github.com/me/iyi-web::*` built, and the names half of the import
+  looked for a type called `Iyi-web`. Both now name the root module through
+  `ModFile.root_module` - `package_name`, as `init` does - and so do
+  `iyi doc` and `iyi mod context`, which could not find such a package's
+  root either; a last segment that names no module keeps today's refusal.
+  `bench/init_project.sh` imports the package `init` writes by both
+  spellings, bare and bringing a name in.
 
 - **A constant after an `of` literal is the next argument.**
   `total({} of String => Int32, ZERO)` read `ZERO` as a second value type
