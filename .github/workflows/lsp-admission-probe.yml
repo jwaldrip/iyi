@@ -21,6 +21,8 @@ jobs:
   linux:
     runs-on: ubuntu-24.04
     timeout-minutes: 75
+    env:
+      SELFHOST_HOST: linux-x86_64
     container:
       image: crystallang/crystal:1.21.0-build
     steps:
@@ -42,6 +44,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 90
     env:
+      SELFHOST_HOST: darwin-arm64
       MACOSX_DEPLOYMENT_TARGET: "14.4"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -79,6 +82,8 @@ jobs:
   windows:
     runs-on: windows-2025
     timeout-minutes: 120
+    env:
+      SELFHOST_HOST: windows-x86_64
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
