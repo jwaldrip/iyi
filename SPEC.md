@@ -63,9 +63,9 @@ own reference accepts.
 | warm full build, `hello` / 6,900-line pair | 0.07 s / 0.24 s, against `go build`'s 0.08 s / 0.09 s |
 | front end, `hello.iyi` | **0.036 s** against the 0.050 s target: MET |
 | starting the compiler and doing nothing | 0.018 s of that |
-| iyi's own prelude | 37,361 lines, of which 4,785 are the library held to the 4,785 ceiling (7,694 with every platform's floor, which the ceiling stopped counting after Windows); the rest is the collector, the scheduler and the float printer, which 0.1.0's prelude got from libgc, pthreads and libc |
-| hosted compiler | 157,297 lines of Crystal |
-| artifact format | `.iyimod` v65, checksum per section |
+| iyi's own prelude | 37,405 lines, of which 4,829 are the library held to the 4,829 ceiling (7,738 with every platform's floor, which the ceiling stopped counting after Windows); the rest is the collector, the scheduler and the float printer, which 0.1.0's prelude got from libgc, pthreads and libc |
+| hosted compiler | 158,050 lines of Crystal |
+| artifact format | `.iyimod` v66, checksum per section |
 | samples | 28 programs, of which 12 rebuild from artifacts with their modules' source deleted |
 | what runs in CI | iyi's specs, Crystal's 13,798 compiler examples, the standard library's, the CLI's, the samples, nine targets on which Crystal's library is type-checked, eight whose own-prelude emitted objects are audited for undefined symbols, the tarball |
 
@@ -88,7 +88,7 @@ shape.
 > is a library and the rules are the language, so a program can keep one and
 > change the other: `--crystal` builds against Crystal's standard library, and
 > there `require` reaches the ecosystem while every rule stays where it was.
-> "No standard library worth the name" is still true of iyi's own 37,361 lines
+> "No standard library worth the name" is still true of iyi's own 37,405 lines
 > and no longer true of what a program can have. Part V item 12a is the
 > measurement, nine shards wide.
 
@@ -270,8 +270,8 @@ of binary. It is not made the default on that trade, and the middle needs the
 initialisers to run *later* rather than not at all, which is the `dlsym` table
 above, and a larger piece of work than the number it wins.
 
-**3. A deliberately tiny prelude, written in iyi. Done: 37,361 lines,
-primitives included, of which the library is 4,785.** Not a standard library:
+**3. A deliberately tiny prelude, written in iyi. Done: 37,405 lines,
+primitives included, of which the library is 4,829.** Not a standard library:
 integers, booleans, a string, one sequence, one dictionary, one range, `puts`,
 and an `enum`'s surface — the member's name, an order, the members, and the
 bits of a `@[Flags]` one. **Its scope is set by what the
@@ -302,11 +302,11 @@ the scheduler and the kernel thread (III.4, `concurrency.iyi` and
 seed under `-Diyi_chaos`, `chaos.iyi` and `chaos_points.iyi`, III.4.17),
 the shortest-round-trip float text (`float.iyi`) - and they
 are most of its lines. So the figure held to the ceiling is the library:
-**4,785 lines** of the 21,556, measured by `bench/doc_numbers.py` as
+**4,829 lines** of the 21,556, measured by `bench/doc_numbers.py` as
 everything under `src/iyi/` except those three and except every platform's
 floor of 2,909 lines, the arms behind `flag?(:win32)`, `flag?(:linux)`,
 `flag?(:darwin)` and `flag?(:wasm32)`, which the paragraph on the breach
-below settles and explains. Opening `src/iyi/` counts 7,694 with the floor
+below settles and explains. Opening `src/iyi/` counts 7,738 with the floor
 still in it, and the whole-prelude figure is stated beside both because a
 reader sees the whole file, and a "tiny prelude" claim that hid 9,000 lines
 of runtime would be a claim about the wrong number.
@@ -352,6 +352,74 @@ divisor was checked to avoid, with the overflow beside it left unchecked.
 Both are panics with names now, and the minimum `% -1` answers the zero it
 mathematically is. `bench/number_exercise.sh` holds all of it, with a proof
 that asks for SIGFPE itself to show the guard is load-bearing.
+
+**And integers of two types have no winner.** Crystal gives the left operand's
+type to `+`, `-`, `*` and the rest, so swapping the operands of a commutative
+operation changed its type: with `big = 3_000_000_000_i64`, `big * 2` was an
+`Int64` and `2 * big` an `Int32` that type-checked and then panicked with
+"arithmetic overflow" (#320). In an iyi file the rule is Go's and Rust's:
+
+- An integer literal written without a suffix takes the other operand's
+  integer type, on either side: `2 * big` and `big * 2` are both `Int64`, and
+  `small_u8 + 1` is a `UInt8`. A literal that type does not hold is a compile
+  error naming both, the literal as written (`0x1ff doesn't fit in an
+  UInt8`). Of two such literals the right one takes the left's type where it
+  fits, so `2 * 3000000000` is an `Int64`.
+- So does a tree of them: unsuffixed literals joined by `+ - * // % &+ &- &*
+  & | ^`, unary minus and parentheses, as in `60 * 60 * secs`, `24 * 60 * 60 *
+  n`, `1024 * 1024 * size` and `(2) * secs`. The whole tree takes the other
+  operand's type, as a Go constant expression or a Rust literal does, and its
+  value is folded in that type at compile time, every step of it, so
+  `24 * 60 * 60 * 1000 * 1000 * n` with an `Int64` `n` does not overflow, and
+  `x_u8 + 200 * 2` is refused naming the value: "`200 * 2` is 400, which
+  doesn't fit in an UInt8". `/` answers a float and `**` does not fold, so
+  neither is part of a tree. A tree alone keeps its own type: `60 * 60` is an
+  `Int32`. Where the other operand's type settles only later, as a recursive
+  call's or a variable a loop widens does, the tree takes it then: `2 * 1 *
+  g(n - 1)` with `g` answering `Int64` is an `Int64`. A macro call or a `{{
+  }}` expression is not a literal, even when it expands to one, so `one * x`
+  with a macro `one` expanding to `2` is two typed operands and refused;
+  write the literal, or splice it inside a macro body.
+- A suffix is a type. `9_i64 * rounds`, with `rounds` an `Int32`, is two typed
+  operands, as it is in Rust; taking the literal as untyped would have made it
+  an `Int32`, the very overflow this rule removes, and two lines of the bench
+  (`parallel_exercise`, `ct_timing`) were written exactly so. The lexer keeps
+  whether a suffix was written, so `2_i32` is typed and `3000000000`, an
+  `Int64` with no suffix, is not, and the printer writes a literal back the
+  way it was written, which is how a body travels in an artifact. The rule
+  asks where a body was written, not which file it was read from, so a body
+  read from an `.iyimod` follows it as its source does.
+- Two typed operands of different types, in width or in signedness, are a
+  compile error in `+ - * / // % ** &+ &- &* & | ^` and their compound
+  assignments, naming both types and both conversions: "`Int32 * Int64`:
+  integer operands of different types; convert one: `a.to_i64 * b`, or `a *
+  b.to_i32`". A suffixed literal is converted by its suffix: `9_i32 *
+  rounds`, or the suffix dropped, and a tree of literals by suffixing its
+  literals: `2_i64 ** 40 * x`, since `(2 ** 40).to_i64` would compute the
+  power in `Int32` first. A conversion that cannot succeed, such as a literal
+  the other type does not hold, is not offered.
+- A union is checked member by member, since it reaches each member's method:
+  `(Int32 | Int64) + Int64` is refused. A literal on its right only has to
+  fit every integer member, because each member's method answers its own
+  type. A tree on its right is computed before any member's method is
+  reached, so it takes the union's integer type when there is one: with `z :
+  Int64 | Float64`, `z * (100000 * 100000)` folds and computes in `Int64`; with
+  two integer members it fits each. On its left the literal's own method is the one reached, so
+  it takes the union's integer type: with `z : Float64 | Int64`, `2 * z` is
+  `Float64 | Int64` as `z * 2` is. A union of two integer types leaves the
+  literal none to take, since either would meet the other member as two
+  typed operands, and the refusal says so.
+
+Shifts are left alone, because the count may be any integer and does not
+decide the result; so are comparisons, which answer a `Bool` and cannot
+overflow, and mixing an integer with a float. A `.cr` file, and a program
+built with `--prelude empty`, keep Crystal's rule, as the refusals of
+`rescue` and `ensure` do. Moving the repository to the rule changed 70 lines,
+each an explicit conversion; the samples' `collatz_steps` was one of the
+programs the old rule broke (`3 * n + 1` was an `Int32` for an `Int64` `n`),
+and `std/debug`'s DWARF reader masked an `Int32` with `0xffffffff_i64`, which
+left it an `Int32`, so the 64-bit unit's marker never matched and a length
+past 2 GiB read negative.
 
 **And a value type owes an `==` before it owes a `hash`.** The requirement
 runs one way: equal values must hash equally, because a `Hash` finds a key
@@ -528,6 +596,18 @@ their own, and `[]` takes an index in range after one unsigned comparison.
 That is 22 lines of `array.iyi`; plb2's matmul runs in 0.31x of 0.22.0's
 time and sudoku in 0.82x. The owner chose the number, as measured with it
 in: 4,785.
+
+**And to 4,829, owner approved 2026-12-08, for Int64's times/odd?/even? and
+String#split(String) (#319).** `3_i64.times`, `3_i64.odd?` and
+`3_i64.even?` were "undefined method" where `Int32` answers all three, and
+`"a,b".split(",")` did not compile without `import std/text`: the first
+lines of a program that counts past 32 bits or cuts a line at a comma.
+`Int64`, `UInt8` and `UInt64` share one macro for the three methods, the
+way they share their zero. `split(Char)` keeps its own loop: through the
+string form's `byte_index` it was 9% slower on short pieces, and the
+sixteen lines are the price of not taxing every `lines` and every CSV
+field for the new overload. The owner chose the number, as measured with
+them in: 4,829.
 
 What the rule does *not* forgive: a `pub def` a program calls is API and
 counts wherever it is written, macro arm or not — the exclusion is for the
@@ -1094,9 +1174,9 @@ Checking it moved two things and left the shape alone.
 
 | | Crystal 0.1.0 (2014-06-18) | iyi today |
 |---|---|---|
-| Compiler | 24,984 lines, **written in Crystal** | 157,297 lines, Crystal, forked |
-| Library | 8,161 lines (3,551 of it core) | 37,361-line own prelude + 131,349 in std |
-| Specs | 21,146 lines | 18,419 for iyi |
+| Compiler | 24,984 lines, **written in Crystal** | 158,050 lines, Crystal, forked |
+| Library | 8,161 lines (3,551 of it core) | 37,405-line own prelude + 154,182 in std |
+| Specs | 21,146 lines | 18,727 for iyi |
 | Samples | 24 **programs** | 8 **explanations**, a first half hour, and `calc`, a language |
 | History | 3,165 commits over 21 months | 266 |
 | Own status line | *"pre-alpha: we are still designing the language"* | design largely settled, 0.2.0 released, a language written in it |
@@ -8601,7 +8681,8 @@ identity), and `modules`. The array is ordered by in-package module path;
 each entry has `module` and `api`, where `api` is exactly the object
 `iyi mod dump --json` reads from that module's artifact. It uses the same
 exporting-module enumeration as `iyi mod release`, and includes the doc
-comments carried in the artifacts. A missing manifest or a package with no
+comments carried in the artifacts, the module's overview among them as the
+`api` object's `doc`. A missing manifest or a package with no
 exporting modules is an error. If compilation fails, package and single-module
 documentation name the underlying diagnostic rather than an empty message or
 an instantiation frame.
@@ -9318,11 +9399,22 @@ its name undefined, as an archive member is taken; `malloc`, `calloc`,
 `realloc` and `free` share one block header and are one member, so a program
 that defines one of them and calls another is refused. Nothing is loaded and no
 library is named, so the floor above does not move: an own-prelude program
-names none of these on Linux and is byte-identical to before. A C name outside
-the subset is still refused by name. What a program can observe against glibc
-is listed in the IR file and checked against cc and glibc by
-`bench/native_amd64_codegen_exercise.sh`; `src/compiler/native/AMD64.md` has
-the design.
+names none of these on Linux and is byte-identical to before. What a program
+can observe against glibc is listed in the IR file and checked against cc and
+glibc by `bench/native_amd64_codegen_exercise.sh`; `src/compiler/native/AMD64.md`
+has the design.
+
+**A program that needs C links libc, as Go's cgo programs do (decided by the
+owner, 2026-12-08).** The floor is a property of programs that call no C beyond
+the subset, and they keep it: a static executable, raw `clone` threads, the
+runtime's own TLS. A program whose code leaves a C name outside the subset
+undefined, or whose libs name a library beyond libc's own, is linked with glibc
+by the host's C compiler driver, as the hosted compiler links every Linux
+program, and its threads are glibc's (`IyiThread.start_by_libc`). The decision
+is made at the link, by what the output links. A program that calls only subset
+C gets the libc branch of the thread start too, as hosted answers
+`program_calls_c?`, and the subset's `pthread_create` (a raw clone on the
+runtime's stack, covering only what the runtime calls) keeps it static.
 
 #### The four that needed a real decision
 
@@ -10248,6 +10340,17 @@ importer. It is always written, empty or not, because its absence means
 "not known" and keeps every spawn calling into the module in its spawner's
 unit (III.4.18), and it is in the interface hash, because a dependent's
 placement is compiled from it. `iyi mod dump` prints it.
+
+`Doc` (69, v66) is the module's overview: every comment line above its
+`module` line, without the `#` and the one space after it, a run of blank
+lines between two of them one paragraph break, an annotation line above the
+header read past. No declaration carries it - a blank line detaches a doc
+comment from the header, and an overview is often written that way - so the
+producer reads it from the source it compiled. `iyi doc` prints it under the
+`module` line and the API JSON gives it as `doc`; `iyi mod context`'s text
+pack keeps its first paragraph, the summary, because the pack pays per byte.
+It is written only when there is one and is outside every hash, as an item's
+doc comment is outside the interface hash.
 
 Fields were meant to be in that second list and are not, which is worth saying
 plainly because the reason is a bug rather than a change of mind. A consumer
@@ -14443,7 +14546,7 @@ Named honestly, so nobody mistakes this draft for complete.
     shards exist and none of them is written to iyi's rules, so "run them
     directly" is not a compatibility problem, it is the four rules: `require`
     against R-1, inference against R-2, monkey patching against R-3, and
-    Crystal's 8,161-line standard library against iyi's own 37,361-line prelude.
+    Crystal's 8,161-line standard library against iyi's own 37,405-line prelude.
 
     What is measurable is narrower and better than that framing suggests, and
     it was measured on **Kemal 1.12.0**, which compiles under this compiler

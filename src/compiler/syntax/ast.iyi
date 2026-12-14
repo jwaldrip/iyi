@@ -601,12 +601,31 @@ end
 pub class NumberLiteral < ASTNode
   property value : String
   property kind : NumberKind
+  # Written with a suffix (hosted NumberLiteral#suffixed?): one written without takes the other operand's integer type
+  # in an iyi file, and the kind cannot say which it was (`2` and `2_i32` are both `i32`).
+  property suffixed : Bool
+  # Hosted NumberLiteral#written: the literal as written, where its value reads otherwise (`0xffffffff`, `1_000`).
+  property written : String?
 
-  def initialize(@value : String, @kind : NumberKind = NumberKind::I32)
+  def initialize(@value : String, @kind : NumberKind = NumberKind::I32, @suffixed : Bool = false, @written : String? = nil)
   end
 
   def clone_without_location : self
-    NumberLiteral.new(@value, @kind)
+    NumberLiteral.new(@value, @kind, @suffixed, @written)
+  end
+
+  # Hosted NumberLiteral.unsuffixed_integer_kind: the kind the lexer gives *value* written with no suffix, nil when a
+  # suffix is the only way to write it.
+  def self.unsuffixed_integer_kind(value : String) : NumberKind?
+    if value.to_i?
+      NumberKind::I32
+    elsif value.to_i64?
+      NumberKind::I64
+    elsif value.to_u64?
+      NumberKind::U64
+    else
+      nil
+    end
   end
 
   # Hosted ast.cr NumberLiteral#== and #hash: literals of one kind are equal by value, an
@@ -653,11 +672,14 @@ pub class NumberLiteral < ASTNode
 
   def to_s_text(sb : StringBuilder) : Nil
     sb << @value
-    # Hosted syntax/to_s.cr:75-100 preserves non-default numeric kinds.
-    if @kind != NumberKind::I32
-      if @kind != NumberKind::F64 || (!@value.includes?(".") && !@value.includes?("e"))
-        sb << "_" << @kind.to_s
-      end
+    # Hosted syntax/to_s.cr needs_suffix?: a float's suffix where its text does not say float, an integer's where one
+    # was written or where the lexer would not give the value its kind without one.
+    if @kind == NumberKind::F64
+      sb << "_f64" unless @value.includes?(".") || @value.includes?("e")
+    elsif @kind == NumberKind::F32
+      sb << "_f32"
+    elsif @suffixed || NumberLiteral.unsuffixed_integer_kind(@value) != @kind
+      sb << "_" << @kind.to_s
     end
   end
 end
@@ -2899,6 +2921,10 @@ pub class IsA < ASTNode
   property const : ASTNode
   property nil_check : Bool
   property error_construct : String? = nil
+  # `xs.uniq!`: the method and the receiver of a `!` written right after a call with no arguments
+  # and no block (hosted IsA#iyi_bang_call), for the refusal of a `!` with no error to propagate.
+  property bang_call_name : String? = nil
+  property bang_call_receiver : String? = nil
 
   def initialize(@obj : ASTNode, @const : ASTNode, @nil_check : Bool = false)
   end
@@ -2906,6 +2932,8 @@ pub class IsA < ASTNode
   def clone_without_location : self
     isa = IsA.new(@obj.clone, @const.clone, @nil_check)
     isa.error_construct = @error_construct
+    isa.bang_call_name = @bang_call_name
+    isa.bang_call_receiver = @bang_call_receiver
     isa
   end
 
@@ -3164,6 +3192,9 @@ pub class Call < ASTNode
   property global : Bool = false
   property iyi_group : Bool = false
   property iyi_synthetic : Bool = false
+  # The receiver is a with ... yield's scope standing for a receiverless call (MainVisitor#with_scope_call): a private
+  # def answers as it does receiverless, a protected one is checked against the call's own scope.
+  property with_scope_receiver : Bool = false
   property expanded : ASTNode? = nil
   property expansion : Bool = false
   # The receiverless `allocate` of a generated `new` stands for hosted's `Cell(T).allocate` (new.cr:153-163):
@@ -3238,6 +3269,7 @@ pub class Call < ASTNode
       clone_node(@expanded),
     )
     copy.iyi_synthetic = @iyi_synthetic
+    copy.with_scope_receiver = @with_scope_receiver
     copy.expansion = @expansion
     copy.generic_receiver = @generic_receiver
     copy
