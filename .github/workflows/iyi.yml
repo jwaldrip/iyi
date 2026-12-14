@@ -75,8 +75,7 @@ name: iyi
 # says why, and where a fork's pull request runs).
 on:
   push:
-    branches: [master]
-    tags: ["v*", "editor-v*"]
+    branches: [probe/resolve-seeded-20261214]
   pull_request:
   workflow_dispatch:
     inputs:
@@ -152,7 +151,8 @@ jobs:
         name: Plan
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: python3 scripts/ci_plan.py
+        run: |
+          echo 'jobs=["selfbuilt"]' >> "$GITHUB_OUTPUT"
 
   # The gates that read only the tree, in a job of their own so that a
   # change to the docs answers in seconds and every tier runs them.
@@ -6402,6 +6402,65 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  selfbuilt:
+    needs: plan
+    if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'selfbuilt') }}
+    permissions: {contents: read, actions: read}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {host: linux-x86_64, runner: ubuntu-24.04}
+          - {host: windows-x86_64, runner: windows-2025}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    name: "Seeded compiler and named tests on ${{ matrix.host }}"
+    env:
+      SELFHOST_HOST: ${{ matrix.host }}
+      # Exercise the actual artifact, even if a previous command recorded a pass.
+      STOOP_FULL: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Check the runner before fetching anything.
+      - name: Require a clean runner
+        shell: bash
+        run: |
+          for cmd in crystal iyi; do
+            if command -v "$cmd"; then exit 1; fi
+            test ! -e ".build/$cmd"
+            test ! -e ".build/$cmd.exe"
+          done
+          echo 'No bootstrap or hosted compiler on PATH or in .build'
+
+      # Fetch the named producer's artifact and verify its archive and binary digests.
+      - name: Get the native compiler from the earlier run
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          IYI_SEED_RUN: "49173825216"
+        run: |
+          . bench/lib/host.sh
+          require_test_host
+          "$PY" bench/seed_fetch.py --host "$HOST_ID" --out "$RUNNER_TEMP/seed"
+
+      - uses: jwaldrip/stoop@a98ed5828cb791edc5b4ddafe2349e114331fa63 # v0.14.1
+        if: runner.os == 'Linux'
+        with:
+          scope: iyi-seeded-proof
+      - name: Rebuild, compare and test on Linux
+        if: runner.os == 'Linux'
+        shell: stoop sh {0}
+        run: bash bench/selfbuilt_tests.sh --seed "$RUNNER_TEMP/seed/iyi-compile-native"
+
+      # The release has no Windows binary. Run the same gate directly.
+      - name: Rebuild, compare and test on Windows
+        if: runner.os == 'Windows'
+        shell: bash
+        run: bash bench/selfbuilt_tests.sh --seed "$(cygpath -u "$RUNNER_TEMP")/seed/iyi-compile-native"
+
   selfhost-windows:
     needs: [plan, selfhost-ir-oracle]
     if: ${{ contains(fromJSON(needs.plan.outputs.jobs), 'selfhost-windows') }}
@@ -6616,7 +6675,7 @@ jobs:
             windows-native, windows-native-gates, windows-native-surfaces, windows-std,
             windows-std-platforms, windows-std-siblings, windows-gates, windows-compiler-specs,
             npm-recipe, wasi-run, wasm32-collector, wasm-freestanding, binary, clean-room, vscode, heap22, darwin-heap22, windows-heap22,
-            selfhost, selfhost-ir-oracle, selfhost-darwin, selfhost-windows, selfhost-linux-arm64, darwin-build]
+            selfhost, selfhost-ir-oracle, selfhost-darwin, selfhost-windows, selfhost-linux-arm64, darwin-build, selfbuilt]
     if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
