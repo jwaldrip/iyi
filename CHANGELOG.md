@@ -2384,6 +2384,23 @@
   `bench/init_project.sh` imports the package `init` writes by both
   spellings, bare and bringing a name in.
 
+- **`iyi build -o` in the self-hosted compiler builds to another Windows
+  drive than `%TEMP%`: the link no longer goes through the temporary
+  directory.** The link phase writes the executable to a new file beside
+  the output and renames it into place. It made that file with
+  `File.tempfile`, which makes its file under the temporary directory, by
+  way of a path from there to the output's directory. No such path exists
+  between two Windows drives, and stage one panicked `no relative path from`
+  the one `to` the other on GitHub's Windows runner, where `%TEMP%` is on
+  `C:` and the checkout on `D:`; the gates did not see it because each
+  sets `TMPDIR` under its own work directory. `link_program` now makes the
+  file itself, beside the output, with the exclusive create `File.tempfile`
+  uses (`File.open_new?`), named `.iyi-link_0` or the first after it that
+  nothing is at. `bench/selfhost_stage_one_exercise.sh` builds hello under
+  a temporary directory that does not exist, on every host, and finds no
+  such file left beside the output; a link put back under the temporary
+  directory fails it.
+
 - **A constant after an `of` literal is the next argument.**
   `total({} of String => Int32, ZERO)` read `ZERO` as a second value type
   and refused `Int32, ZERO` as a list of types; a literal or a local in
