@@ -1,0 +1,64 @@
+name: Windows shard nine
+on:
+  push:
+    branches: [probe/315-windows9-20261215]
+permissions:
+  contents: read
+concurrency:
+  group: windows-nine-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  GIT_CONFIG_COUNT: "1"
+  GIT_CONFIG_KEY_0: safe.directory
+  GIT_CONFIG_VALUE_0: "*"
+  PYTHONUTF8: "1"
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 150
+    env:
+      SELFHOST_HOST: windows-x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756
+      - uses: crystal-lang/install-crystal@47f17b5ecff0cc09e96fa95f5220311329bf4bc8
+        with:
+          crystal: 1.21.0
+      - name: Prepare native libraries and make
+        shell: pwsh
+        run: |
+          if (-not (Get-Command make -ErrorAction SilentlyContinue)) {
+            choco install make --version 4.4.1 --no-progress -y
+            if ($LASTEXITCODE -ne 0) { throw 'make install failed' }
+            $make = Join-Path $env:ChocolateyInstall 'lib\make\tools\install\bin\make.exe'
+            $hash = (Get-FileHash -Algorithm SHA256 $make).Hash.ToLower()
+            if ($hash -ne 'cc6dc291113dcbcc7735835acbfc23c52ed037e4e124ff2d7a0aeae6df563a9f') { throw 'make checksum mismatch' }
+          }
+          $lib = (crystal env CRYSTAL_LIBRARY_PATH).Trim()
+          if (-not (Test-Path "$lib\llvm_VERSION")) { throw 'LLVM version missing' }
+          $llvm = (Get-Content "$lib\llvm_VERSION")[0].Trim()
+          "CRYSTAL_LIBRARY_PATH=$lib" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+          "LLVM_VERSION=$llvm" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+      - name: Build the native compiler
+        shell: cmd
+        run: |
+          make -f Makefile.win crystal || exit /b 1
+          make -f Makefile.win iyi
+      - name: The self-host gates on Windows, shard 9 of 9
+        shell: bash
+        env:
+          SELFHOST_GATE_LOGS: ${{ runner.temp }}/selfhost-gate-logs
+          SELFHOST_SOURCE_SHA: ${{ github.sha }}
+          SELFHOST_LANES: '2'
+          SELFHOST_LANE_ROOT: ${{ runner.temp }}/selfhost-lanes
+        run: bash bench/selfhost_gates.sh --shard 9/9
+      - name: Preserve complete compiler component logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: selfhost-gates-windows-x86_64-${{ github.sha }}-${{ github.run_attempt }}-9
+          path: ${{ runner.temp }}/selfhost-gate-logs
+          if-no-files-found: error
+          retention-days: 7
