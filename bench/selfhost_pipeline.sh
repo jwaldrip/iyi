@@ -37,8 +37,8 @@
 #   part 1   sections 2 to 6 and 4f2 to 4i-b2: the fixtures, the floor and the refusal table. It alone writes floors.
 #   part 2   sections 4i-c to 4j and the two link sections 4k
 #   part 3   section 4k, the declarations
-#   part 4   sections 4b to 4f (the baselines its proofs start from) and 4l to the end, and of section 2 the one
-#            fixture a proof of section 5 reads the phase of
+#   part 4   sections 4b to 4f, module dispatch and diamond checks (4f3 and 4f4), and 4l to the end. From section 2
+#            it runs the one fixture whose phase a proof in section 5 reads.
 #
 #   bash bench/selfhost_pipeline.sh               the whole gate
 #   bash bench/selfhost_pipeline_3_exercise.sh    one part
@@ -843,7 +843,7 @@ else
   status=1
 fi
 fi # part 1
-if part 4; then # sections 4b to 4f: the baselines the proofs of section 5 start from
+if part 4; then # sections 4b to 4f, 4f3 and 4f4
 echo
 echo "== 4b. Imported unit class-variable array"
 fi # part 4
@@ -929,14 +929,6 @@ target_fixture_check() {
   cat "$WORK/$stem.run.out" "$WORK/$stem.run.err" >&2
   return 2
 }
-if part 4; then
-imported_array_check() { target_fixture_check "$1" pipeline_unit_cvar_array unit_array "${2:-}" "${3:-}"; }
-virtual_ivar_check() { target_fixture_check "$1" pipeline_virtual_ivar virtual_ivar "${2:-}" "${3:-}"; }
-nested_import_check() { target_fixture_check "$1" pipeline_import_nested nested_import "${2:-}" "${3:-}"; }
-emptied_branch_check() { target_fixture_check "$1" pipeline_emptied_branch_call emptied_branch "${2:-}" "${3:-}"; }
-trait_late_check() { target_fixture_check "$1" pipeline_trait_late_implementer trait_late "${2:-}" "${3:-}"; }
-virtual_late_check() { target_fixture_check "$1" pipeline_virtual_late_subclass virtual_late "${2:-}" "${3:-}"; }
-virtual_twice_check() { target_fixture_check "$1" pipeline_virtual_late_twice virtual_twice "${2:-}" "${3:-}"; }
 # The twice-met dedup is proven in keep-going (probe/table) mode: there the late-instance retry does not run
 # (Compiler#compile retries only a non-keep-going refusal), so counting the twice-met class as two defs stands
 # as the dispatch-on-argument refusal instead of being recovered by a preseeded retry in normal mode. The
@@ -958,6 +950,14 @@ twice_met_mutation_check() {
   cat "$WORK/twice_met.log"
   return 2
 }
+if part 4; then
+imported_array_check() { target_fixture_check "$1" pipeline_unit_cvar_array unit_array "${2:-}" "${3:-}"; }
+virtual_ivar_check() { target_fixture_check "$1" pipeline_virtual_ivar virtual_ivar "${2:-}" "${3:-}"; }
+nested_import_check() { target_fixture_check "$1" pipeline_import_nested nested_import "${2:-}" "${3:-}"; }
+emptied_branch_check() { target_fixture_check "$1" pipeline_emptied_branch_call emptied_branch "${2:-}" "${3:-}"; }
+trait_late_check() { target_fixture_check "$1" pipeline_trait_late_implementer trait_late "${2:-}" "${3:-}"; }
+virtual_late_check() { target_fixture_check "$1" pipeline_virtual_late_subclass virtual_late "${2:-}" "${3:-}"; }
+virtual_twice_check() { target_fixture_check "$1" pipeline_virtual_late_twice virtual_twice "${2:-}" "${3:-}"; }
 module_dispatch_check() { target_fixture_check "$1" pipeline_module_dispatch module_dispatch "${2:-}" "${3:-}"; }
 virtual_twice_mutation_check() {
   build_tool "$TOOL_SRC" "$WORK/virtual_twice_tool" || return 2
@@ -1173,6 +1173,8 @@ else
   [ -f "$WORK/module_diamond.run.out" ] && { echo "  native:"; cat "$WORK/module_diamond.run.out"; }
   status=1
 fi
+fi # part 4
+if part 1; then # sections 4f2 to 4i-b2
 echo "== 4f2. Folded branch values keep their joined type"
 for name in folded_branch_value folded_branch_store folded_branch_paths; do
   fixture="pipeline_$name"
@@ -1765,33 +1767,21 @@ hosted_generic_dispatch() {
   fi
 }
 generic_missed_ok=1
-for pair in 'pipeline_virtual_late_generic_twice|no' 'pipeline_virtual_generic_pick|no\nk' 'pipeline_virtual_generic_module_narrow|no\nk\ngb' 'pipeline_virtual_generic_union_virtual|no\nk\noth\noth2'; do
-  fixture=${pair%%|*} hosted_out=${pair#*|}
-  "$IYI" run "$REPO_NATIVE/bench/fixtures/$fixture.iyi" > "$WORK/$fixture.hosted" 2> "$WORK/$fixture.hosted.err" || true
-  # Hosted's dispatch has no arm for the missed value (GD(Int32)): on Linux it falls through and prints the
-  # remaining values; on darwin the unreachable arm traps, so stdout is the expected output up to the missed
-  # value and the run dies by trap. Either proves the miss (printing `gd` there would fail both forms).
-  hosted_got="$(cat "$WORK/$fixture.hosted")"
-  hosted_want="$(printf "$hosted_out")"
-  hosted_missed=0
-  if [ "$hosted_got" != "$hosted_want" ]; then
-    case "$hosted_want" in
-      "$hosted_got"$'\n'*)
-        [ -n "$hosted_got" ] && grep -Eq 'TRAP|killed by signal' "$WORK/$fixture.hosted.err" && hosted_missed=1 ;;
-    esac
-    if [ "$hosted_missed" -eq 0 ]; then
-      echo "  FAIL: hosted no longer misses GD(Int32) in $fixture; revisit the refusal (NEEDS.md)"
-      cat "$WORK/$fixture.hosted" "$WORK/$fixture.hosted.err"
-      status=1 generic_missed_ok=0
-    fi
-  fi
-  if [ "$hosted_got" = "$hosted_want" ] || [ "$hosted_missed" -eq 1 ]; then
-    if port_refuses_with "$WORK/tool$EXE" "$fixture" "$GENERIC_MISSED_REFUSAL"; then
-      echo "  $fixture refused by name, where hosted's dispatch has no arm for GD(Int32)"
-    else
-      echo "  FAIL: $fixture is not refused by name: $GENERIC_MISSED_REFUSAL"
-      status=1 generic_missed_ok=0
-    fi
+if hosted_generic_dispatch pipeline_virtual_generic_two_instances present; then
+  echo "  hosted dispatch sees GD(Int32) after the second instance"
+else
+  echo "  FAIL: the hosted dispatch check did not find the GD(Int32) arm in the positive control"
+  status=1 generic_missed_ok=0
+fi
+for fixture in $GENERIC_MISSED_FIXTURES; do
+  if ! hosted_generic_dispatch "$fixture" missing; then
+    echo "  FAIL: could not confirm hosted's missing GD(Int32) arm in $fixture (NEEDS.md)"
+    status=1 generic_missed_ok=0
+  elif port_refuses_with "$WORK/tool$EXE" "$fixture" "$GENERIC_MISSED_REFUSAL"; then
+    echo "  $fixture refused by name, where hosted's dispatch has no arm for GD(Int32)"
+  else
+    echo "  FAIL: $fixture is not refused by name: $GENERIC_MISSED_REFUSAL"
+    status=1 generic_missed_ok=0
   fi
 done
 if [ "$generic_missed_ok" -eq 1 ]; then
