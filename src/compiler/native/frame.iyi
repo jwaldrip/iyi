@@ -16,7 +16,7 @@ module compiler/native/frame
 # epilogue restores the saves, releases the frame and pops the record.
 
 import compiler/native/mir::{MFunction, MBlock, MInst, Operand, OperandKind, Role, fpr_id?}
-import compiler/native/target::{new_inst, is_role?, regs_of, frameless_leaves?, frame_record_regs}
+import compiler/native/target::{new_inst, is_role?, regs_of, frameless_leaves?, frame_record_regs, frame_pair}
 
 def round_up(n : Int64, to : Int64) : Int64
   ((n + to - 1_i64) // to) * to
@@ -106,6 +106,14 @@ def prologue_insts(fn : MFunction) : Array(MInst)
   end
   i = 0
   while i < f.callee_saved.size
+    if i + 1 < f.callee_saved.size
+      pair = frame_pair(fn.isa, false, f.callee_saved[i], f.callee_saved[i + 1], f.saves_offset + 8_i64 * i.to_i64)
+      if pair
+        acc << pair
+        i = i + 2
+        next
+      end
+    end
     m = new_inst(fn.isa, Role::SaveReg)
     m.size = 64
     m.fp = fpr_id?(f.callee_saved[i])
@@ -131,6 +139,14 @@ def insert_epilogues(fn : MFunction, block : MBlock) : Nil
     if is_role?(fn.isa, inst, Role::Return)
       i = 0
       while i < f.callee_saved.size
+        if i + 1 < f.callee_saved.size
+          pair = frame_pair(fn.isa, true, f.callee_saved[i], f.callee_saved[i + 1], f.saves_offset + 8_i64 * i.to_i64)
+          if pair
+            acc << pair
+            i = i + 2
+            next
+          end
+        end
         m = new_inst(fn.isa, Role::RestoreReg)
         m.size = 64
         m.fp = fpr_id?(f.callee_saved[i])
