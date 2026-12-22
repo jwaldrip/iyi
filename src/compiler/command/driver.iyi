@@ -2367,10 +2367,10 @@ pub class CommandDriver
     parser = OptionParser.new
     parser.banner = CommandDriver.env_usage
     current = ""
-    first_unrecognised = nil
+    first_unrecognised = [] of String
     parser.before_each { |arg| current = arg }
     parser.invalid_option do |_flag|
-      first_unrecognised ||= current
+      first_unrecognised << current if first_unrecognised.empty?
     end
     parser.missing_option do |flag|
       abort "Missing option: #{flag}", Exit::USAGE_ERROR
@@ -2386,7 +2386,7 @@ pub class CommandDriver
     end
     parser.parse(@options)
     return if @exit_code
-    if flag = first_unrecognised
+    if flag = first_unrecognised.first?
       abort "Invalid option: #{flag}", Exit::USAGE_ERROR
       return
     end
@@ -2421,10 +2421,10 @@ pub class CommandDriver
     parser = OptionParser.new
     parser.banner = CommandDriver.format_usage
     current = ""
-    first_unrecognised = nil
+    first_unrecognised = [] of String
     parser.before_each { |arg| current = arg }
     parser.invalid_option do |_flag|
-      first_unrecognised ||= current
+      first_unrecognised << current if first_unrecognised.empty?
     end
     parser.missing_option do |flag|
       abort "Missing option: #{flag}", Exit::USAGE_ERROR
@@ -2455,7 +2455,7 @@ pub class CommandDriver
     end
     files = parser.parse(@options)
     return if @exit_code
-    if flag = first_unrecognised
+    if flag = first_unrecognised.first?
       abort "Invalid option: #{flag}", Exit::USAGE_ERROR
       return
     end
@@ -2551,9 +2551,9 @@ pub class CommandDriver
     parser.banner = "Usage: #{CommandDriver.program_name} #{command} [options] [programfile] [--] [arguments]\n\nOptions:"
 
     current = ""
-    first_unrecognised = nil
+    first_unrecognised = [] of String
     parser.invalid_option do |_flag|
-      first_unrecognised ||= current
+      first_unrecognised << current if first_unrecognised.empty?
     end
 
     parser.missing_option do |flag|
@@ -2825,7 +2825,7 @@ pub class CommandDriver
 
     parser.parse(@options)
     return opts if @exit_code
-    if flag = first_unrecognised
+    if flag = first_unrecognised.first?
       abort "Invalid option: #{flag}", Exit::USAGE_ERROR
       return opts
     end
