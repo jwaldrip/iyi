@@ -17,6 +17,8 @@ import compiler/native/mir_clean::{fold_result_copies, elide_fallthrough}
 import compiler/native/mir_const::{hoist_constants}
 import compiler/native/target::{op_name, register_name, condition_shown?, TargetDesc, isa_amd64}
 import compiler/native/targets::{target_desc, select_mir, encode_mir}
+import compiler/native/parallel_job::{NativeJob}
+import std/parallel
 import compiler/native/jump_table::{declare_jump_tables, place_jump_tables, jump_table_section_name, jump_table_elf_section_name}
 import compiler/native/regalloc::{allocate}
 import compiler/native/frame::{lay_out}
@@ -217,8 +219,16 @@ def alignment_refusal(mod : Module, desc : TargetDesc) : String?
   nil
 end
 
+# Observe a worker panic without cancelling an earlier function in the batch.
+def encode_parallel(mf : MFunction) : EncodedFunction | EncodeError | Panicked
+  group do |g|
+    handle = g.spawn { encode_mir(mf) }
+    handle.value
+  end
+end
+
 # Compiles the whole module. The object is returned, or the reason compilation stopped.
-pub def compile_module(mod : Module, darwin : Bool) : ObjectFile | String
+pub def compile_module(mod : Module, darwin : Bool, parallel : Bool = true) : ObjectFile | String
   target = mod.target
   chosen = target_desc(mod, darwin)
   return chosen.as(String) if chosen.is_a?(String)
@@ -243,27 +253,69 @@ pub def compile_module(mod : Module, darwin : Bool) : ObjectFile | String
   # .text states the largest alignment among its functions, and at least the target's own: a function that asks
   # for more (`align 64`) starts on that boundary in the section, and a linker places the section by what it states.
   text_align = desc.code_align
-  mod.functions.each do |fn|
-    next if fn.declaration?
-    mf = function_mir(mod, fn, syms, darwin, desc)
-    return mf if mf.is_a?(String)
-    declare_jump_tables(obj, mf.as(MFunction))
-    encoded = encode_mir(mf.as(MFunction))
-    return "#{fn.name}: #{encoded.as(EncodeError).message}" if encoded.is_a?(EncodeError)
-    enc = encoded.as(EncodedFunction)
-    align = fn.alignment.to_i64 > desc.code_align ? fn.alignment.to_i64 : desc.code_align
-    text_align = align if align > text_align # text-section-alignment
-    text.pad_to(align)                       # function-alignment
-    base = text.append(enc.bytes, enc.relocs)
-    index = syms[fn.name]
-    place_jump_tables(obj, mf.as(MFunction), index, enc.block_offsets, jump_tables)
-    obj.symbols[index].value = base
-    obj.symbols[index].size = enc.bytes.size.to_i64
-    obj.symbols[index].section = 0
-    if desc.object_format == ObjFormat::Coff && !mf.as(MFunction).naked
-      placed = place_unwind_data(mf.as(MFunction), enc, index, syms["__CxxFrameHandler3"], xdata, unwind_rows)
-      return "#{fn.name}: #{placed}" if placed
+  functions = [] of Function
+  mod.functions.each { |fn| functions << fn unless fn.declaration? }
+  job = NativeJob.new(mod, syms, darwin, desc, functions)
+  workers = parallel ? IyiWorkers.count : 1
+  batch_size = workers > 1 ? workers * 2 : 1
+  first = 0
+  while first < functions.size
+    last = first + batch_size
+    last = functions.size if last > functions.size
+    if workers == 1
+      # Keep the original per-function lifetime and panic ordering.
+      job.mirs = [function_mir(mod, functions[first], syms, darwin, desc)] of MFunction | String | Panicked
+    else
+      # A panic is observed inside a one-child group, so it cannot cancel an
+      # earlier function in the batch. The ordered emission loop reports it.
+      job.mirs = (first...last).map_parallel do |i|
+        group do |g|
+          handle = g.spawn { function_mir(job.mod, job.functions[i], job.syms, job.darwin, job.desc) }
+          handle.value
+        end
+      end
     end
+    job.mirs.each do |mf|
+      declare_jump_tables(obj, mf.as(MFunction)) if mf.is_a?(MFunction)
+    end
+    encoded_functions = (0...job.mirs.size).map_parallel do |i|
+      item = job.mirs[i]
+      if item.is_a?(MFunction)
+        if workers == 1
+          encode_mir(item)
+        else
+          encode_parallel(item)
+        end
+      else
+        item
+      end
+    end
+    i = 0
+    while i < job.mirs.size
+      fn = functions[first + i]
+      mf = job.mirs[i]
+      return mf if mf.is_a?(String)
+      raise mf.text if mf.is_a?(Panicked)
+      encoded = encoded_functions[i]
+      raise encoded.text if encoded.is_a?(Panicked)
+      return "#{fn.name}: #{encoded.as(EncodeError).message}" if encoded.is_a?(EncodeError)
+      enc = encoded.as(EncodedFunction)
+      align = fn.alignment.to_i64 > desc.code_align ? fn.alignment.to_i64 : desc.code_align
+      text_align = align if align > text_align # text-section-alignment
+      text.pad_to(align)                       # function-alignment
+      base = text.append(enc.bytes, enc.relocs)
+      index = syms[fn.name]
+      place_jump_tables(obj, mf.as(MFunction), index, enc.block_offsets, jump_tables)
+      obj.symbols[index].value = base
+      obj.symbols[index].size = enc.bytes.size.to_i64
+      obj.symbols[index].section = 0
+      if desc.object_format == ObjFormat::Coff && !mf.as(MFunction).naked
+        placed = place_unwind_data(mf.as(MFunction), enc, index, syms["__CxxFrameHandler3"], xdata, unwind_rows)
+        return "#{fn.name}: #{placed}" if placed
+      end
+      i = i + 1
+    end
+    first = last
   end
   layout = mod.layout
   # .rodata, .data and .bss each state the largest alignment among their globals, and at least 8: a linker places

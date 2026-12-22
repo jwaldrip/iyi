@@ -6,4 +6,4 @@
 hello 980 980 801 801
 parse 5712 5712 4928 4928
 # The linker no longer calls File.tempfile, Path#relative_to or Path#relative_to?; fresh_link_file enters instead.
-compile_native 53955 53955 49006 49006
+compile_native 54274 54274 49202 49202
