@@ -77,9 +77,14 @@ pub def lay_out(fn : MFunction, stack_align : Int64) : Nil
   end
   f.frame_size = round_up(offset, stack_align)
   return if frameless_leaf?(fn)
-  insert_prologue(fn)
+  early = fn.isa == isa_aarch64 ? early_return_block(fn) : -1
+  insert_prologue(fn, early < 0)
   if fn.isa == isa_aarch64
-    insert_shared_epilogue(fn)
+    if early >= 0
+      insert_deferred_saves(fn, early)
+      insert_empty_epilogue(fn, fn.blocks[early])
+    end
+    insert_shared_epilogue(fn, early)
   else
     fn.blocks.each do |block|
       insert_epilogues(fn, block)
@@ -94,7 +99,7 @@ def sp_adjust(isa : Int32, insts : Array(MInst), by : Int64) : Nil
 end
 
 # The prologue: the frame record, the frame, the probes, and the saves.
-def prologue_insts(fn : MFunction) : Array(MInst)
+def prologue_insts(fn : MFunction, save_regs : Bool) : Array(MInst)
   f = fn.frame
   acc = [] of MInst
   acc << new_inst(fn.isa, Role::PushRecord)
@@ -108,6 +113,12 @@ def prologue_insts(fn : MFunction) : Array(MInst)
   if remaining > 0_i64
     sp_adjust(fn.isa, acc, -remaining)
   end
+  save_insts(fn, acc) if save_regs
+  acc
+end
+
+def save_insts(fn : MFunction, acc : Array(MInst)) : Nil
+  f = fn.frame
   i = 0
   while i < f.callee_saved.size
     if i + 1 < f.callee_saved.size
@@ -126,20 +137,20 @@ def prologue_insts(fn : MFunction) : Array(MInst)
     acc << m
     i = i + 1
   end
-  acc
 end
 
-def insert_prologue(fn : MFunction) : Nil
+def insert_prologue(fn : MFunction, save_regs : Bool) : Nil
   entry = fn.blocks[0]
-  pro = prologue_insts(fn)
+  pro = prologue_insts(fn, save_regs)
   entry.insts = pro + entry.insts
 end
 
 # All returns share the same restore sequence. Return-value copies remain in
 # their original blocks, before the branch to this block.
-def insert_shared_epilogue(fn : MFunction) : Nil
+def insert_shared_epilogue(fn : MFunction, early : Int32) : Nil
   returns = [] of MInst
   fn.blocks.each do |block|
+    next if block.index == early
     block.insts.each do |inst|
       returns << inst if is_role?(fn.isa, inst, Role::Return)
     end
@@ -147,6 +158,7 @@ def insert_shared_epilogue(fn : MFunction) : Nil
   return if returns.empty?
   epilogue = MBlock.new(fn.blocks.size, "frame.epilogue")
   fn.blocks.each do |block|
+    next if block.index == early
     insts = [] of MInst
     block.insts.each do |inst|
       if is_role?(fn.isa, inst, Role::Return)
@@ -162,6 +174,101 @@ def insert_shared_epilogue(fn : MFunction) : Nil
   fn.blocks << epilogue
 end
 
+# A small entry diamond may return without ever modifying a callee-saved
+# register. Keep the frame record and allocation in place on both paths, and
+# defer only the register saves to the other edge. Reject indirect entries,
+# backedges and fallthrough into the early return.
+def early_return_block(fn : MFunction) : Int32
+  return -1 if fn.frame.callee_saved.empty? || !fn.jump_tables.empty?
+  fn.frame.callee_saved.each do |reg|
+    return -1 if fpr_id?(reg)
+  end
+  entry = fn.blocks[0]
+  n = entry.insts.size
+  return -1 if n < 2
+  conditional = entry.insts[n - 2]
+  otherwise = entry.insts[n - 1]
+  return -1 unless is_role?(fn.isa, conditional, Role::CondBranch) && is_role?(fn.isa, otherwise, Role::Branch)
+  return -1 unless safe_unsaved?(fn, entry, n - 2)
+  choices = [conditional.target, otherwise.target]
+  choices.each do |candidate|
+    next if candidate <= 0 || candidate >= fn.blocks.size
+    other = candidate == conditional.target ? otherwise.target : conditional.target
+    next if candidate == other || other <= 0 || other >= fn.blocks.size
+    block = fn.blocks[candidate]
+    next if block.insts.empty? || !is_role?(fn.isa, block.insts[block.insts.size - 1], Role::Return)
+    next unless safe_unsaved?(fn, block, block.insts.size - 1)
+    incoming = 0
+    invalid = false
+    fn.blocks.each do |b|
+      if b.insts.empty?
+        invalid = true
+      else
+        tail = b.insts[b.insts.size - 1]
+        invalid = true unless is_role?(fn.isa, tail, Role::Branch) || is_role?(fn.isa, tail, Role::Return) || is_role?(fn.isa, tail, Role::Trap)
+      end
+      b.insts.each do |inst|
+        incoming = incoming + 1 if inst.target == candidate
+        invalid = true if inst.target == 0
+        invalid = true if is_role?(fn.isa, inst, Role::IndirectBranch) || is_role?(fn.isa, inst, Role::TableBranch)
+      end
+    end
+    previous = fn.blocks[candidate - 1]
+    if previous.insts.empty?
+      invalid = true
+    else
+      tail = previous.insts[previous.insts.size - 1]
+      invalid = true unless is_role?(fn.isa, tail, Role::Branch) || is_role?(fn.isa, tail, Role::Return) || is_role?(fn.isa, tail, Role::Trap)
+    end
+    return candidate if incoming == 1 && !invalid
+  end
+  -1
+end
+
+def safe_unsaved?(fn : MFunction, block : MBlock, count : Int32) : Bool
+  kept = fn.frame.callee_saved + frame_record_regs(fn.isa)
+  i = 0
+  while i < count
+    inst = block.insts[i]
+    return false if inst.call || !inst.asm.nil? || inst.terminator
+    return false if is_role?(fn.isa, inst, Role::Branch) || is_role?(fn.isa, inst, Role::CondBranch) || is_role?(fn.isa, inst, Role::IndirectBranch) || is_role?(fn.isa, inst, Role::TableBranch) || is_role?(fn.isa, inst, Role::Return)
+    inst.defs.each do |op|
+      return false if op.kind == OperandKind::Physical && kept.includes?(op.reg)
+    end
+    inst.clobbers.each do |reg|
+      return false if kept.includes?(reg)
+    end
+    i = i + 1
+  end
+  true
+end
+
+def insert_deferred_saves(fn : MFunction, early : Int32) : Nil
+  entry = fn.blocks[0]
+  conditional = entry.insts[entry.insts.size - 2]
+  otherwise = entry.insts[entry.insts.size - 1]
+  slow = conditional.target == early ? otherwise : conditional
+  original = slow.target
+  deferred = MBlock.new(fn.blocks.size, "frame.saves")
+  save_insts(fn, deferred.insts)
+  deferred.insts << frame_branch(fn.isa, original)
+  slow.target = deferred.index
+  fn.blocks << deferred
+end
+
+def insert_empty_epilogue(fn : MFunction, block : MBlock) : Nil
+  acc = [] of MInst
+  block.insts.each do |inst|
+    if is_role?(fn.isa, inst, Role::Return)
+      sp_adjust(fn.isa, acc, fn.frame.frame_size) if fn.frame.frame_size > 0_i64
+      acc << new_inst(fn.isa, Role::PopRecord)
+    end
+    acc << inst
+  end
+  block.insts = acc
+end
+
+# The epilogue in front of each return: restore the saves, release the frame, pop the record.
 # The epilogue in front of each return: restore the saves, release the frame, pop the record.
 def insert_epilogues(fn : MFunction, block : MBlock) : Nil
   f = fn.frame

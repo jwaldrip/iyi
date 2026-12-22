@@ -1118,6 +1118,16 @@ check_dead_spills() {
   esac
 }
 
+check_early_frame() {
+  local ignored=$1 exe="$WORK/early-frame-$RANDOM$EXE" result
+  if ! ./bin/iyi build -o "$(native_path "$exe")" "$(native_path "$FIX_RA/early_frame.iyi")" >"$WORK/early-frame.log" 2>&1; then
+    cat "$WORK/early-frame.log"
+    return 2
+  fi
+  result=$("$exe") || return 1
+  [ "$result" = "early frame saves: ok" ]
+}
+
 check_odd_fpr_frame() {
   local ignored=$1 exe="$WORK/fpr-odd-$RANDOM$EXE" result
   if ! ./bin/iyi build -o "$(native_path "$exe")" "$(native_path "$FIX_RA/fpr_odd_frame.iyi")" >"$WORK/fpr-odd.log" 2>&1; then
@@ -1683,6 +1693,10 @@ prove_mutation "floating-point frame: restore FPRs from the wrong offsets" \
   f.saves_offset = f.saves_offset + 8_i64
   acc = [] of MInst
   block.insts.each do |inst|'
+prove_mutation "early frame: omit the slow-path saves" \
+  src/compiler/native/frame.iyi check_early_frame \
+  '  save_insts(fn, deferred.insts)' \
+  '  nil'
 prove_mutation "floating-point frame: omit alignment for an odd save" \
   src/compiler/native/frame.iyi check_odd_fpr_frame \
   '  f.frame_size = round_up(offset, stack_align)' \

@@ -1,0 +1,70 @@
+module early_frame
+import compiler/native/mir::{MFunction, MBlock, MInst, MOp, Operand, OperandKind, Role}
+import compiler/native/frame::{lay_out}
+import compiler/native/target::{is_role?}
+
+def branch(op : MOp, target : Int32) : MInst
+  inst = MInst.new(op.value.to_i32)
+  inst.target = target
+  inst.terminator = true
+  inst
+end
+
+def frame(case_id : Int32) : MFunction
+  fn = MFunction.new("early_frame")
+  entry = MBlock.new(0, "entry")
+  early = MBlock.new(1, "early")
+  slow = MBlock.new(2, "slow")
+  fn.blocks << entry
+  fn.blocks << early
+  fn.blocks << slow
+  fn.frame.add_slot(16_i64, 8)
+  if case_id == 1
+    call = MInst.new(MOp::Bl.value.to_i32)
+    call.call = true
+    entry.insts << call
+  end
+  slot = MInst.new(MOp::LdrFrame.value.to_i32)
+  slot.defs << Operand.new(OperandKind::Physical, 0)
+  slot.uses << Operand.new(OperandKind::FrameSlot, 0)
+  entry.insts << slot
+  entry.insts << branch(MOp::Bcond, 1)
+  entry.insts << branch(MOp::B, 2)
+  if case_id == 3
+    call = MInst.new(MOp::Bl.value.to_i32)
+    call.call = true
+    early.insts << call
+  end
+  early.insts << MInst.new(MOp::Ret.value.to_i32)
+  value = MInst.new(MOp::Mov.value.to_i32)
+  value.defs << Operand.new(OperandKind::Physical, 19)
+  value.uses << Operand.new(OperandKind::Physical, 0)
+  slow.insts << value
+  if case_id == 2
+    slow.insts << branch(MOp::B, 0)
+  else
+    slow.insts << MInst.new(MOp::Ret.value.to_i32)
+  end
+  lay_out(fn, 16_i64)
+  fn
+end
+
+def saved_in(fn : MFunction, block : MBlock) : Int32
+  count = 0
+  block.insts.each do |inst|
+    count = count + 1 if is_role?(fn.isa, inst, Role::SaveReg) || inst.opcode == MOp::Stp.value.to_i32
+  end
+  count
+end
+
+normal = frame(0)
+raise "early path still saves registers" unless saved_in(normal, normal.blocks[0]) == 0 && saved_in(normal, normal.blocks[1]) == 0
+raise "slow path lacks deferred saves" unless normal.blocks[3].name == "frame.saves" && saved_in(normal, normal.blocks[3]) == 1
+raise "early return lacks frame record restore" unless normal.blocks[1].insts.any? { |inst| is_role?(normal.isa, inst, Role::PopRecord) }
+call = frame(1)
+raise "call path lost its entry save" unless saved_in(call, call.blocks[0]) == 1
+looped = frame(2)
+raise "loop path lost its entry save" unless saved_in(looped, looped.blocks[0]) == 1
+early_call = frame(3)
+raise "early call lost its entry save" unless saved_in(early_call, early_call.blocks[0]) == 1
+puts "early frame saves: ok"
