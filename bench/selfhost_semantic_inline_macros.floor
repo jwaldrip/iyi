@@ -40,6 +40,7 @@ src/compiler/backend/llvm/translate.iyi 0
 src/compiler/backend/native.iyi 4
 src/compiler/codegen/codegen.iyi 309
 src/compiler/collector_growth.iyi 5
+src/compiler/command/build_inputs.iyi 33
 src/compiler/command/daemon.iyi 133
 src/compiler/command/daemon.iyi@darwin 141
 src/compiler/command/daemon.iyi@windows 96
@@ -134,7 +135,8 @@ src/compiler/lower/unions.iyi 4
 src/compiler/macros/answers.iyi 10
 # file shrank: the file holds 43 declarations and every one agrees; this row was 44 while the file held more
 src/compiler/macros/ast.iyi 43
-src/compiler/macros/confinement.iyi 28
+# file shrank: the file holds 27 declarations and every one agrees; this row was 28 while the file held more
+src/compiler/macros/confinement.iyi 27
 src/compiler/macros/engine.iyi 58
 # t17 batch: t16-batch 149; t17-macro-gaps +4 = 153; t17-file-names deleted the pragma text reader = -8: 145; t18-silent +1 = 146 (larger row of the merge; RAISE re-measures)
 src/compiler/macros/interpreter.iyi 146
@@ -142,7 +144,7 @@ src/compiler/macros/interpreter.iyi@windows 147
 src/compiler/macros/macro_parser.iyi 31
 # file shrank: the file holds 41 declarations and every one agrees; this row was 42 while the file held more
 src/compiler/macros/methods.iyi 58
-src/compiler/macros/runner.iyi 82
+src/compiler/macros/runner.iyi 83
 src/compiler/macros/site_scan.iyi 49
 src/compiler/macros/target_flags.iyi 28
 src/compiler/macros/target_flags.iyi@darwin 31

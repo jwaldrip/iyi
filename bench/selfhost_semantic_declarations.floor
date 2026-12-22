@@ -40,6 +40,7 @@ src/compiler/backend/llvm/translate.iyi 0
 src/compiler/backend/native.iyi 4
 src/compiler/codegen/codegen.iyi 258
 src/compiler/collector_growth.iyi 5
+src/compiler/command/build_inputs.iyi 42
 src/compiler/command/daemon.iyi 79
 src/compiler/command/driver.iyi 218
 src/compiler/command/execute.iyi 15
@@ -133,14 +134,15 @@ src/compiler/lower/unions.iyi 4
 src/compiler/macros/answers.iyi 10
 # file shrank: the file holds 36 declarations and every one agrees; this row was 37 while the file held more
 src/compiler/macros/ast.iyi 36
-src/compiler/macros/confinement.iyi 30
+# file shrank: the file holds 29 declarations and every one agrees; this row was 30 while the file held more
+src/compiler/macros/confinement.iyi 29
 src/compiler/macros/engine.iyi 54
 # t17 batch: t16-batch 127 (the same one declaration disagrees with the oracle); t17-macro-gaps +2 = 129; t17-file-names deleted the pragma text reader (emit_macro_text, read_location_pragma, hex_digit, MacroLocation) = -9: 120, measured 120 of 121
 src/compiler/macros/interpreter.iyi 121
 src/compiler/macros/macro_parser.iyi 26
 # file shrank: the file holds 42 declarations and every one agrees; this row was 43 while the file held more
 src/compiler/macros/methods.iyi 60
-src/compiler/macros/runner.iyi 93
+src/compiler/macros/runner.iyi 94
 src/compiler/macros/site_scan.iyi 44
 src/compiler/macros/target_flags.iyi 32
 src/compiler/macros/type_facts.iyi 34
