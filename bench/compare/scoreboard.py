@@ -21,15 +21,18 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 WORKLOADS = ROOT / "bench/fixtures/native_speed/workloads"
 LANGUAGES = {
-    "c": ("c", "//"), "rust": ("rs", "//"), "go": ("go", "//"),
+    "c": ("c", "//"), "cpp": ("cpp", "//"), "rust": ("rs", "//"), "go": ("go", "//"),
     "zig": ("zig", "//"), "nim": ("nim", "#"), "swift": ("swift", "//"),
     "java": ("java", "//"), "crystal": ("cr", "#"),
     "node": ("js", "//"), "bun": ("js", "//"), "python": ("py", "#"),
     "iyi-native": ("iyi", "#"), "iyi-hosted": ("iyi", "#"), "iyi-022": ("iyi", "#"),
 }
 INTERPRETED = {"node", "bun", "python"}
+AWFY_EXPECTED = {"sieve": "669", "permute": "720", "queens": "20884", "bounce": "1331", "list": "65"}
+AWFY_REFERENCES = {"cpp", "crystal", "java", "node", "bun", "python"}
 HELLO = {
     "c": '#include <stdio.h>\nint main(void){puts("result=hello");}\n',
+    "cpp": '#include <cstdio>\nint main(){std::puts("result=hello");}\n',
     "rust": 'fn main(){println!("result=hello");}\n',
     "go": 'package main\nimport "fmt"\nfunc main(){fmt.Println("result=hello")}\n',
     "zig": 'const std = @import("std");\npub fn main() void { std.debug.print("result=hello\\n", .{}); }\n',
@@ -47,6 +50,8 @@ def commands(lang, mode, src, out, cache, compilers):
         return [compilers[lang], "build", *(["--release"] if opt else []), "-o", str(out), str(src)], [str(out)]
     if lang == "c":
         return ["clang", "-O3" if opt else "-O0", str(src), "-lm", "-o", str(out)], [str(out)]
+    if lang == "cpp":
+        return ["clang++", "-O3" if opt else "-O0", str(src), "-o", str(out)], [str(out)]
     if lang == "rust":
         return ["rustc", "-C", "opt-level=3" if opt else "opt-level=0", str(src), "-o", str(out)], [str(out)]
     if lang == "go":
@@ -62,6 +67,34 @@ def commands(lang, mode, src, out, cache, compilers):
     if lang == "crystal":
         return ["crystal", "build", *(["--release"] if opt else []), str(src), "-o", str(out)], [str(out)]
     return None, [{"node": "node", "bun": "bun", "python": "python3"}[lang], str(src)]
+
+
+def awfy_commands(lang, mode, root, workload, work):
+    root = root / "benchmarks"
+    name = workload.capitalize()
+    out = work / "program"
+    opt = mode == "optimized"
+    if lang == "cpp":
+        directory = root / "C++"
+        files = ["src/harness.cpp", "src/deltablue.cpp", "src/memory/object_tracker.cpp", "src/richards.cpp"]
+        build = ["clang++", "-O3" if opt else "-O0", "-ffp-contract=off", "-std=c++17",
+                 *[str(directory / file) for file in files], "-o", str(out)]
+        return build, [str(out), name, "1", "1"]
+    if lang == "crystal":
+        directory = root / "Crystal"
+        build = ["crystal", "build", *(["--release"] if opt else []), str(directory / "harness.cr"), "-o", str(out)]
+        return build, [str(out), name, "1", "1"]
+    if lang == "java":
+        files = sorted((root / "Java" / "src").rglob("*.java"))
+        if not files:
+            raise RuntimeError("AWFY Java sources are missing")
+        return (["javac", "-g:none" if opt else "-g", "-d", str(work), *map(str, files)],
+                ["java", "-cp", str(work), "Harness", name, "1", "1"])
+    if lang in {"node", "bun"}:
+        return None, [lang, str(root / "JavaScript" / "harness.js"), name, "1", "1"]
+    if lang == "python":
+        return None, ["python3", str(root / "Python" / "harness.py"), name, "1", "1"]
+    raise RuntimeError(f"AWFY reference unavailable for {lang}")
 
 
 def timed(command, env):
@@ -95,7 +128,8 @@ def environment(cache, lang, iyi_path=ROOT / "src"):
     env = os.environ.copy()
     env.update({"LC_ALL": "C", "IYI_PATH": str(iyi_path), "IYI_CACHE_DIR": str(cache / "iyi"),
                 "GOCACHE": str(cache / "go"), "CRYSTAL_CACHE_DIR": str(cache / "crystal"),
-                "ZIG_LOCAL_CACHE_DIR": str(cache / "zig"), "ZIG_GLOBAL_CACHE_DIR": str(cache / "zig-global")})
+                "ZIG_LOCAL_CACHE_DIR": str(cache / "zig"), "ZIG_GLOBAL_CACHE_DIR": str(cache / "zig-global"),
+                "CLANG_MODULE_CACHE_PATH": str(cache / "clang"), "SWIFT_MODULECACHE_PATH": str(cache / "swift")})
     if lang == "iyi-022":
         env.pop("IYI_PATH", None)
     env.pop("IYI_OPTS", None)
@@ -108,7 +142,7 @@ def summarize(samples):
 
 
 def versions(languages, compilers):
-    names = {"c": "clang", "rust": "rustc", "go": "go", "zig": "zig", "nim": "nim",
+    names = {"c": "clang", "cpp": "clang++", "rust": "rustc", "go": "go", "zig": "zig", "nim": "nim",
              "swift": "swiftc", "java": "java", "crystal": "crystal",
              "node": "node", "bun": "bun", "python": "python3"}
     result = {}
@@ -149,8 +183,9 @@ def main():
     parser.add_argument("--iyi-path", type=Path, default=ROOT / "src",
                         help="integration tree's src directory for native and hosted compilers")
     parser.add_argument("--runs", type=int, default=5)
-    parser.add_argument("--languages", nargs="+", choices=list(LANGUAGES), default=list(LANGUAGES))
+    parser.add_argument("--languages", nargs="+", choices=list(LANGUAGES))
     parser.add_argument("--suite", choices=["native", "awfy"], default="native")
+    parser.add_argument("--awfy-root", type=Path, help="checkout of smarr/are-we-fast-yet for reference runners")
     parser.add_argument("--workloads", nargs="+", help="default: all iyi workloads in the selected suite")
     parser.add_argument("--compile-programs", nargs="+", choices=["hello", "nbody"], default=["hello", "nbody"])
     parser.add_argument("--compile-only", action="store_true", help="skip workload runtime measurements")
@@ -161,8 +196,13 @@ def main():
         parser.error("at least five runs are required")
     if sys.platform != "darwin":
         parser.error("/usr/bin/time -l measurement requires macOS")
+    if args.suite == "awfy" and args.awfy_root is None:
+        parser.error("--suite awfy requires --awfy-root")
+    if args.languages is None:
+        args.languages = ([lang for lang in LANGUAGES if lang != "cpp"] if args.suite == "native"
+                          else ["cpp", "crystal", "java", "node", "bun", "python", "iyi-native", "iyi-hosted", "iyi-022"])
     compilers = {"iyi-native": str(Path(args.native).resolve()), "iyi-hosted": str(Path(args.hosted).resolve()), "iyi-022": str(Path(args.old).resolve())}
-    runtime, compile_rows, errors, outputs = [], [], [], {}
+    runtime, compile_rows, errors, outputs, reference_checks = [], [], [], {}, {}
     workload_dir = WORKLOADS if args.suite == "native" else HERE / "awfy" / "iyi"
     workloads = args.workloads or sorted(p.stem for p in workload_dir.glob("*.iyi"))
     if not workloads:
@@ -177,27 +217,39 @@ def main():
         base = Path(tmp)
         for workload in ([] if args.compile_only else workloads):
             for lang in args.languages:
+                is_reference = args.suite == "awfy" and lang in AWFY_REFERENCES
                 src = source(lang, workload, args.suite)
-                if not src.is_file():
+                if not is_reference and not src.is_file():
                     errors.append(f"{workload}/{lang}: missing source {src}")
                     continue
                 for mode in (["interpreted"] if lang in INTERPRETED else ["debug", "optimized"]):
                     try:
                         work = base / workload / lang / mode
                         work.mkdir(parents=True)
-                        build_src = work / src.name
-                        shutil.copyfile(src, build_src)
                         cache = work / "cache"
                         cache.mkdir()
                         env = environment(cache, lang, args.iyi_path.resolve())
-                        build, run = commands(lang, mode, build_src, work / "program", cache, compilers)
+                        if is_reference:
+                            build, run = awfy_commands(lang, mode, args.awfy_root.resolve(), workload, work)
+                        else:
+                            build_src = work / src.name
+                            shutil.copyfile(src, build_src)
+                            build, run = commands(lang, mode, build_src, work / "program", cache, compilers)
                         if build:
                             timed(build, env)
                         samples = [timed(run, env) for _ in range(args.runs)]
-                        results = [re.findall(r"^result=(.*)$", s["stdout"], re.M) for s in samples]
-                        if any(len(r) != 1 for r in results) or any(r != results[0] for r in results):
-                            raise RuntimeError(f"missing or unstable result line: {results!r}")
-                        outputs.setdefault(workload, {})[lang + "/" + mode] = results[0][0]
+                        if is_reference:
+                            marker = re.compile(r"^" + re.escape(workload.capitalize()) + r": iterations=1 average:", re.M)
+                            if not all(marker.search(s["stdout"]) and "incorrect result" not in s["stdout"].lower() for s in samples):
+                                raise RuntimeError("AWFY reference did not report a successful verified run")
+                            reference_checks.setdefault(workload, []).append(lang + "/" + mode)
+                        else:
+                            results = [re.findall(r"^result=(.*)$", s["stdout"], re.M) for s in samples]
+                            if any(len(r) != 1 for r in results) or any(r != results[0] for r in results):
+                                raise RuntimeError(f"missing or unstable result line: {results!r}")
+                            if args.suite == "awfy" and results[0][0] != AWFY_EXPECTED.get(workload):
+                                raise RuntimeError(f"AWFY expected {AWFY_EXPECTED.get(workload)}, got {results[0][0]}")
+                            outputs.setdefault(workload, {})[lang + "/" + mode] = results[0][0]
                         # Interpreters have no build mode; show the same samples in
                         # both comparisons rather than hiding them in a third table.
                         for reported_mode in (("debug", "optimized") if mode == "interpreted" else (mode,)):
@@ -219,7 +271,7 @@ def main():
         # reuse that sample's cache, output and source, in that order.
         for size in args.compile_programs:
             for lang in args.languages:
-                if lang in INTERPRETED:
+                if lang in INTERPRETED or (args.suite == "awfy" and lang == "cpp"):
                     continue
                 original = source(lang, size)
                 if size != "hello" and not original.is_file():
@@ -250,8 +302,15 @@ def main():
                                                  "state": state, "metrics": summarize(values), "samples": values})
                     except (OSError, RuntimeError) as exc:
                         errors.append(f"compile/{size}/{lang}/{mode}: {exc}")
-    print("\nInterpreted runtimes are repeated in both mode comparisons; compile time is not applicable.")
-    print("Ranks cover measured valid rows only. CPU resolution is that of /usr/bin/time -l.")
+    print("\nRanks use median wall time among measured valid rows; best and median are both shown.")
+    print("Interpreted runtimes are repeated in both mode comparisons; compile time is not applicable.")
+    print("CPU resolution is that of /usr/bin/time -l. RSS is the command's reported peak resident size.")
+    print("Cold compilations use fresh configured compiler caches, not a flushed OS cache; edited adds a comment and unchanged repeats that build.")
+    print("Compiler flags are recorded with each sample in the CSV. Arithmetic and bounds semantics are in the source ports.")
+    if args.suite == "awfy":
+        print("AWFY reference runners verify their own results; their stdout does not contain result= values.")
+        print("Each process executes one benchmark invocation, including startup and verification.")
+        print("AWFY: https://github.com/smarr/are-we-fast-yet")
     table("Runtime", runtime, ["workload", "mode", "language"])
     table("Compile", compile_rows, ["program", "mode", "state", "language"])
     end_load = os.getloadavg()
@@ -275,6 +334,7 @@ def main():
                                      sample["stdout"], json.dumps(sample["command"])])
     if args.json:
         args.json.write_text(json.dumps({"suite": args.suite, "runtime": all_runtime, "compile": compile_rows, "outputs": outputs,
+                                        "awfy_reference_checks": reference_checks,
                                         "load_start": start_load, "load_end": end_load,
                                         "compilers": compilers, "versions": tool_versions,
                                         "errors": errors}, indent=2) + "\n")
