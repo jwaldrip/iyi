@@ -5,6 +5,7 @@ Run the complete process under the machine's benchmark lock when one is in use.
 The three iyi compiler executables are explicit inputs; none is built by this script.
 """
 import argparse
+import csv
 import json
 import os
 from pathlib import Path
@@ -75,13 +76,15 @@ def timed(command, env):
     if not cpu_match or not rss_match:
         raise RuntimeError(f"Cannot parse /usr/bin/time -l output:\n{proc.stderr[-4000:]}")
     return {"wall": wall, "cpu": float(cpu_match[1]) + float(cpu_match[2]),
-            "rss": int(rss_match[1]), "stdout": proc.stdout}
+            "rss": int(rss_match[1]), "stdout": proc.stdout, "command": command}
 
 
-def source(lang, workload):
-    if lang.startswith("iyi-"):
+def source(lang, workload, suite="native"):
+    folder = "iyi" if lang.startswith("iyi-") else ("javascript" if lang in {"node", "bun"} else lang)
+    if suite == "awfy":
+        return HERE / "awfy" / folder / (workload + "." + LANGUAGES[lang][0])
+    if folder == "iyi":
         return WORKLOADS / (workload + ".iyi")
-    folder = "javascript" if lang in {"node", "bun"} else lang
     return HERE / folder / (workload + "." + LANGUAGES[lang][0])
 
 
@@ -102,8 +105,10 @@ def summarize(samples):
 
 
 def table(title, rows, keys):
-    print("\n" + title)
-    print(" | ".join(keys + ["rank", "wall best/median ms", "CPU best/median ms", "RSS best/median MiB"]))
+    columns = keys + ["rank", "wall best/median ms", "CPU best/median ms", "RSS best/median MiB"]
+    print("\n## " + title + "\n")
+    print("| " + " | ".join(columns) + " |")
+    print("| " + " | ".join(["---"] * len(columns)) + " |")
     grouped = {}
     for row in rows:
         key = tuple(row[k] for k in keys if k != "language")
@@ -113,7 +118,7 @@ def table(title, rows, keys):
         for rank, row in enumerate(group, 1):
             metrics = row["metrics"]
             fmt = lambda k, scale: f'{metrics[k]["best"] / scale:.2f}/{metrics[k]["median"] / scale:.2f}'
-            print(" | ".join(str(row[k]) for k in keys) + f' | {rank} | {fmt("wall", .001)} | {fmt("cpu", .001)} | {fmt("rss", 1048576)}')
+            print("| " + " | ".join(str(row[k]) for k in keys) + f' | {rank} | {fmt("wall", .001)} | {fmt("cpu", .001)} | {fmt("rss", 1048576)} |')
 
 
 def main():
@@ -125,8 +130,12 @@ def main():
                         help="integration tree's src directory for native and hosted compilers")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--languages", nargs="+", choices=list(LANGUAGES), default=list(LANGUAGES))
-    parser.add_argument("--workloads", nargs="+", default=sorted(p.stem for p in WORKLOADS.glob("*.iyi")))
-    parser.add_argument("--json", type=Path, help="write raw measurements and errors")
+    parser.add_argument("--suite", choices=["native", "awfy"], default="native")
+    parser.add_argument("--workloads", nargs="+", help="default: all iyi workloads in the selected suite")
+    parser.add_argument("--compile-programs", nargs="+", choices=["hello", "nbody"], default=["hello", "nbody"])
+    parser.add_argument("--compile-only", action="store_true", help="skip workload runtime measurements")
+    parser.add_argument("--csv", type=Path, required=True, help="write per-sample measurements")
+    parser.add_argument("--json", type=Path, help="also write raw measurements and errors as JSON")
     args = parser.parse_args()
     if args.runs < 5:
         parser.error("at least five runs are required")
@@ -134,13 +143,17 @@ def main():
         parser.error("/usr/bin/time -l measurement requires macOS")
     compilers = {"iyi-native": str(Path(args.native).resolve()), "iyi-hosted": str(Path(args.hosted).resolve()), "iyi-022": str(Path(args.old).resolve())}
     runtime, compile_rows, errors, outputs = [], [], [], {}
+    workload_dir = WORKLOADS if args.suite == "native" else HERE / "awfy" / "iyi"
+    workloads = args.workloads or sorted(p.stem for p in workload_dir.glob("*.iyi"))
+    if not workloads:
+        parser.error(f"no {args.suite} workloads found in {workload_dir}")
     start_load = os.getloadavg()
     print("Load average at start:", start_load, flush=True)
     with tempfile.TemporaryDirectory(prefix="iyi-compare-") as tmp:
         base = Path(tmp)
-        for workload in args.workloads:
+        for workload in ([] if args.compile_only else workloads):
             for lang in args.languages:
-                src = source(lang, workload)
+                src = source(lang, workload, args.suite)
                 if not src.is_file():
                     errors.append(f"{workload}/{lang}: missing source {src}")
                     continue
@@ -161,8 +174,12 @@ def main():
                         if any(len(r) != 1 for r in results) or any(r != results[0] for r in results):
                             raise RuntimeError(f"missing or unstable result line: {results!r}")
                         outputs.setdefault(workload, {})[lang + "/" + mode] = results[0][0]
-                        runtime.append({"workload": workload, "language": lang, "mode": mode,
-                                        "metrics": summarize(samples), "samples": samples})
+                        # Interpreters have no build mode; show the same samples in
+                        # both comparisons rather than hiding them in a third table.
+                        for reported_mode in (("debug", "optimized") if mode == "interpreted" else (mode,)):
+                            label = lang + " (interpreted)" if mode == "interpreted" else lang
+                            runtime.append({"workload": workload, "language": label, "mode": reported_mode,
+                                            "metrics": summarize(samples), "samples": samples})
                     except (OSError, RuntimeError) as exc:
                         errors.append(f"{workload}/{lang}/{mode}: {exc}")
         invalid = set()
@@ -170,11 +187,13 @@ def main():
             if len(set(results.values())) != 1:
                 errors.append(f"{workload}: result mismatch {results}")
                 invalid.add(workload)
-        # A wrong result is not eligible for a performance ranking.
+        # A wrong result is not eligible for a performance ranking; retain its
+        # samples in the raw file so the failure can be investigated.
+        all_runtime = runtime
         runtime = [row for row in runtime if row["workload"] not in invalid]
         # Cold uses a fresh cache and output for every sample. Edited and unchanged
         # reuse that sample's cache, output and source, in that order.
-        for size in ("hello", "nbody"):
+        for size in args.compile_programs:
             for lang in args.languages:
                 if lang in INTERPRETED:
                     continue
@@ -207,17 +226,31 @@ def main():
                                                  "state": state, "metrics": summarize(values), "samples": values})
                     except (OSError, RuntimeError) as exc:
                         errors.append(f"compile/{size}/{lang}/{mode}: {exc}")
+    print("\nInterpreted runtimes are repeated in both mode comparisons; compile time is not applicable.")
+    print("Ranks cover measured valid rows only. CPU resolution is that of /usr/bin/time -l.")
     table("Runtime", runtime, ["workload", "mode", "language"])
     table("Compile", compile_rows, ["program", "mode", "state", "language"])
     end_load = os.getloadavg()
     print("\nLoad average at end:", end_load)
     if errors:
-        print("\nMISSING OR INVALID RESULTS", file=sys.stderr)
+        print("\n## Missing or invalid results\n")
         for error in errors:
-            print(error, file=sys.stderr)
+            print("- " + error.replace("\n", " "))
+    with args.csv.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["suite", "kind", "workload", "language", "mode", "state", "valid", "sample",
+                         "wall_seconds", "cpu_seconds", "rss_bytes", "stdout", "command"])
+        for kind, rows in (("runtime", all_runtime), ("compile", compile_rows)):
+            for row in rows:
+                for index, sample in enumerate(row["samples"], 1):
+                    writer.writerow([args.suite, kind, row.get("workload", row.get("program")),
+                                     row["language"], row["mode"], row.get("state", ""),
+                                     row.get("workload") not in invalid, index,
+                                     sample["wall"], sample["cpu"], sample["rss"], sample["stdout"],
+                                     json.dumps(sample["command"])])
     if args.json:
-        args.json.write_text(json.dumps({"runtime": runtime, "compile": compile_rows, "outputs": outputs,
-                                        "load_start": start_load, "load_end": end_load,
+        args.json.write_text(json.dumps({"suite": args.suite, "runtime": all_runtime, "compile": compile_rows, "outputs": outputs,
+                                        "load_start": start_load, "load_end": end_load, "compilers": compilers,
                                         "errors": errors}, indent=2) + "\n")
     return bool(errors)
 
