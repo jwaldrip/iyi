@@ -1,0 +1,25 @@
+# Are We Fast Yet? Sieve, derived from the SOM benchmarks.
+# Copyright (c) 2015-2016 Stefan Marr <git@stefan-marr.de>.
+# Distributed under the MIT license in ../LICENSE.
+
+def sieve(flags : Array(Bool), size : Int32) : Int32
+  prime_count = 0
+  i = 2
+  while i <= size
+    if flags[i - 1]
+      prime_count += 1
+      k = i + i
+      while k <= size
+        flags[k - 1] = false
+        k += i
+      end
+    end
+    i += 1
+  end
+  prime_count
+end
+
+flags = Array(Bool).new(5000, true)
+result = sieve(flags, 5000)
+raise "Sieve verification failed" unless result == 669
+puts "result=#{result}"
