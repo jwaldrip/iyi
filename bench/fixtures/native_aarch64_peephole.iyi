@@ -59,6 +59,17 @@ def main : Nil
   fold_peepholes(shared)
   raise "shared flag value" unless shared_block.insts[0].opcode == MOp::Cset.value.to_i32
   raise "wide store sign extension" unless shared_block.insts[3].opcode == MOp::Sbfm.value.to_i32
+  pressure = MFunction.new("pressure")
+  pressure_block = MBlock.new(0, "entry")
+  pressure.blocks << pressure_block
+  pressure_block.insts << test(MOp::MovImm, [1], [] of Int32, 8193_i64)
+  pressure_block.insts << test(MOp::Add, [2], [0, 1])
+  pressure_block.insts << test(MOp::Add, [3], [0, 2])
+  pressure_block.insts << test(MOp::Add, [5], [0, 3])
+  pressure_block.insts << test(MOp::Add, [6], [0, 5])
+  pressure_block.insts << test(MOp::MovImm, [4], [] of Int32, 8193_i64)
+  fold_peepholes(pressure)
+  raise "distant constant extends live range" unless pressure_block.insts[5].opcode == MOp::MovImm.value.to_i32
   encoder = Encoder.new(FrameInfo.new)
   address.defs[0] = Operand.new(OperandKind::Physical, 0)
   encoder.emit(address)

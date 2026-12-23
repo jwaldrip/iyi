@@ -47,6 +47,7 @@ pub def fold_peepholes(fn : MFunction) : Nil
   end
   fn.blocks.each do |block|
     constants = Hash(Int64, Int32).new
+    constant_positions = Hash(Int64, Int32).new
     values = Hash(Int32, Int64).new
     result = [] of MInst
     index = 0
@@ -54,6 +55,7 @@ pub def fold_peepholes(fn : MFunction) : Nil
       inst = block.insts[index]
       if inst.opcode == MOp::Bl.value.to_i32 || inst.opcode == MOp::Blr.value.to_i32 || inst.opcode == MOp::InlineAsm.value.to_i32
         constants.clear
+        constant_positions.clear
       end
       if index + 2 < block.insts.size && inst.opcode == MOp::Cset.value.to_i32 && inst.cond < 14 && inst.defs.size == 1 && inst.defs[0].kind == OperandKind::Virtual
         mask = block.insts[index + 1]
@@ -147,11 +149,14 @@ pub def fold_peepholes(fn : MFunction) : Nil
         if (defs[dest]? || 0) == 1
           values[dest] = inst.imm
           if previous = constants[inst.imm]?
-            inst.opcode = MOp::Mov.value.to_i32
-            inst.uses << Operand.new(OperandKind::Virtual, previous)
-          else
-            constants[inst.imm] = dest
+            # Keep literal reuse local so it does not span a long live range.
+            if index - constant_positions[inst.imm] <= 4
+              inst.opcode = MOp::Mov.value.to_i32
+              inst.uses << Operand.new(OperandKind::Virtual, previous)
+            end
           end
+          constants[inst.imm] = dest
+          constant_positions[inst.imm] = index
         end
       end
       result << inst
