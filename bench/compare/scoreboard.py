@@ -65,6 +65,9 @@ def commands(lang, mode, src, out, cache, compilers):
 
 
 def timed(command, env):
+    if shutil.disk_usage(tempfile.gettempdir()).free < 8 * 1024 ** 3:
+        raise SystemExit("Stopping benchmark: less than 8 GiB free on the temporary filesystem")
+    load = os.getloadavg()
     start = time.monotonic()
     proc = subprocess.run(["/usr/bin/time", "-l", *command], env=env, text=True,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -76,7 +79,7 @@ def timed(command, env):
     if not cpu_match or not rss_match:
         raise RuntimeError(f"Cannot parse /usr/bin/time -l output:\n{proc.stderr[-4000:]}")
     return {"wall": wall, "cpu": float(cpu_match[1]) + float(cpu_match[2]),
-            "rss": int(rss_match[1]), "stdout": proc.stdout, "command": command}
+            "rss": int(rss_match[1]), "stdout": proc.stdout, "command": command, "load": load}
 
 
 def source(lang, workload, suite="native"):
@@ -102,6 +105,23 @@ def environment(cache, lang, iyi_path=ROOT / "src"):
 def summarize(samples):
     return {k: {"best": min(s[k] for s in samples), "median": statistics.median(s[k] for s in samples)}
             for k in ("wall", "cpu", "rss")}
+
+
+def versions(languages, compilers):
+    names = {"c": "clang", "rust": "rustc", "go": "go", "zig": "zig", "nim": "nim",
+             "swift": "swiftc", "java": "java", "crystal": "crystal",
+             "node": "node", "bun": "bun", "python": "python3"}
+    result = {}
+    for lang in languages:
+        command = [compilers[lang] if lang.startswith("iyi-") else names[lang],
+                   "version" if lang == "go" else "-version" if lang == "java" else "--version"]
+        try:
+            proc = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, timeout=15)
+            result[lang] = (proc.stdout.strip().splitlines() or [f"exit {proc.returncode}"])[0]
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            result[lang] = f"unavailable: {exc}"
+    return result
 
 
 def table(title, rows, keys):
@@ -148,7 +168,11 @@ def main():
     if not workloads:
         parser.error(f"no {args.suite} workloads found in {workload_dir}")
     start_load = os.getloadavg()
+    tool_versions = versions(args.languages, compilers)
     print("Load average at start:", start_load, flush=True)
+    print("\n## Toolchains\n")
+    for lang, version in tool_versions.items():
+        print(f"- {lang}: {version}")
     with tempfile.TemporaryDirectory(prefix="iyi-compare-") as tmp:
         base = Path(tmp)
         for workload in ([] if args.compile_only else workloads):
@@ -239,18 +263,20 @@ def main():
     with args.csv.open("w", newline="") as stream:
         writer = csv.writer(stream)
         writer.writerow(["suite", "kind", "workload", "language", "mode", "state", "valid", "sample",
-                         "wall_seconds", "cpu_seconds", "rss_bytes", "stdout", "command"])
+                         "wall_seconds", "cpu_seconds", "rss_bytes", "load_1", "load_5", "load_15",
+                         "stdout", "command"])
         for kind, rows in (("runtime", all_runtime), ("compile", compile_rows)):
             for row in rows:
                 for index, sample in enumerate(row["samples"], 1):
                     writer.writerow([args.suite, kind, row.get("workload", row.get("program")),
                                      row["language"], row["mode"], row.get("state", ""),
                                      row.get("workload") not in invalid, index,
-                                     sample["wall"], sample["cpu"], sample["rss"], sample["stdout"],
-                                     json.dumps(sample["command"])])
+                                     sample["wall"], sample["cpu"], sample["rss"], *sample["load"],
+                                     sample["stdout"], json.dumps(sample["command"])])
     if args.json:
         args.json.write_text(json.dumps({"suite": args.suite, "runtime": all_runtime, "compile": compile_rows, "outputs": outputs,
-                                        "load_start": start_load, "load_end": end_load, "compilers": compilers,
+                                        "load_start": start_load, "load_end": end_load,
+                                        "compilers": compilers, "versions": tool_versions,
                                         "errors": errors}, indent=2) + "\n")
     return bool(errors)
 
