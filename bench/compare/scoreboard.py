@@ -134,6 +134,7 @@ def environment(cache, lang, iyi_path=ROOT / "src"):
     if lang == "iyi-022":
         env.pop("IYI_PATH", None)
     env.pop("IYI_OPTS", None)
+    env.pop("IYI_NATIVE_REGALLOC", None)
     return env
 
 
