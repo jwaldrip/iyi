@@ -50,19 +50,21 @@ def commands(lang, mode, src, out, cache, compilers):
     if lang.startswith("iyi-"):
         return [compilers[lang], "build", *(["--release"] if opt else []), "-o", str(out), str(src)], [str(out)]
     if lang == "c":
-        return ["clang", "-O3" if opt else "-O0", "-ffp-contract=off", str(src), "-lm", "-o", str(out)], [str(out)]
+        return ["clang", "-O3" if opt else "-O0", *([] if opt else ["-g"]), "-ffp-contract=off", str(src), "-lm", "-o", str(out)], [str(out)]
     if lang == "cpp":
         return ["clang++", "-O3" if opt else "-O0", str(src), "-o", str(out)], [str(out)]
     if lang == "rust":
-        return ["rustc", "-C", "opt-level=3" if opt else "opt-level=0", str(src), "-o", str(out)], [str(out)]
+        return ["rustc", "-C", "opt-level=3" if opt else "opt-level=0", "-C", "overflow-checks=yes",
+                *([] if opt else ["-C", "debuginfo=2"]), str(src), "-o", str(out)], [str(out)]
     if lang == "go":
         return ["go", "build", *([] if opt else ["-gcflags=all=-N -l"]), "-o", str(out), str(src)], [str(out)]
     if lang == "zig":
-        return ["zig", "build-exe", "-O", "ReleaseFast" if opt else "Debug", "-femit-bin=" + str(out), str(src)], [str(out)]
+        return ["zig", "build-exe", "-O", "ReleaseSafe" if opt else "Debug", "-lc", "-femit-bin=" + str(out), str(src)], [str(out)]
     if lang == "nim":
-        return ["nim", "c", "--hints:off", "--nimcache:" + str(cache / "nim"), "--out:" + str(out), *(["-d:release"] if opt else []), str(src)], [str(out)]
+        return ["nim", "c", *(["-d:release"] if opt else []), "--hints:off", "--boundChecks:on", "--overflowChecks:on",
+                "--passC:-ffp-contract=off", "--nimcache:" + str(cache / "nim"), "--out:" + str(out), str(src)], [str(out)]
     if lang == "swift":
-        return ["swiftc", "-O" if opt else "-Onone", str(src), "-o", str(out)], [str(out)]
+        return ["swiftc", "-O" if opt else "-Onone", *([] if opt else ["-g"]), str(src), "-o", str(out)], [str(out)]
     if lang == "java":
         return ["javac", "-g:none" if opt else "-g", "-d", str(out.parent), str(src)], ["java", "-cp", str(out.parent), "Main"]
     if lang == "crystal":
