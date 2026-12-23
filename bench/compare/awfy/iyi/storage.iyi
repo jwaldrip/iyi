@@ -1,0 +1,46 @@
+# Are We Fast Yet? Storage, derived from the SOM benchmarks.
+# Copyright (c) 2015-2016 Stefan Marr <git@stefan-marr.de>.
+# Distributed under the MIT license in ../LICENSE.
+
+alias StorageArray = Array(Nil) | Array(StorageArray)
+
+class SomRandom
+  @seed : Int32
+  def initialize
+    @seed = 74755
+  end
+  def next : Int32
+    @seed = ((@seed * 1309) + 13849) & 65535
+  end
+end
+
+class Storage
+  @count : Int32
+  @leaf_sum : Int32
+  def initialize
+    @count = 0
+    @leaf_sum = 0
+  end
+  def build_tree_depth(depth : Int32, random : SomRandom) : StorageArray
+    @count += 1
+    if depth == 1
+      leaf = Array(Nil).new(random.next % 10 + 1, nil)
+      @leaf_sum += leaf.size
+      leaf
+    else
+      Array(StorageArray).new(4) { build_tree_depth(depth - 1, random) }
+    end
+  end
+  def count : Int32
+    @count
+  end
+  def leaf_sum : Int32
+    @leaf_sum
+  end
+end
+
+benchmark = Storage.new
+benchmark.build_tree_depth(7, SomRandom.new)
+result = benchmark.leaf_sum
+raise "Storage verification failed" unless result == 22420 && benchmark.count == 5461
+puts "result=#{result}"
