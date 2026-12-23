@@ -1,0 +1,1 @@
+Go uses bounds-checked slices and wrapping integer arithmetic, unlike iyi's checked ordinary integer arithmetic; the LCG and unsigned hash explicitly require wrapping. Build each source independently with `go build -o <binary> <file.go>` for optimized runtime, or `go build -gcflags='all=-N -l' -o <binary> <file.go>` for an unoptimized compile-time row.

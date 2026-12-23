@@ -1,0 +1,18 @@
+# Crystal: integer arithmetic and Array indexing are checked; &+ and &* wrap explicitly; Pointer indexing is unchecked.
+def run(n : Int32) : Int64
+  counts = {} of Int32 => Int32
+  i = 0
+  while i < n
+    counts[i] = i
+    i = i + 1
+  end
+  sum = 0_i64
+  key = 0
+  while key < n
+    sum = sum + counts[key].to_i64
+    key = key + 1
+  end
+  sum
+end
+
+puts "result=#{run(3_000_000)}"
