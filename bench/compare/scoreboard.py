@@ -344,6 +344,18 @@ def main():
     if args.suite == "awfy":
         print("AWFY reference runners verify their own results; their stdout does not contain result= values.")
         print("Each process executes one benchmark invocation, including startup and verification.")
+        print(f"AWFY source directory: {args.awfy_root.resolve()}")
+        try:
+            repo = subprocess.run(["git", "-C", str(args.awfy_root), "rev-parse", "--show-toplevel"],
+                                  text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            if repo.returncode == 0 and Path(repo.stdout.strip()).resolve() == args.awfy_root.resolve():
+                revision = subprocess.run(["git", "-C", str(args.awfy_root), "rev-parse", "HEAD"],
+                                          text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+                print("AWFY revision:", revision.stdout.strip() if revision.returncode == 0 else "unverified")
+            else:
+                print("AWFY revision: unverified")
+        except OSError:
+            print("AWFY revision: unverified")
         print("AWFY: https://github.com/smarr/are-we-fast-yet")
     table("Runtime", runtime, ["workload", "mode", "language"])
     table("Compile", compile_rows, ["program", "mode", "state", "language"])
