@@ -50,7 +50,7 @@ def commands(lang, mode, src, out, cache, compilers):
     if lang.startswith("iyi-"):
         return [compilers[lang], "build", *(["--release"] if opt else []), "-o", str(out), str(src)], [str(out)]
     if lang == "c":
-        return ["clang", "-O3" if opt else "-O0", str(src), "-lm", "-o", str(out)], [str(out)]
+        return ["clang", "-O3" if opt else "-O0", "-ffp-contract=off", str(src), "-lm", "-o", str(out)], [str(out)]
     if lang == "cpp":
         return ["clang++", "-O3" if opt else "-O0", str(src), "-o", str(out)], [str(out)]
     if lang == "rust":
@@ -160,6 +160,21 @@ def versions(languages, compilers):
     return result
 
 
+def csv_rows(writer, suite, kind, row, valid):
+    for index, sample in enumerate(row["samples"], 1):
+        writer.writerow([suite, kind, row.get("workload", row.get("program")),
+                         row["language"], row["mode"], row.get("state", ""), valid, index,
+                         sample["wall"], sample["cpu"], sample["rss"], *sample["load"],
+                         sample["stdout"], json.dumps(sample["command"])])
+
+
+def checkpoint_csv(path, suite, kind, row):
+    # An interrupted run leaves usable samples marked pending, never a false
+    # claim that cross-language output validation completed.
+    with path.open("a", newline="") as stream:
+        csv_rows(csv.writer(stream), suite, kind, row, "pending" if kind == "runtime" else True)
+
+
 def table(title, rows, keys):
     columns = keys + ["rank", "wall best/median ms", "CPU best/median ms", "RSS best/median MiB"]
     print("\n## " + title + "\n")
@@ -213,6 +228,10 @@ def main():
     if not workloads:
         parser.error(f"no {args.suite} workloads found in {workload_dir}")
     start_load = os.getloadavg()
+    with args.csv.open("w", newline="") as stream:
+        csv.writer(stream).writerow(["suite", "kind", "workload", "language", "mode", "state", "valid", "sample",
+                                     "wall_seconds", "cpu_seconds", "rss_bytes", "load_1", "load_5", "load_15",
+                                     "stdout", "command"])
     tool_versions = versions(args.languages, compilers)
     print("Load average at start:", start_load, flush=True)
     print("\n## Toolchains\n")
@@ -259,8 +278,10 @@ def main():
                         # both comparisons rather than hiding them in a third table.
                         for reported_mode in (("debug", "optimized") if mode == "interpreted" else (mode,)):
                             label = lang + " (interpreted)" if mode == "interpreted" else lang
-                            runtime.append({"workload": workload, "language": label, "mode": reported_mode,
-                                            "metrics": summarize(samples), "samples": samples})
+                            row = {"workload": workload, "language": label, "mode": reported_mode,
+                                   "metrics": summarize(samples), "samples": samples}
+                            runtime.append(row)
+                            checkpoint_csv(args.csv, args.suite, "runtime", row)
                     except (OSError, RuntimeError) as exc:
                         errors.append(f"{workload}/{lang}/{mode}: {exc}")
         invalid = set()
@@ -303,8 +324,10 @@ def main():
                             samples["edited"].append(timed(build, env))
                             samples["unchanged"].append(timed(build, env))
                         for state, values in samples.items():
-                            compile_rows.append({"program": size, "language": lang, "mode": mode,
-                                                 "state": state, "metrics": summarize(values), "samples": values})
+                            row = {"program": size, "language": lang, "mode": mode,
+                                   "state": state, "metrics": summarize(values), "samples": values}
+                            compile_rows.append(row)
+                            checkpoint_csv(args.csv, args.suite, "compile", row)
                     except (OSError, RuntimeError) as exc:
                         errors.append(f"compile/{size}/{lang}/{mode}: {exc}")
     print("\nRanks use median wall time among measured valid rows; best and median are both shown.")
@@ -331,12 +354,7 @@ def main():
                          "stdout", "command"])
         for kind, rows in (("runtime", all_runtime), ("compile", compile_rows)):
             for row in rows:
-                for index, sample in enumerate(row["samples"], 1):
-                    writer.writerow([args.suite, kind, row.get("workload", row.get("program")),
-                                     row["language"], row["mode"], row.get("state", ""),
-                                     row.get("workload") not in invalid, index,
-                                     sample["wall"], sample["cpu"], sample["rss"], *sample["load"],
-                                     sample["stdout"], json.dumps(sample["command"])])
+                csv_rows(writer, args.suite, kind, row, row.get("workload") not in invalid)
     if args.json:
         args.json.write_text(json.dumps({"suite": args.suite, "runtime": all_runtime, "compile": compile_rows, "outputs": outputs,
                                         "awfy_reference_checks": reference_checks,
