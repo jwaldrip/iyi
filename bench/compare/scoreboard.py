@@ -1,0 +1,224 @@
+#!/usr/bin/env python3
+"""Compare independently implemented workloads on macOS using /usr/bin/time -l.
+
+Run the complete process under the machine's benchmark lock when one is in use.
+The three iyi compiler executables are explicit inputs; none is built by this script.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+HERE = Path(__file__).resolve().parent
+WORKLOADS = ROOT / "bench/fixtures/native_speed/workloads"
+LANGUAGES = {
+    "c": ("c", "//"), "rust": ("rs", "//"), "go": ("go", "//"),
+    "zig": ("zig", "//"), "nim": ("nim", "#"), "swift": ("swift", "//"),
+    "java": ("java", "//"), "crystal": ("cr", "#"),
+    "node": ("js", "//"), "bun": ("js", "//"), "python": ("py", "#"),
+    "iyi-native": ("iyi", "#"), "iyi-hosted": ("iyi", "#"), "iyi-022": ("iyi", "#"),
+}
+INTERPRETED = {"node", "bun", "python"}
+HELLO = {
+    "c": '#include <stdio.h>\nint main(void){puts("result=hello");}\n',
+    "rust": 'fn main(){println!("result=hello");}\n',
+    "go": 'package main\nimport "fmt"\nfunc main(){fmt.Println("result=hello")}\n',
+    "zig": 'const std = @import("std");\npub fn main() void { std.debug.print("result=hello\\n", .{}); }\n',
+    "nim": 'echo "result=hello"\n',
+    "swift": 'print("result=hello")\n',
+    "java": 'class Main { public static void main(String[] args) { System.out.println("result=hello"); } }\n',
+    "crystal": 'puts "result=hello"\n',
+    "iyi": 'puts "result=hello"\n',
+}
+
+
+def commands(lang, mode, src, out, cache, compilers):
+    opt = mode == "optimized"
+    if lang.startswith("iyi-"):
+        return [compilers[lang], "build", *(["--release"] if opt else []), "-o", str(out), str(src)], [str(out)]
+    if lang == "c":
+        return ["clang", "-O3" if opt else "-O0", str(src), "-lm", "-o", str(out)], [str(out)]
+    if lang == "rust":
+        return ["rustc", "-C", "opt-level=3" if opt else "opt-level=0", str(src), "-o", str(out)], [str(out)]
+    if lang == "go":
+        return ["go", "build", *([] if opt else ["-gcflags=all=-N -l"]), "-o", str(out), str(src)], [str(out)]
+    if lang == "zig":
+        return ["zig", "build-exe", "-O", "ReleaseFast" if opt else "Debug", "-femit-bin=" + str(out), str(src)], [str(out)]
+    if lang == "nim":
+        return ["nim", "c", "--hints:off", "--nimcache:" + str(cache / "nim"), "--out:" + str(out), *(["-d:release"] if opt else []), str(src)], [str(out)]
+    if lang == "swift":
+        return ["swiftc", "-O" if opt else "-Onone", str(src), "-o", str(out)], [str(out)]
+    if lang == "java":
+        return ["javac", "-g:none" if opt else "-g", "-d", str(out.parent), str(src)], ["java", "-cp", str(out.parent), "Main"]
+    if lang == "crystal":
+        return ["crystal", "build", *(["--release"] if opt else []), str(src), "-o", str(out)], [str(out)]
+    return None, [{"node": "node", "bun": "bun", "python": "python3"}[lang], str(src)]
+
+
+def timed(command, env):
+    start = time.monotonic()
+    proc = subprocess.run(["/usr/bin/time", "-l", *command], env=env, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    wall = time.monotonic() - start
+    if proc.returncode:
+        raise RuntimeError(f"exit {proc.returncode}: {command!r}\n{proc.stderr[-4000:]}")
+    cpu_match = re.search(r"([\d.]+)\s+user\s+([\d.]+)\s+sys", proc.stderr)
+    rss_match = re.search(r"^\s*(\d+)\s+maximum resident set size", proc.stderr, re.M)
+    if not cpu_match or not rss_match:
+        raise RuntimeError(f"Cannot parse /usr/bin/time -l output:\n{proc.stderr[-4000:]}")
+    return {"wall": wall, "cpu": float(cpu_match[1]) + float(cpu_match[2]),
+            "rss": int(rss_match[1]), "stdout": proc.stdout}
+
+
+def source(lang, workload):
+    if lang.startswith("iyi-"):
+        return WORKLOADS / (workload + ".iyi")
+    folder = "javascript" if lang in {"node", "bun"} else lang
+    return HERE / folder / (workload + "." + LANGUAGES[lang][0])
+
+
+def environment(cache, lang):
+    env = os.environ.copy()
+    env.update({"LC_ALL": "C", "IYI_PATH": str(ROOT / "src"), "IYI_CACHE_DIR": str(cache / "iyi"),
+                "GOCACHE": str(cache / "go"), "CRYSTAL_CACHE_DIR": str(cache / "crystal"),
+                "ZIG_LOCAL_CACHE_DIR": str(cache / "zig"), "ZIG_GLOBAL_CACHE_DIR": str(cache / "zig-global")})
+    if lang == "iyi-022":
+        env.pop("IYI_PATH", None)
+    env.pop("IYI_OPTS", None)
+    return env
+
+
+def summarize(samples):
+    return {k: {"best": min(s[k] for s in samples), "median": statistics.median(s[k] for s in samples)}
+            for k in ("wall", "cpu", "rss")}
+
+
+def table(title, rows, keys):
+    print("\n" + title)
+    print(" | ".join(keys + ["rank", "wall best/median ms", "CPU best/median ms", "RSS best/median MiB"]))
+    grouped = {}
+    for row in rows:
+        key = tuple(row[k] for k in keys if k != "language")
+        grouped.setdefault(key, []).append(row)
+    for group in grouped.values():
+        group.sort(key=lambda r: r["metrics"]["wall"]["median"])
+        for rank, row in enumerate(group, 1):
+            metrics = row["metrics"]
+            fmt = lambda k, scale: f'{metrics[k]["best"] / scale:.2f}/{metrics[k]["median"] / scale:.2f}'
+            print(" | ".join(str(row[k]) for k in keys) + f' | {rank} | {fmt("wall", .001)} | {fmt("cpu", .001)} | {fmt("rss", 1048576)}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--native", required=True, help="self-built native compiler")
+    parser.add_argument("--hosted", required=True, help="integration compiler built with hosted LLVM")
+    parser.add_argument("--old", required=True, help="shipped 0.22.0 compiler")
+    parser.add_argument("--runs", type=int, default=5)
+    parser.add_argument("--languages", nargs="+", choices=list(LANGUAGES), default=list(LANGUAGES))
+    parser.add_argument("--workloads", nargs="+", default=sorted(p.stem for p in WORKLOADS.glob("*.iyi")))
+    parser.add_argument("--json", type=Path, help="write raw measurements and errors")
+    args = parser.parse_args()
+    if args.runs < 5:
+        parser.error("at least five runs are required")
+    if sys.platform != "darwin":
+        parser.error("/usr/bin/time -l measurement requires macOS")
+    compilers = {"iyi-native": str(Path(args.native).resolve()), "iyi-hosted": str(Path(args.hosted).resolve()), "iyi-022": str(Path(args.old).resolve())}
+    runtime, compile_rows, errors, outputs = [], [], [], {}
+    start_load = os.getloadavg()
+    print("Load average at start:", start_load, flush=True)
+    with tempfile.TemporaryDirectory(prefix="iyi-compare-") as tmp:
+        base = Path(tmp)
+        for workload in args.workloads:
+            for lang in args.languages:
+                src = source(lang, workload)
+                if not src.is_file():
+                    errors.append(f"{workload}/{lang}: missing source {src}")
+                    continue
+                for mode in (["interpreted"] if lang in INTERPRETED else ["debug", "optimized"]):
+                    try:
+                        work = base / workload / lang / mode
+                        work.mkdir(parents=True)
+                        build_src = work / src.name
+                        shutil.copyfile(src, build_src)
+                        cache = work / "cache"
+                        cache.mkdir()
+                        env = environment(cache, lang)
+                        build, run = commands(lang, mode, build_src, work / "program", cache, compilers)
+                        if build:
+                            timed(build, env)
+                        samples = [timed(run, env) for _ in range(args.runs)]
+                        results = [re.findall(r"^result=(.*)$", s["stdout"], re.M) for s in samples]
+                        if any(len(r) != 1 for r in results) or any(r != results[0] for r in results):
+                            raise RuntimeError(f"missing or unstable result line: {results!r}")
+                        outputs.setdefault(workload, {})[lang + "/" + mode] = results[0][0]
+                        runtime.append({"workload": workload, "language": lang, "mode": mode,
+                                        "metrics": summarize(samples), "samples": samples})
+                    except (OSError, RuntimeError) as exc:
+                        errors.append(f"{workload}/{lang}/{mode}: {exc}")
+        invalid = set()
+        for workload, results in outputs.items():
+            if len(set(results.values())) != 1:
+                errors.append(f"{workload}: result mismatch {results}")
+                invalid.add(workload)
+        # A wrong result is not eligible for a performance ranking.
+        runtime = [row for row in runtime if row["workload"] not in invalid]
+        # Cold uses a fresh cache and output for every sample. Edited and unchanged
+        # reuse that sample's cache, output and source, in that order.
+        for size in ("hello", "nbody"):
+            for lang in args.languages:
+                if lang in INTERPRETED:
+                    continue
+                original = source(lang, size)
+                if size != "hello" and not original.is_file():
+                    errors.append(f"compile/{size}/{lang}: missing source {original}")
+                    continue
+                for mode in ("debug", "optimized"):
+                    samples = {"cold": [], "edited": [], "unchanged": []}
+                    try:
+                        for iteration in range(args.runs):
+                            work = base / "compile" / size / lang / mode / str(iteration)
+                            work.mkdir(parents=True)
+                            src = work / ("input." + LANGUAGES[lang][0])
+                            if size == "hello":
+                                src.write_text(HELLO["iyi" if lang.startswith("iyi-") else lang])
+                            else:
+                                shutil.copyfile(original, src)
+                            cache = work / "cache"
+                            cache.mkdir()
+                            env = environment(cache, lang)
+                            build, _ = commands(lang, mode, src, work / "program", cache, compilers)
+                            samples["cold"].append(timed(build, env))
+                            with src.open("a") as stream:
+                                stream.write("\n" + LANGUAGES[lang][1] + " edited\n")
+                            samples["edited"].append(timed(build, env))
+                            samples["unchanged"].append(timed(build, env))
+                        for state, values in samples.items():
+                            compile_rows.append({"program": size, "language": lang, "mode": mode,
+                                                 "state": state, "metrics": summarize(values), "samples": values})
+                    except (OSError, RuntimeError) as exc:
+                        errors.append(f"compile/{size}/{lang}/{mode}: {exc}")
+    table("Runtime", runtime, ["workload", "mode", "language"])
+    table("Compile", compile_rows, ["program", "mode", "state", "language"])
+    end_load = os.getloadavg()
+    print("\nLoad average at end:", end_load)
+    if errors:
+        print("\nMISSING OR INVALID RESULTS", file=sys.stderr)
+        for error in errors:
+            print(error, file=sys.stderr)
+    if args.json:
+        args.json.write_text(json.dumps({"runtime": runtime, "compile": compile_rows, "outputs": outputs,
+                                        "load_start": start_load, "load_end": end_load,
+                                        "errors": errors}, indent=2) + "\n")
+    return bool(errors)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
