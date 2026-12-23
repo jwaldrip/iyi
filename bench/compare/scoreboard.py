@@ -85,9 +85,9 @@ def source(lang, workload):
     return HERE / folder / (workload + "." + LANGUAGES[lang][0])
 
 
-def environment(cache, lang):
+def environment(cache, lang, iyi_path=ROOT / "src"):
     env = os.environ.copy()
-    env.update({"LC_ALL": "C", "IYI_PATH": str(ROOT / "src"), "IYI_CACHE_DIR": str(cache / "iyi"),
+    env.update({"LC_ALL": "C", "IYI_PATH": str(iyi_path), "IYI_CACHE_DIR": str(cache / "iyi"),
                 "GOCACHE": str(cache / "go"), "CRYSTAL_CACHE_DIR": str(cache / "crystal"),
                 "ZIG_LOCAL_CACHE_DIR": str(cache / "zig"), "ZIG_GLOBAL_CACHE_DIR": str(cache / "zig-global")})
     if lang == "iyi-022":
@@ -121,6 +121,8 @@ def main():
     parser.add_argument("--native", required=True, help="self-built native compiler")
     parser.add_argument("--hosted", required=True, help="integration compiler built with hosted LLVM")
     parser.add_argument("--old", required=True, help="shipped 0.22.0 compiler")
+    parser.add_argument("--iyi-path", type=Path, default=ROOT / "src",
+                        help="integration tree's src directory for native and hosted compilers")
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--languages", nargs="+", choices=list(LANGUAGES), default=list(LANGUAGES))
     parser.add_argument("--workloads", nargs="+", default=sorted(p.stem for p in WORKLOADS.glob("*.iyi")))
@@ -150,7 +152,7 @@ def main():
                         shutil.copyfile(src, build_src)
                         cache = work / "cache"
                         cache.mkdir()
-                        env = environment(cache, lang)
+                        env = environment(cache, lang, args.iyi_path.resolve())
                         build, run = commands(lang, mode, build_src, work / "program", cache, compilers)
                         if build:
                             timed(build, env)
@@ -193,7 +195,7 @@ def main():
                                 shutil.copyfile(original, src)
                             cache = work / "cache"
                             cache.mkdir()
-                            env = environment(cache, lang)
+                            env = environment(cache, lang, args.iyi_path.resolve())
                             build, _ = commands(lang, mode, src, work / "program", cache, compilers)
                             samples["cold"].append(timed(build, env))
                             with src.open("a") as stream:
