@@ -28,7 +28,8 @@ LANGUAGES = {
     "iyi-native": ("iyi", "#"), "iyi-hosted": ("iyi", "#"), "iyi-022": ("iyi", "#"),
 }
 INTERPRETED = {"node", "bun", "python"}
-AWFY_EXPECTED = {"sieve": "669", "permute": "720", "queens": "20884", "bounce": "1331", "list": "65"}
+AWFY_EXPECTED = {"sieve": "669", "permute": "720", "queens": "20884", "bounce": "1331",
+                 "list": "65", "towers": "8191", "storage": "22420"}
 AWFY_REFERENCES = {"cpp", "crystal", "java", "node", "bun", "python"}
 HELLO = {
     "c": '#include <stdio.h>\nint main(void){puts("result=hello");}\n',
