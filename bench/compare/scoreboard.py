@@ -247,6 +247,7 @@ def main():
                     errors.append(f"{workload}/{lang}: missing source {src}")
                     continue
                 for mode in (["interpreted"] if lang in INTERPRETED else ["debug", "optimized"]):
+                    print(f"{args.suite}: {workload}/{lang}/{mode}", file=sys.stderr, flush=True)
                     try:
                         work = base / workload / lang / mode
                         work.mkdir(parents=True)
@@ -283,7 +284,9 @@ def main():
                             runtime.append(row)
                             checkpoint_csv(args.csv, args.suite, "runtime", row)
                     except (OSError, RuntimeError) as exc:
-                        errors.append(f"{workload}/{lang}/{mode}: {exc}")
+                        error = f"{workload}/{lang}/{mode}: {exc}"
+                        errors.append(error)
+                        print(error, file=sys.stderr, flush=True)
         invalid = set()
         for workload, results in outputs.items():
             if len(set(results.values())) != 1:
@@ -304,6 +307,7 @@ def main():
                     errors.append(f"compile/{size}/{lang}: missing source {original}")
                     continue
                 for mode in ("debug", "optimized"):
+                    print(f"compile: {size}/{lang}/{mode}", file=sys.stderr, flush=True)
                     samples = {"cold": [], "edited": [], "unchanged": []}
                     try:
                         for iteration in range(args.runs):
@@ -329,7 +333,9 @@ def main():
                             compile_rows.append(row)
                             checkpoint_csv(args.csv, args.suite, "compile", row)
                     except (OSError, RuntimeError) as exc:
-                        errors.append(f"compile/{size}/{lang}/{mode}: {exc}")
+                        error = f"compile/{size}/{lang}/{mode}: {exc}"
+                        errors.append(error)
+                        print(error, file=sys.stderr, flush=True)
     print("\nRanks use median wall time among measured valid rows; best and median are both shown.")
     print("Interpreted runtimes are repeated in both mode comparisons; compile time is not applicable.")
     print("CPU resolution is that of /usr/bin/time -l. RSS is the command's reported peak resident size.")
