@@ -1,0 +1,1 @@
+Optimized: `zig build-exe -O ReleaseSafe -lc file.zig`; debug: `zig build-exe -O Debug -lc file.zig`. Both modes check bounds and integer overflow, like iyi; the PRNG uses explicit wrapping operations. The argc-based workloads use Darwin `_NSGetArgc` and need a portable argument entry point on other platforms.

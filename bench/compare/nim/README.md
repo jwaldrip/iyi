@@ -1,0 +1,1 @@
+Optimized: `nim c -d:release --boundChecks:on --overflowChecks:on file.nim`; debug: `nim c --boundChecks:on --overflowChecks:on file.nim`. Both enable signed overflow and bounds checks, like iyi; unsigned PRNG arithmetic wraps.

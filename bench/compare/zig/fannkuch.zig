@@ -1,0 +1,4 @@
+// ReleaseSafe and Debug check overflow and bounds.
+const std=@import("std");
+extern "c" fn printf([*:0]const u8, ...) c_int;
+pub fn main() !void {const n=10;const a=std.heap.page_allocator;const perm=try a.alloc(usize,n);defer a.free(perm);const p=try a.alloc(usize,n);defer a.free(p);const count=try a.alloc(usize,n);defer a.free(count);for(0..n)|i| {perm[i]=0;p[i]=i;count[i]=0;}var max:usize=0;var pc:usize=0;var checksum:i32=0;var r:usize=n;while(true){while(r!=1){count[r-1]=r;r-=1;}@memcpy(perm,p);var flips:usize=0;var k=perm[0];while(k!=0){for(0..(k+1)/2)|i| {const t=perm[i];perm[i]=perm[k-i];perm[k-i]=t;}flips+=1;k=perm[0];}max=@max(max,flips);if(pc%2==0){checksum+=@intCast(flips);}else{checksum-=@intCast(flips);}while(true){if(r==n){_=printf("result=%d:%zu\n",checksum,max);return;}const first=p[0];for(0..r)|i| p[i]=p[i+1];p[r]=first;count[r]-=1;if(count[r]>0)break;r+=1;}pc+=1;}}
