@@ -190,11 +190,14 @@ def main():
     parser.add_argument("--workloads", nargs="+", help="default: all iyi workloads in the selected suite")
     parser.add_argument("--compile-programs", nargs="+", choices=["hello", "nbody"], default=["hello", "nbody"])
     parser.add_argument("--compile-only", action="store_true", help="skip workload runtime measurements")
+    parser.add_argument("--skip-compile", action="store_true", help="skip compile-time measurements")
     parser.add_argument("--csv", type=Path, required=True, help="write per-sample measurements")
     parser.add_argument("--json", type=Path, help="also write raw measurements and errors as JSON")
     args = parser.parse_args()
     if args.runs < 5:
         parser.error("at least five runs are required")
+    if args.compile_only and args.skip_compile:
+        parser.error("--compile-only and --skip-compile cannot be combined")
     if sys.platform != "darwin":
         parser.error("/usr/bin/time -l measurement requires macOS")
     if args.suite == "awfy" and args.awfy_root is None:
@@ -270,7 +273,7 @@ def main():
         runtime = [row for row in runtime if row["workload"] not in invalid]
         # Cold uses a fresh cache and output for every sample. Edited and unchanged
         # reuse that sample's cache, output and source, in that order.
-        for size in args.compile_programs:
+        for size in ([] if args.skip_compile else args.compile_programs):
             for lang in args.languages:
                 if lang in INTERPRETED or (args.suite == "awfy" and lang == "cpp"):
                     continue
