@@ -1,0 +1,1 @@
+Optimized: `cc -O3 file.c -o file`; debug: `cc -O0 -g file.c -o file`. For `nbody.c`, add `-ffp-contract=off` to match iyi's floating-point evaluation. C does not check signed overflow or array bounds, unlike iyi; unsigned arithmetic wraps. Dynamic arrays use malloc/realloc because C has no standard growable container.

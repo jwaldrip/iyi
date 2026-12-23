@@ -1,0 +1,1 @@
+Optimized: `rustc -C opt-level=3 -C overflow-checks=yes file.rs`; debug: `rustc -C opt-level=0 -C debuginfo=2 -C overflow-checks=yes file.rs`. Rust checks indexing and uses explicit overflow checks, like iyi; the bitset PRNG intentionally wraps.

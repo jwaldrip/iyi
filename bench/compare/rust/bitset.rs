@@ -1,0 +1,2 @@
+// Compile with -C overflow-checks=yes; indexing is checked, and explicit wrapping is intentional.
+fn main(){let mut state=std::env::args().count() as u64;let mut rows=Vec::new();for _ in 0..512 {let mut row=Vec::new();for _ in 0..64 {state=state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);row.push(state);}rows.push(row);}let mut sum=0_i64;for _ in 0..20 {for row in &rows {for v in 0..4096 {for x in [v,(v+17)&4095,(v+257)&4095] {sum+=((row[x/64]>>(x&63))&1) as i64;}}}}println!("result={sum}");}

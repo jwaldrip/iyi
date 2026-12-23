@@ -1,0 +1,3 @@
+// C signed overflow and indexing are unchecked; unsigned PRNG arithmetic wraps.
+#include <stdio.h>
+int main(void){int n=10,perm[10]={0},p[10],count[10]={0};for(int i=0;i<n;i++)p[i]=i;int max=0,pc=0,checksum=0,r=n;for(;;){while(r!=1){count[r-1]=r;r--;}for(int i=0;i<n;i++)perm[i]=p[i];int flips=0,k=perm[0];while(k){for(int i=0;i<(k+1)/2;i++){int t=perm[i];perm[i]=perm[k-i];perm[k-i]=t;}flips++;k=perm[0];}if(flips>max)max=flips;checksum+=pc%2==0?flips:-flips;for(;;){if(r==n){printf("result=%d:%d\n",checksum,max);return 0;}int first=p[0];for(int i=0;i<r;i++)p[i]=p[i+1];p[r]=first;count[r]--;if(count[r]>0)break;r++;}pc++;}}

@@ -1,0 +1,2 @@
+// Compile with -C overflow-checks=yes; indexing is checked, and explicit wrapping is intentional.
+fn main(){let seed=std::env::args().count() as i32;let mut source=[0_u8;256];let mut target=[0_u8;256];for i in 0..256 {source[i]=i as u8;target[i]=0;}let mut sum=0_i64;for i in 0..6_000_000 {let index=((i+seed)&255) as usize;source[index]=(i&255) as u8;target.copy_from_slice(&source);sum+=target[index] as i64;}println!("result={sum}");}
