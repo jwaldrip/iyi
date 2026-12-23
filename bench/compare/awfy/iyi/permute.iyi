@@ -1,0 +1,50 @@
+# Are We Fast Yet? Permute, derived from the SOM benchmarks.
+# Copyright (c) 2015-2016 Stefan Marr <git@stefan-marr.de>.
+# Distributed under the MIT license in ../LICENSE.
+
+class Permute
+  @count : Int32
+  @checksum : Int32
+  @v : Array(Int32)
+
+  def initialize
+    @count = 0
+    @checksum = 0
+    @v = [0, 1, 2, 3, 4, 5, 6]
+  end
+
+  def permute(n : Int32)
+    @count += 1
+    if n != 1
+      permute(n - 1)
+      i = n - 2
+      while i >= 0
+        swap(n - 1, i)
+        permute(n - 1)
+        swap(n - 1, i)
+        i -= 1
+      end
+    else
+      @checksum = ((@checksum * 31) + @v[0]) & 65535
+    end
+  end
+
+  def swap(i : Int32, j : Int32)
+    tmp = @v[i]
+    @v[i] = @v[j]
+    @v[j] = tmp
+  end
+
+  def count : Int32
+    @count
+  end
+
+  def checksum : Int32
+    @checksum
+  end
+end
+
+benchmark = Permute.new
+benchmark.permute(7)
+raise "Permute verification failed" unless benchmark.checksum == 720 && benchmark.count == 8660
+puts "result=#{benchmark.checksum}"
