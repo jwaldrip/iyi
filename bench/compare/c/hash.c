@@ -1,6 +1,12 @@
-// C signed overflow and array bounds are unchecked; keys are Int32 values.
+// C signed overflow and array bounds are unchecked; hash arithmetic wraps.
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
-typedef struct Entry {int32_t key,value;struct Entry *next;} Entry;
-int main(void){const size_t capacity=4194304;Entry **buckets=calloc(capacity,sizeof(*buckets));if(!buckets)abort();for(int32_t i=0;i<3000000;i++){size_t h=(uint32_t)i%capacity;Entry *e=malloc(sizeof(*e));if(!e)abort();*e=(Entry){i,i,buckets[h]};buckets[h]=e;}int64_t sum=0;for(int32_t i=0;i<3000000;i++){Entry *e=buckets[(uint32_t)i%capacity];while(e && e->key!=i)e=e->next;if(!e)abort();sum+=e->value;}printf("result=%lld\n",(long long)sum);for(size_t i=0;i<capacity;i++){Entry *e=buckets[i];while(e){Entry *next=e->next;free(e);e=next;}}free(buckets);}
+typedef struct Entry { uintptr_t key; int32_t value; struct Entry *next; } Entry;
+typedef struct { Entry **buckets; size_t capacity, size; } Map;
+static size_t hash(uintptr_t k) { k ^= k >> 16; k *= (uintptr_t)0x7feb352dU; k ^= k >> 15; return (size_t)k; }
+static void grow(Map *m) { size_t n=m->capacity?m->capacity*2:16; Entry **b=calloc(n,sizeof(*b)); if(!b)abort(); for(size_t i=0;i<m->capacity;i++){Entry *e=m->buckets[i];while(e){Entry *next=e->next;size_t h=hash(e->key)%n;e->next=b[h];b[h]=e;e=next;}}free(m->buckets);m->buckets=b;m->capacity=n; }
+static void put(Map *m,uintptr_t key,int32_t value) { if(!m->capacity || (m->size+1)*4>m->capacity*3)grow(m);size_t h=hash(key)%m->capacity;for(Entry *e=m->buckets[h];e;e=e->next)if(e->key==key){e->value=value;return;}Entry *e=malloc(sizeof(*e));if(!e)abort();*e=(Entry){key,value,m->buckets[h]};m->buckets[h]=e;m->size++;}
+static Entry *find(Map *m,uintptr_t key) {for(Entry *e=m->buckets[hash(key)%m->capacity];e;e=e->next)if(e->key==key)return e;return NULL;}
+static void clear(Map *m) {for(size_t i=0;i<m->capacity;i++){Entry *e=m->buckets[i];while(e){Entry *next=e->next;free(e);e=next;}}free(m->buckets);}
+int main(void){Map table={0};for(int32_t i=0;i<3000000;i++)put(&table,(uintptr_t)i,i);int64_t sum=0;for(int32_t i=0;i<3000000;i++){Entry *e=find(&table,(uintptr_t)i);if(!e)abort();sum+=e->value;}printf("result=%lld\n",(long long)sum);clear(&table);}
