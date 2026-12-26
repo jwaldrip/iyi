@@ -1,0 +1,30 @@
+name: probe hash
+on:
+  push:
+    branches: [probe/hash-m1-20261226]
+jobs:
+  m1:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: |
+          sysctl -n machdep.cpu.brand_string
+          chmod +x probe-bin/*
+          probe-bin/lat2 || echo "lat2 rc=$?"
+          for i in $(seq 1 10); do
+            for b in hash-022 hash-before hash-ror hash-ror-src; do
+              /usr/bin/time -l probe-bin/$b 2>&1 | awk -v b=$b '/ real /{r=$1} /cycles/{c=$1} /instructions/{n=$1} END{print b, r, c, n}'
+            done
+          done | tee runs.txt
+          python3 - <<'EOF'
+          import collections, statistics
+          rows = collections.defaultdict(list)
+          for line in open("runs.txt"):
+              parts = line.split()
+              rows[parts[0]].append([float(x) for x in parts[1:]])
+          for name, r in rows.items():
+              print(name, [statistics.median(v[i] for v in r) for i in range(len(r[0]))])
+          EOF
