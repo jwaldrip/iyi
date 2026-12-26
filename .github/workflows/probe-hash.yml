@@ -13,8 +13,8 @@ jobs:
       - run: |
           sysctl -n machdep.cpu.brand_string
           chmod +x probe-bin/*
-          probe-bin/lat2 || echo "lat2 rc=$?"
-          for i in $(seq 1 10); do
+          probe-bin/lat3; probe-bin/lat3
+          for i in $(seq 1 30); do
             for b in hash-022 hash-before hash-ror hash-ror-src; do
               /usr/bin/time -l probe-bin/$b 2>&1 | awk -v b=$b '/ real /{r=$1} /cycles/{c=$1} /instructions/{n=$1} END{print b, r, c, n}'
             done
