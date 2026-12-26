@@ -1,0 +1,42 @@
+name: probe selfbuilt
+on:
+  push:
+    branches: [probe/selfbuilt-20261226]
+jobs:
+  selfbuilt:
+    permissions: {contents: read, actions: read, id-token: write}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {host: linux-x86_64, runner: ubuntu-24.04}
+          # GitHub's runner, not the project's Macs: the self-host shards wait on those.
+          - {host: darwin-arm64, runner: macos-15}
+          - {host: windows-x86_64, runner: windows-2025}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    name: "iyi's tests on the self-built compiler, ${{ matrix.host }}"
+    env:
+      SELFHOST_HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Another run's artifact, fetched and checked against its digest: not wrapped.
+      - name: The seed, from master's newest run that kept one
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          IYI_SEED_RUN: ${{ vars.IYI_SEED_RUN }}
+        run: |
+          . bench/lib/host.sh
+          "$PY" bench/seed_fetch.py --host "$SELFHOST_HOST" --out "$RUNNER_TEMP/seed" --repo iyilang/iyi
+      - uses: jwaldrip/stoop@c1c11e7670c6a01b3c0164f4488a17b176ee86c2 # v0.22.7
+        with:
+          scope: selfbuilt-${{ matrix.host }}
+      - run: bash bench/selfbuilt_tests.sh --seed "$RUNNER_TEMP/seed/iyi-compile-native" --work "$RUNNER_TEMP/selfbuilt"
+        shell: stoop sh {0}
+        env:
+          # The seed is outside the source trace.
+          STOOP_PROBE: git hash-object "$RUNNER_TEMP/seed/iyi-compile-native"
+
