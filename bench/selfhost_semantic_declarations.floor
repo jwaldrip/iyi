@@ -633,7 +633,7 @@ src/std/http3.iyi 157
 src/std/http3_frame.iyi 114
 src/std/http3_session.iyi 208
 src/std/http_proxy.iyi 5
-src/std/icmp.iyi 15
+src/std/icmp.iyi 16
 src/std/idna.iyi 56
 src/std/indexable.iyi 64
 src/std/ini.iyi 12
