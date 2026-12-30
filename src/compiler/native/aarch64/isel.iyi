@@ -3675,7 +3675,28 @@ class Isel
 
   # ---- calls -------------------------------------------------------------------------------------
 
+  # Measurement prototype only: name and module-global lookup are not a sound contract for a user-provided IR module.
+  def inline_preempt_prototype(i : Inst) : Bool
+    return false unless @darwin && i.args.size == 2 && i.args[0].is_a?(Function)
+    return false unless i.args[0].as(Function).name == "*IyiWorkers::preempt"
+    global = @module_ref.get_global?("IyiWorkers::preempt")
+    return false if global.nil? || global.as(Global).tls == TlsModel::None
+    return false unless @syms.has_key?("IyiWorkers::preempt")
+    address = thread_local_address(global.as(Global))
+    dest = memory_address(i.args[1], 0_i64)
+    m = mop(dest[0].kind == OperandKind::FrameSlot ? MOp::StrFrame : MOp::Str)
+    m.size = 64
+    m.imm = dest[1]
+    m.uses << vop(address)
+    m.uses << dest[0]
+    emit(m)
+    true
+  end
+
   def lower_call(i : Inst) : Nil
+    if inline_preempt_prototype(i)
+      return
+    end
     if asm_call?(i)
       lower_asm(i, i.args[0].as(Inst).aux.as(AsmAux))
       return
