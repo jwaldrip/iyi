@@ -1,0 +1,107 @@
+module compiler/ir/opt/tailrec
+
+# A self-call in return position becomes a back edge to the function's original entry. A new entry feeds the first turn,
+# and one phi per parameter carries subsequent arguments. The old entry, including its preemption check, runs each turn.
+import compiler/ir/function::{Function}
+import compiler/ir/inst::{Block, Inst, Op, CallAux, Attribute}
+import compiler/ir/module::{Module}
+import compiler/ir/values::{Value}
+import compiler/ir/opt/edit::{new_inst}
+import compiler/ir/opt/analysis::{KeptTables}
+import compiler/ir/opt/effects::{returns_twice_call?}
+
+def restricted?(attrs : Array(Array(Attribute))) : Bool
+  attrs.any? { |row| row.any? { |attr| attr.name == "byval" || attr.name == "sret" || attr.name == "inalloca" || attr.name == "preallocated" } }
+end
+
+# A returned result may have no other use: replacing that call with a branch removes the value.
+def only_returned?(fn : Function, call : Inst, ret : Inst) : Bool
+  fn.blocks.each do |block|
+    block.insts.each do |inst|
+      next if inst == ret
+      return false if inst.args.any? { |arg| arg == call }
+    end
+  end
+  true
+end
+
+pub def run_tailrec(mod : Module, fn : Function) : Bool
+  return false if fn.declaration? || fn.fn_type.varargs? || fn.personality || restricted?(fn.param_attrs)
+  return false if fn.attrs.any? { |attr| attr.name == "naked" || attr.name == "returns_twice" || attr.name == "noreturn" }
+  return false if fn.blocks[0].insts.any? { |inst| inst.op == Op::Phi }
+  fn.blocks.each do |block|
+    block.insts.each do |inst|
+      return false if inst.op == Op::Alloca || inst.op == Op::Invoke || returns_twice_call?(inst)
+    end
+  end
+  tails = [] of {Block, Inst, Inst?}
+  fn.blocks.each do |block|
+    next if block.insts.size < 2
+    last = block.insts.last
+    call = block.insts[block.insts.size - 2]
+    next unless call.op == Op::Call && call.args.size == fn.params.size + 1
+    next unless call.args[0] == fn && call.aux.is_a?(CallAux)
+    aux = call.aux.as(CallAux)
+    next unless aux.cc == fn.cc && !restricted?(aux.param_attrs)
+    next if aux.fn_attrs.any? { |attr| attr.name == "noreturn" || attr.name == "returns_twice" }
+    phi = nil.as(Inst?)
+    if last.op == Op::Ret
+      next unless last.args.empty? ? call.type.void? : last.args.size == 1 && last.args[0] == call && only_returned?(fn, call, last)
+    elsif last.op == Op::Br && last.targets.size == 1
+      join = last.targets[0]
+      next unless join.insts.size == 2 && join.insts[0].op == Op::Phi && join.insts[1].op == Op::Ret
+      result = join.insts[0]
+      ret = join.insts[1]
+      next unless ret.args.size == 1 && ret.args[0] == result && only_returned?(fn, result, ret)
+      at = result.targets.index(block)
+      next if at.nil? || result.args[at] != call || !only_returned?(fn, call, result)
+      phi = result
+    else
+      next
+    end
+    tails << {block, call, phi}
+  end
+  return false if tails.empty?
+  header = fn.blocks[0]
+  entry = fn.append_basic_block("tail.entry")
+  fn.blocks.pop
+  fn.blocks.insert(0, entry)
+  phis = [] of Inst
+  fn.params.each do |param|
+    phi = new_inst(Op::Phi, param.type, [] of Value)
+    phis << phi
+  end
+  # Replace all uses before adding the entry inputs, which must retain the original parameters.
+  fn.blocks.each do |block|
+    block.insts.each do |inst|
+      i = 0
+      while i < inst.args.size
+        fn.params.each_with_index { |param, k| inst.args[i] = phis[k] if inst.args[i] == param }
+        i = i + 1
+      end
+    end
+  end
+  fn.params.each_with_index { |param, k| phis[k].add_incoming(param, entry) }
+  tails.each do |item|
+    block, call, phi = item
+    fn.params.each_with_index { |param, k| phis[k].add_incoming(call.args[k + 1], block) }
+    block.insts.pop
+    block.insts.pop
+    branch = new_inst(Op::Br, mod.types.void, [] of Value, 0_i64, nil, [header])
+    branch.loc = call.loc
+    block.insts << branch
+  end
+  header.insts = phis + header.insts
+  entry.insts << new_inst(Op::Br, mod.types.void, [] of Value, 0_i64, nil, [header])
+  fn.relink
+  tails.each do |item|
+    phi = item[2]
+    if phi
+      join = nil.as(Block?)
+      fn.blocks.each { |block| join = block if block.insts.any? { |inst| inst == phi } }
+      phi.keep_incoming(join.as(Block).preds) if join
+    end
+  end
+  KeptTables.forget(fn)
+  true
+end

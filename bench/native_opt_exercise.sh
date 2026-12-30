@@ -606,6 +606,9 @@ then
   fail 'inliner chain or cache regression check failed'
 fi
 
+echo '== 2. self tail calls'
+fixture_check tailrec recursion changed
+
 echo '== 2a. common subexpression elimination'
 for file in "$FIXTURES/cse/"*.ir; do
   case "$file" in *.out.ir) continue ;; esac

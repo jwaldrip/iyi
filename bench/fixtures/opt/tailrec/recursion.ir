@@ -1,0 +1,59 @@
+; iyi-ir 1
+source_filename = "tailrec"
+target triple = "aarch64-apple-darwin"
+target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
+declare external void @poll()
+define internal i64 @direct(i64 %n, i64 %acc) {
+entry:
+  call void () @poll()
+  %end = icmp eq i64 %n, 0
+  br i1 %end, label %done, label %recur
+done:
+  ret i64 %acc
+recur:
+  %one = sub i64 %n, 1
+  %more = add i64 %acc, %n
+  %v = call i64 (i64, i64) @direct(i64 %one, i64 %more)
+  ret i64 %v
+}
+define internal i64 @through_phi(i64 %n, i64 %acc) {
+entry:
+  call void () @poll()
+  %end = icmp eq i64 %n, 0
+  br i1 %end, label %done, label %recur
+done:
+  br label %exit
+recur:
+  %one = sub i64 %n, 1
+  %more = add i64 %acc, %n
+  %v = call i64 (i64, i64) @through_phi(i64 %one, i64 %more)
+  br label %exit
+exit:
+  %result = phi i64 [ %acc, label %done ], [ %v, label %recur ]
+  ret i64 %result
+}
+define internal i64 @non_tail(i64 %n) {
+entry:
+  %end = icmp eq i64 %n, 0
+  br i1 %end, label %done, label %recur
+done:
+  ret i64 0
+recur:
+  %one = sub i64 %n, 1
+  %v = call i64 (i64) @non_tail(i64 %one)
+  %r = add i64 %v, 1
+  ret i64 %r
+}
+define internal i64 @with_alloca(i64 %n) {
+entry:
+  %slot = alloca i64, align 8
+  store i64 %n, ptr %slot, align 8
+  %end = icmp eq i64 %n, 0
+  br i1 %end, label %done, label %recur
+done:
+  ret i64 0
+recur:
+  %one = sub i64 %n, 1
+  %v = call i64 (i64) @with_alloca(i64 %one)
+  ret i64 %v
+}
