@@ -14,7 +14,7 @@ post-quantum signatures and key exchange, Merkle Tree Certificates,
 `std/region`, `iyi test --list` and test receipts, `iyi perf`, and large parts
 of the optimizer, the back ends and the collector. Also in this release: work by
 @Tuntii, @MrSpy00, @xRookieFight, Mahir Gul, Onurcan Genç, Caner Mastan,
-@nejdetkadir and @stevegeek.
+@nejdetkadir, @stevegeek, @hahwul and @devmdeniz.
 
 **What a user must change.** Most programs nothing: of 27 public projects that
 build with 0.22.0, 20 build as they are. `iyi check` names the lines of the
@@ -114,6 +114,8 @@ repaired (see Fixed).
 - **`iyi perf FILE`** builds a program that counts its allocations, runs it and
   reports what it cost; `--save` keeps that as a baseline, and `--compare` fails
   a change that allocates more (#445, @jwaldrip).
+- **The VS Code extension shows the iyi logo on `.iyi` files** (#480, Mehmet
+  Deniz Kumcu, @devmdeniz).
 - **`iyi lsp`** in one process: references, renames and calls through a whole
   workspace while hover and completion go on.
 - **`--debug` together with `--release`**, on three systems.
