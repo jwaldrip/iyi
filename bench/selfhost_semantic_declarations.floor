@@ -315,8 +315,8 @@ src/compiler/native/amd64/encode.iyi 142
 src/compiler/native/amd64/encode_fn.iyi 41
 # file shrank: the file holds 187 declarations and every one agrees; this row was 188 while the file held more
 src/compiler/native/amd64/isel.iyi 356
-src/compiler/native/amd64/opcodes.iyi 153
-src/compiler/native/amd64/peephole.iyi 58
+src/compiler/native/amd64/opcodes.iyi 147
+src/compiler/native/amd64/peephole.iyi 54
 src/compiler/native/amd64/regs.iyi 40
 # file shrank: the file holds 18 declarations and every one agrees; this row was 19 while the file held more
 src/compiler/native/amd64/win64.iyi 24
@@ -326,9 +326,9 @@ src/compiler/native/asm/inventory.iyi 88
 src/compiler/native/asm/rows.iyi 9
 src/compiler/native/code_cache.iyi 148
 src/compiler/native/const_expr.iyi 12
-src/compiler/native/dead_registers.iyi 37
+src/compiler/native/dead_registers.iyi 29
 src/compiler/native/debug_places.iyi 23
-src/compiler/native/driver.iyi 136
+src/compiler/native/driver.iyi 135
 src/compiler/native/emit.iyi 39
 # file shrank: the file holds 20 declarations and every one agrees; this row was 22 while the file held more
 src/compiler/native/frame.iyi 20
