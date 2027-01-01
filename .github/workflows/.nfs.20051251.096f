@@ -1,0 +1,95 @@
+# Probe, not for merging: the code generation, optimizer, barrier and trace gates of the size slice, beside the same on
+# its base, so a gate that fails on both is told from one the slice broke.
+name: x86-sizerest-gates
+
+on:
+  push:
+    branches: ["probe/sizerest-gates"] # not probe/x86-*: x86-bench would start again
+
+concurrency:
+  group: x86-sizerest-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    name: ${{ matrix.arm }} ${{ matrix.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [base, slice]
+        host: [linux-x86_64, windows-x86_64]
+        include:
+          - {arm: base, ref: 5ae6d5f8ab47981b0ab6105d050784ae59f69674}
+          - {arm: slice, ref: 359f97a023466bdf0757827bcaad1118c24566b7}
+          - {host: linux-x86_64, os: ubuntu-24.04}
+          - {host: windows-x86_64, os: windows-2025}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 170
+    env:
+      SELFHOST_HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+
+      - name: Compiler from the 0.23.0-rc1 seed
+        id: build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/rel"
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; asset=iyi-0.23.0-rc1-windows-x86_64.zip; else exe=; asset=iyi-0.23.0-rc1-linux-x86_64.tar.gz; fi
+          gh release download v0.23.0-rc1 -R iyilang/iyi -p "$asset" -p SHA256SUMS -D "$RUNNER_TEMP/dl"
+          (cd "$RUNNER_TEMP/dl" && sha256sum -c --ignore-missing SHA256SUMS)
+          case $asset in
+            *.zip) python -m zipfile -e "$RUNNER_TEMP/dl/$asset" "$RUNNER_TEMP/rel" ;;
+            *) tar -xzf "$RUNNER_TEMP/dl/$asset" -C "$RUNNER_TEMP/rel" ;;
+          esac
+          seed=$(find "$RUNNER_TEMP/rel" -type f -path "*/bin/iyi$exe")
+          if [ "$RUNNER_OS" = Windows ]; then
+            make -f Makefile.win seed="$(cygpath -m "$seed")" < /dev/null
+          else
+            make seed="$seed" < /dev/null
+          fi
+          echo "IYI_COMPILER=$PWD/.build/iyi$exe" >> "$GITHUB_ENV"
+
+      - name: native_amd64_codegen_exercise
+        if: "!cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux'"
+        shell: bash
+        run: bash bench/native_amd64_codegen_exercise.sh
+
+      - name: native_opt_exercise
+        if: "!cancelled() && steps.build.outcome == 'success' && runner.os == 'Linux'"
+        shell: bash
+        run: bash bench/native_opt_exercise.sh
+
+      - name: native_win64_codegen_exercise
+        if: "!cancelled() && steps.build.outcome == 'success' && runner.os == 'Windows'"
+        shell: bash
+        run: bash bench/native_win64_codegen_exercise.sh
+
+      - name: native_backtrace_exercise
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        shell: bash
+        run: bash bench/native_backtrace_exercise.sh
+
+      - name: concurrent_mark
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        shell: bash
+        run: bash bench/concurrent_mark.sh
+
+      - name: collections_exercise
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        shell: bash
+        run: bash bench/collections_exercise.sh
+
+      - name: std_slice_exercise
+        if: "!cancelled() && steps.build.outcome == 'success'"
+        shell: bash
+        run: bash bench/std_slice_exercise.sh
