@@ -1,0 +1,103 @@
+# Probe, not for merging: fannkuch's kernel taken apart, 0.22.0 against the arms.
+name: x86-fk
+
+on:
+  push:
+    branches: ["probe/x86-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-fk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  fk:
+    name: fk ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line ends
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Compilers and programs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; asset() { echo iyi-${1#v}-windows-x86_64.zip; }; else asset() { echo iyi-${1#v}-linux-x86_64.tar.gz; }; fi
+          release() {
+            if [ ! -d rel/$1 ]; then
+              mkdir -p dl/$1 rel/$1
+              gh release download $1 -R iyilang/iyi -p "$(asset $1)" -D dl/$1
+              case $(asset $1) in
+                *.zip) python -m zipfile -e dl/$1/$(asset $1) rel/$1 ;;
+                *) tar -xzf dl/$1/$(asset $1) -C rel/$1 ;;
+              esac
+            fi
+            find "$PWD/rel/$1" -type f -path "*/bin/iyi$exe"
+          }
+          seed=$(release v0.23.0-rc1)
+          if [ "$RUNNER_OS" = Windows ]; then seed=$(cygpath -m "$seed"); fi
+          mkdir -p out
+          while read -r name ref; do
+            case $name in ''|'#'*) continue ;; esac
+            case $ref in
+              release:*) iyi=$(release ${ref#release:}) ;;
+              *)
+                [ "$ref" != HEAD ] || ref=$GITHUB_SHA
+                git init -q src/$name
+                git -C src/$name fetch -q --depth 1 https://github.com/$GITHUB_REPOSITORY "$ref" ||
+                  git -C src/$name fetch -q --depth 1 https://github.com/iyilang/iyi "$ref"
+                git -C src/$name checkout -q FETCH_HEAD
+                if [ "$RUNNER_OS" = Windows ]; then
+                  (cd src/$name && make -f Makefile.win seed="$seed" < /dev/null > /dev/null)
+                else
+                  (cd src/$name && make seed="$seed" < /dev/null > /dev/null)
+                fi
+                iyi=$PWD/src/$name/.build/iyi$exe
+                ;;
+            esac
+            "$iyi" build --release -o out/fk-$name$exe .github/fk/fk.iyi
+            echo $name >> out/arms
+          done < .github/fk/arms.txt
+
+      - name: Measure
+        run: |
+          set -euo pipefail
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          mapfile -t arms < out/arms
+          for round in 1 2 3 4 5 6 7 8 9; do
+            for name in "${arms[@]}"; do
+              out/fk-$name$exe | sed "s/^/$name /" >> out/times
+            done
+            arms=($(printf '%s\n' "${arms[@]}" | tac))
+          done
+          python - <<'EOF' | tee -a "$GITHUB_STEP_SUMMARY"
+          import collections
+          best = collections.defaultdict(dict)
+          arms = []
+          for line in open("out/times"):
+              arm, part, ms = line.split()[:3]
+              if arm not in arms:
+                  arms.append(arm)
+              ms = float(ms)
+              best[part][arm] = min(ms, best[part].get(arm, ms))
+          base = arms[0]
+          print("| part | " + " | ".join(arms) + " | " + " | ".join(a + "/" + base for a in arms[1:]) + " |")
+          print("|---" * (2 * len(arms)) + "|")
+          for part, by in best.items():
+              print(f"| {part} | " + " | ".join(f"{by[a]:.1f}" for a in arms) + " | " + " | ".join(f"{by[a] / by[base]:.3f}" for a in arms[1:]) + " |")
+          EOF

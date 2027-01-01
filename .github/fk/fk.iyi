@@ -1,0 +1,193 @@
+@[Unsafe("raw_perms reads the slices' buffers without bounds checks, to time them apart")]
+# Fannkuchredux taken apart, to find where --release loses to 0.22.0. Each part is
+# the kernel of metric.iyi's with one half of the work taken out.
+module fk
+
+import std/slice::{Slice}
+import std/time::{Time}
+
+def full(n : Int32) : Int64
+  perm1 = Slice(Int32).new(32) { |i| i }
+  perm = Slice(Int32).new(32, 0)
+  count = Slice(Int32).new(32, 0)
+  max_flips_count = 0
+  perm_count = 0
+  chk = 0
+  r = n
+  while true
+    while r > 1
+      count[r - 1] = r
+      r = r - 1
+    end
+    i = 0
+    while i < n
+      perm[i] = perm1[i]
+      i = i + 1
+    end
+    flips_count = 0
+    k = perm[0]
+    while k != 0
+      k2 = (k + 1) >> 1
+      i = 0
+      while i < k2
+        j = k - i
+        tmp = perm[i]
+        perm[i] = perm[j]
+        perm[j] = tmp
+        i = i + 1
+      end
+      flips_count = flips_count + 1
+      k = perm[0]
+    end
+    max_flips_count = flips_count if flips_count > max_flips_count
+    chk = chk + (perm_count % 2 == 0 ? flips_count : -flips_count)
+    while true
+      return chk.to_i64 * 1000 + max_flips_count if r == n
+      perm0 = perm1[0]
+      i = 0
+      while i < r
+        j = i + 1
+        tmp = perm1[i]
+        perm1[i] = perm1[j]
+        perm1[j] = tmp
+        i = i + 1
+      end
+      perm1[r] = perm0
+      count[r] = count[r] - 1
+      cntr = count[r]
+      break if cntr > 0
+      r = r + 1
+    end
+    perm_count = perm_count + 1
+  end
+  0_i64
+end
+
+# The permutations alone: no copy, no flips.
+def perms(n : Int32) : Int64
+  perm1 = Slice(Int32).new(32) { |i| i }
+  count = Slice(Int32).new(32, 0)
+  max_seen = 0
+  perm_count = 0
+  chk = 0
+  r = n
+  while true
+    while r > 1
+      count[r - 1] = r
+      r = r - 1
+    end
+    seen = perm1[0]
+    max_seen = seen if seen > max_seen
+    chk = chk + (perm_count % 2 == 0 ? seen : -seen)
+    while true
+      return chk.to_i64 * 1000 + max_seen if r == n
+      perm0 = perm1[0]
+      i = 0
+      while i < r
+        j = i + 1
+        tmp = perm1[i]
+        perm1[i] = perm1[j]
+        perm1[j] = tmp
+        i = i + 1
+      end
+      perm1[r] = perm0
+      count[r] = count[r] - 1
+      cntr = count[r]
+      break if cntr > 0
+      r = r + 1
+    end
+    perm_count = perm_count + 1
+  end
+  0_i64
+end
+
+# The flips alone: one permutation, copied and flipped many times.
+def flips(times : Int32) : Int64
+  source = Slice(Int32).new(32, 0)
+  order = [4, 7, 1, 9, 10, 2, 0, 6, 3, 8, 5]
+  i = 0
+  while i < 11
+    source[i] = order[i]
+    i = i + 1
+  end
+  perm = Slice(Int32).new(32, 0)
+  total = 0_i64
+  t = 0
+  while t < times
+    i = 0
+    while i < 11
+      perm[i] = source[i]
+      i = i + 1
+    end
+    flips_count = 0
+    k = perm[0]
+    while k != 0
+      k2 = (k + 1) >> 1
+      i = 0
+      while i < k2
+        j = k - i
+        tmp = perm[i]
+        perm[i] = perm[j]
+        perm[j] = tmp
+        i = i + 1
+      end
+      flips_count = flips_count + 1
+      k = perm[0]
+    end
+    total = total + flips_count
+    t = t + 1
+  end
+  total
+end
+
+# perms with no bounds checks, to split their cost from the code around them.
+def raw_perms(n : Int32) : Int64
+  one = Slice(Int32).new(32) { |i| i }
+  counts = Slice(Int32).new(32, 0)
+  perm1 = one.to_unsafe
+  count = counts.to_unsafe
+  max_seen = 0
+  perm_count = 0
+  chk = 0
+  r = n
+  while true
+    while r > 1
+      count[r - 1] = r
+      r = r - 1
+    end
+    seen = perm1[0]
+    max_seen = seen if seen > max_seen
+    chk = chk + (perm_count % 2 == 0 ? seen : -seen)
+    while true
+      return chk.to_i64 * 1000 + max_seen if r == n
+      perm0 = perm1[0]
+      i = 0
+      while i < r
+        j = i + 1
+        tmp = perm1[i]
+        perm1[i] = perm1[j]
+        perm1[j] = tmp
+        i = i + 1
+      end
+      perm1[r] = perm0
+      count[r] = count[r] - 1
+      cntr = count[r]
+      break if cntr > 0
+      r = r + 1
+    end
+    perm_count = perm_count + 1
+  end
+  0_i64
+end
+
+def timed(name : String, &block : -> Int64) : Nil
+  t0 = Time.monotonic
+  v = block.call
+  ms = (Time.monotonic - t0).total_seconds * 1000.0
+  puts "#{name} #{ms} #{v}"
+end
+
+timed("full") { full(11) }
+timed("perms") { perms(11) }
+timed("flips") { flips(20_000_000) }
+timed("raw_perms") { raw_perms(11) }
