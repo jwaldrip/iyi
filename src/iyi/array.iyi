@@ -99,7 +99,7 @@ class Array(T)
 
   def <<(value : T) : Array(T)
     grow if @size == @capacity
-    @buffer.array_put(@size, value)
+    @buffer.array_store(@size, value)
     @size = @size + 1
     self
   end
@@ -147,13 +147,10 @@ class Array(T)
   end
 
   def []=(index : Int32, value : T) : T
-    at = index
-    unless index.to_i64.unsafe_to_u64 < @size.to_i64.unsafe_to_u64
-      at = index < 0 ? @size &+ index : index
-      __iyi_index_fail(index, @size) if at < 0 || at >= @size
-    end
+    return @buffer.array_put(index, value) if index.to_i64.unsafe_to_u64 < @size.to_i64.unsafe_to_u64
+    at = index < 0 ? @size &+ index : index
+    __iyi_index_fail(index, @size) if at < 0 || at >= @size
     @buffer.array_put(at, value)
-    value
   end
 
   # `a[1, 2]`: *count* elements from *start*, or as many as there are. A
@@ -170,10 +167,9 @@ class Array(T)
     span ? copy_span(span[0], span[1]) : nil
   end
 
-  # `a[1..2]`, `a[1...-1]`, `a[2..]`, `a[..1]`: either end may be negative,
-  # and an end past the last element stops at it. The start is held to what
-  # `[](start, count)` holds it to, so `[1, 2, 3][3..]` is `[]` and
-  # `[1, 2, 3][4..]` is refused.
+  # `a[1..2]`, `a[1...-1]`, `a[2..]`, `a[..1]`: either end may be negative, and
+  # an end past the last element stops at it. The start is held to what `[](start,
+  # count)` holds it to, so `[1, 2, 3][3..]` is `[]` and `[1, 2, 3][4..]` refused.
   def [](range : Range(B, E)) : Array(T) forall B, E
     span = range_span?(range) || raise "range #{range} out of range for #{@size} elements"
     copy_span(span[0], span[1])
@@ -436,10 +432,10 @@ class Array(T)
         value = @buffer.array_at(index)
         slot = index - 1
         while slot >= start && (yield @buffer.array_at(slot), value) > 0
-          @buffer.array_put(slot + 1, @buffer.array_at(slot))
+          @buffer.array_store(slot + 1, @buffer.array_at(slot))
           slot = slot - 1
         end
-        @buffer.array_put(slot + 1, value)
+        @buffer.array_store(slot + 1, value)
         index = index + 1
       end
       start = finish
@@ -495,7 +491,7 @@ class Array(T)
     keyed.merge_sort { |a, b| compare(a[0], b[0]) }
     index = 0
     while index < @size
-      @buffer.array_put(index, keyed[index][1])
+      @buffer.array_store(index, keyed[index][1])
       index = index + 1
     end
     self
@@ -588,7 +584,7 @@ class Array(T)
       if element == value
         found = element
       else
-        @buffer.array_put(kept, element)
+        @buffer.array_store(kept, element)
         kept = kept + 1
       end
     end
@@ -875,19 +871,19 @@ class Array(T)
       reserve(final)
       at = @size - 1
       while at >= after
-        @buffer.array_put(at + length - count, @buffer.array_at(at))
+        @buffer.array_store(at + length - count, @buffer.array_at(at))
         at = at - 1
       end
     elsif length < count
       at = after
       while at < @size
-        @buffer.array_put(at - count + length, @buffer.array_at(at))
+        @buffer.array_store(at - count + length, @buffer.array_at(at))
         at = at + 1
       end
     end
     at = 0
     while at < length
-      @buffer.array_put(index + at, yield at)
+      @buffer.array_store(index + at, yield at)
       at = at + 1
     end
     unsafe_set_size(final)
@@ -958,7 +954,11 @@ struct Pointer(T)
     (self + offset.to_i64).array_slot
   end
 
-  def array_put(offset : Int32, value : T) : Nil
+  def array_put(offset : Int32, value : T) : T
+    (self + offset.to_i64).array_slot = value
+  end
+
+  def array_store(offset : Int32, value : T) : Nil
     (self + offset.to_i64).array_slot = value
   end
 
