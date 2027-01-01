@@ -32,7 +32,7 @@ pub class InlineBudget
     end
     @used = total
     @large_used = 0
-    @limit = total + total // 2
+    @limit = total * 3
     @round = 0
     @gone = 0
     @calls = Hash(Function, Int32).new
@@ -461,7 +461,7 @@ def call_allowed?(fn : Function, block : Block, home : Int32, loops : SiteLoops,
   # copy's slots are in every one of its frames, and the recursion it ran before would overflow.
   grown = budget.grown?(callee)
   return false if grown && may_recurse?(fn, graph)                                                                                     # loop-site-grown
-  unless match_helper || cost <= 52 || (cost <= 120 && (loops.include?(block, home) || only_calls?(fn))) || (only_site && cost <= 400) # loop-site-limit
+  unless match_helper || cost <= 150 || (cost <= 360 && (loops.include?(block, home) || only_calls?(fn))) || (only_site && cost <= 1200) # loop-site-limit
     handed = handed_fields(call)
     # A struct by value is stored and loaded a field at a time at each call, in a loop or not: a callee over the usual size by
     # no more than that many is copied, as the modular add takes the subtraction it hands two numbers of six words.
@@ -475,7 +475,7 @@ def call_allowed?(fn : Function, block : Block, home : Int32, loops : SiteLoops,
   # Removing the call and adding the entry branch cancel; cloning preserves
   # the body's instruction count, plus a result phi for non-void calls.
   growth = instruction_count(callee) + (call.type.void? ? 0 : 1)
-  return false if instruction_count(fn) + growth > 3000
+  return false if instruction_count(fn) + growth > 12000
   # Less than the call it replaces is no growth, wherever the budget stands: the functions looked at last are those that call the others.
   # What only a raise runs costs little and is copied all the same, so the copy is to be short too.
   return true if cost < 10 && growth <= 24 # inline-as-the-call
