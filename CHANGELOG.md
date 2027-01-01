@@ -95,6 +95,9 @@ repaired (see Fixed).
   places where a function fails the same check are one, and a long literal of
   numbers is copied from a constant. On Windows kilim's `bench/core` is 16%
   smaller and iyi-metric 22% smaller than without these.
+- **Reversing and translating ASCII text is faster:** `String#reverse` copies an
+  ASCII byte without looking back for the character it ends, and `tr` with two
+  ASCII sets reads each byte through a table of bytes.
 - **Faster library**: `to_s` of integers, comparing, copying and trimming
   strings, `StaticArray`, `Hash#dup` (@jwaldrip), and a collector that asks for
   fewer helper threads.
