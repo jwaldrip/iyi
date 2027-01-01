@@ -137,6 +137,9 @@ repaired (see Fixed).
   63% smaller in iyi-metric.
   A program carries the class names a failed `.as` can print, those its source
   types allow, and no longer every type's.
+  On x86-64 a call that never returns is followed by a `ud2` only where its
+  function has nothing after it: iyi-metric's and kilim `bench/core`'s code is
+  each about 6 KB smaller.
 - **A `--release` build runs the last part of the optimizer on the code
   generator's threads** (#476, @jwaldrip). The passes after escape analysis run
   on a copy of each function where its code is made, and a rebuild takes an
