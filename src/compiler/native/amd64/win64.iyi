@@ -24,6 +24,12 @@ module compiler/native/amd64/win64
 # the frame is a multiple of 16; an odd number takes 8 more. rsp does not move after the prologue, so the unwind
 # description states no frame register: rbp is only the base the selector reads incoming arguments from.
 #
+# A function without funclets that reads no incoming stack argument keeps no frame record (MFunction#no_frame_record):
+# there is no `push rbp`, `lea rbp` or `pop rbp`, and rbp is the last of its callee-saved registers. The return address
+# and an odd number of pushes then leave rsp on a boundary, so an even number takes 8 more where anything needs it; its
+# unwind codes stop at the prologue's last instruction (FrameInfo#prologue_insts), and a debugger finds its variables
+# from rsp (S_FRAMEPROC).
+#
 # The epilogue is what the unwinder recognises as one: the xmm restores (before it), then `add rsp, frame_size`,
 # the pops in reverse order, `pop rbp` and `ret`.
 #
