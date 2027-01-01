@@ -1,0 +1,52 @@
+; iyi-ir 1
+source_filename = "peel"
+target triple = "x86_64-unknown-linux-gnu"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+
+; The first three turns each take a field of their own and later ones an element, as a window's layers do: the three turns
+; stand in front of the loop with no question about the counter left in them, and the loop goes on from the fourth. The
+; counter the loop stopped at is read behind it.
+define external i32 @layers(ptr %ui, ptr %more, i32 %n) {
+entry:
+  br label %head
+head:
+  %i = phi i32 [ 0, label %entry ], [ %i1, label %on ]
+  %going = icmp slt i32 %i, %n
+  br i1 %going, label %first, label %none
+first:
+  %a = icmp eq i32 %i, 0
+  br i1 %a, label %root, label %second
+root:
+  br label %took
+second:
+  %b = icmp eq i32 %i, 1
+  br i1 %b, label %toast, label %third
+toast:
+  %pt = getelementptr inbounds ptr, ptr %ui, i64 1
+  br label %took
+third:
+  %c = icmp ne i32 %i, 2
+  br i1 %c, label %rest, label %overlay
+overlay:
+  %po = getelementptr inbounds ptr, ptr %ui, i64 2
+  br label %took
+rest:
+  %less = sub nsw i32 %i, 3
+  %wide = sext i32 %less to i64
+  %pm = getelementptr inbounds ptr, ptr %more, i64 %wide
+  br label %took
+took:
+  %at = phi ptr [ %ui, label %root ], [ %pt, label %toast ], [ %po, label %overlay ], [ %pm, label %rest ]
+  %w = load ptr, ptr %at, align 8
+  %flag = load i8, ptr %w, align 1
+  %set = icmp ne i8 %flag, 0
+  br i1 %set, label %found, label %on
+on:
+  %i1 = add nsw i32 %i, 1
+  br label %head
+found:
+  ret i32 %i
+none:
+  %last = add i32 %i, 100
+  ret i32 %last
+}

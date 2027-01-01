@@ -150,6 +150,11 @@ repaired (see Fixed).
   and kilim's `bench/core` 61 KB smaller (5%). An address a fixed distance into a
   global, as a string literal's bytes are, is one instruction, for another 12 KB
   and 19 KB (2%).
+- **`--release` peels a loop's first turns** where its counter is compared with
+  them: in `(3 + modals.size).times do |i|` with `case i when 0 ... when 2 ... else`,
+  the three turns stand in front of the loop with their questions answered, as
+  LLVM did. kilim asks its windows that way whether anything needs styles or
+  layout, on every event.
 - **Reversing and translating ASCII text is faster:** `String#reverse` copies an
   ASCII byte without looking back for the character it ends, and `tr` with two
   ASCII sets reads each byte through a table of bytes.

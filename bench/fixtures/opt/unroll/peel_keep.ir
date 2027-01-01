@@ -1,0 +1,80 @@
+; iyi-ir 1
+source_filename = "peel_keep"
+target triple = "x86_64-unknown-linux-gnu"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+
+; One of the first numbers is asked about, no more.
+define external void @one(ptr %a, i32 %n) {
+entry:
+  br label %head
+head:
+  %i = phi i32 [ 0, label %entry ], [ %i1, label %on ]
+  %going = icmp slt i32 %i, %n
+  br i1 %going, label %turn, label %end
+turn:
+  %first = icmp eq i32 %i, 0
+  br i1 %first, label %mark, label %on
+mark:
+  store i8 1, ptr %a, align 1
+  br label %on
+on:
+  %wide = sext i32 %i to i64
+  %p = getelementptr inbounds i8, ptr %a, i64 %wide
+  store i8 0, ptr %p, align 1
+  %i1 = add nsw i32 %i, 1
+  br label %head
+end:
+  ret void
+}
+
+; Numbers too far in to peel up to.
+define external void @far(ptr %a, i32 %n) {
+entry:
+  br label %head
+head:
+  %i = phi i32 [ 0, label %entry ], [ %i1, label %on ]
+  %going = icmp slt i32 %i, %n
+  br i1 %going, label %turn, label %end
+turn:
+  %fifth = icmp eq i32 %i, 5
+  %sixth = icmp eq i32 %i, 6
+  %either = or i1 %fifth, %sixth
+  br i1 %either, label %mark, label %on
+mark:
+  store i8 1, ptr %a, align 1
+  br label %on
+on:
+  %wide = sext i32 %i to i64
+  %p = getelementptr inbounds i8, ptr %a, i64 %wide
+  store i8 0, ptr %p, align 1
+  %i1 = add nsw i32 %i, 1
+  br label %head
+end:
+  ret void
+}
+
+; No counter that goes one at a time: by two, the turn's number does not settle which question is yes.
+define external void @by_two(ptr %a, i32 %n) {
+entry:
+  br label %head
+head:
+  %i = phi i32 [ 0, label %entry ], [ %i1, label %on ]
+  %going = icmp slt i32 %i, %n
+  br i1 %going, label %turn, label %end
+turn:
+  %first = icmp eq i32 %i, 0
+  %second = icmp eq i32 %i, 2
+  %either = or i1 %first, %second
+  br i1 %either, label %mark, label %on
+mark:
+  store i8 1, ptr %a, align 1
+  br label %on
+on:
+  %wide = sext i32 %i to i64
+  %p = getelementptr inbounds i8, ptr %a, i64 %wide
+  store i8 0, ptr %p, align 1
+  %i1 = add nsw i32 %i, 2
+  br label %head
+end:
+  ret void
+}

@@ -1,7 +1,7 @@
 module compiler/ir/opt/unroll
 
 import compiler/ir/values::{Value}
-import compiler/ir/inst::{Op, Inst, Block, IntrinsicAux, GepAux, MemAux}
+import compiler/ir/inst::{Op, Inst, Block, IntrinsicAux, GepAux, MemAux, IntPredicate}
 import compiler/ir/function::{Function}
 import compiler/ir/module::{Module}
 import compiler/ir/intrinsics::{IntrinsicId}
@@ -26,12 +26,19 @@ import compiler/ir/opt/mem2reg::{run_mem2reg}
 # not matter, for a value the head takes from the end is the same on every way there.
 #
 # The innermost loop goes first, and one around it that has no loop left in it then has its turn.
+#
+# A loop no number ends has its first turns peeled off where its counter, from a small number, is compared with two or more of the
+# numbers of those turns: `(3 + more.size).times do |i|` with `case i when 0 ... when 1 ... else` asks three questions every turn
+# whose answers the turn's number settles. The peeled turns stand in front of the loop with their tests, which fold; the loop goes
+# on from where they leave it.
 
 # The most turns, and the most instructions the turns may come to: those that are left when the counter is a number.
 TURNS_MOST =  32
 SIZE_MOST  = 300
-# The loops written out in one function.
+# The loops written out or peeled in one function.
 LOOPS_MOST = 24
+# The most turns peeled off one loop; what they come to is held to SIZE_MOST as well.
+PEEL_MOST = 4
 
 class Unroll
   def initialize(@mod : Module, @fn : Function)
@@ -57,7 +64,15 @@ class Unroll
       entry = entry_of(header)
       next if entry < 0 || !blocks_of?(header, latch)
       turns = turns_of(header, latch, entry)
-      next if turns < 0
+      if turns < 0
+        turns = peels_of(header, latch, entry)
+        next if turns == 0
+        blocks = in_order(header)
+        next if blocks.sum { |b| @cfg.block(b).insts.size } * turns > SIZE_MOST # peel-size
+        next unless read_outside
+        peel(header, latch, entry, blocks, turns)
+        return true
+      end
       blocks = in_order(header)
       next if size_of(header, latch, entry, blocks) * (turns + 1) > SIZE_MOST # unroll-size
       next unless read_outside
@@ -65,6 +80,95 @@ class Unroll
       return true
     end
     false
+  end
+
+  # How many turns to peel off a loop's head: up to the last of the first numbers a counter from a small number is compared
+  # with, when there are two or more of them. 0 when there are none to peel.
+  def peels_of(header : Int32, latch : Int32, entry : Int32) : Int32
+    @cfg.block(header).insts.each do |phi|
+      break unless phi.op == Op::Phi
+      start = int_value(incoming(phi, entry))
+      next if start.nil? || start.as(Int64) < 0_i64 || start.as(Int64) >= PEEL_MOST.to_i64
+      now = Hash(Value, Value).new
+      now[phi] = incoming(phi, entry)
+      step = reckoned(incoming(phi, latch), now)
+      next if step.nil? || int_value(step.as(Value)) != start.as(Int64) + 1_i64 # peel-counter
+      seen = 0
+      last = -1
+      @marked.each do |b|
+        @cfg.block(b).insts.each do |inst|
+          k = compared_with(inst, phi)
+          next if k < start.as(Int64)
+          seen = seen | (1 << k)
+          last = k if k > last
+        end
+      end
+      return last - start.as(Int64).to_i32 + 1 if seen & (seen &- 1) != 0 # peel-chain
+    end
+    0
+  end
+
+  # The number under PEEL_MOST an `==` or `!=` compares the counter with, or -1.
+  def compared_with(inst : Inst, counter : Inst) : Int32
+    return -1 unless inst.op == Op::ICmp && (inst.aux_int == IntPredicate::EQ.value.to_i64 || inst.aux_int == IntPredicate::NE.value.to_i64)
+    side = 0
+    while side < 2
+      read = inst.args[side]
+      while read.is_a?(Inst) && (read.as(Inst).op == Op::Trunc || read.as(Inst).op == Op::SExt || read.as(Inst).op == Op::ZExt)
+        read = read.as(Inst).args[0]
+      end
+      if read == counter
+        if k = int_value(inst.args[1 - side])
+          return k.to_i32 if k >= 0_i64 && k < PEEL_MOST.to_i64
+        end
+      end
+      side = side + 1
+    end
+    -1
+  end
+
+  # Copies the loop's first `peels` turns in front of it. Each keeps its tests, which its number settles, and goes on to the
+  # next; the last goes on to the loop, whose head takes from it what it took from the entry.
+  def peel(header : Int32, latch : Int32, entry : Int32, blocks : Array(Int32), peels : Int32) : Nil
+    ahead = @cfg.block(entry)
+    head = @cfg.block(header)
+    phis = head.insts.take_while { |inst| inst.op == Op::Phi }
+    heads = Array(Block).new(peels) { @fn.append_basic_block("peel") }
+    values = Hash(Value, Value).new
+    last = ahead
+    turn = 0
+    while turn < peels
+      now = Hash(Value, Value).new
+      phis.each { |phi| now[phi] = turn == 0 ? incoming(phi, entry) : (values[incoming(phi, latch)]? || incoming(phi, latch)) }
+      values = now
+      copies = Hash(Int32, Block).new
+      copies[header] = heads[turn]
+      blocks.each { |b| copies[b] = @fn.append_basic_block("peel") if b != header }
+      following = turn + 1 < peels ? heads[turn + 1] : head
+      blocks.each { |b| copy_block(b, header, copies, values, following, true) }
+      last = copies[latch]
+      turn = turn + 1
+    end
+    phis.each do |phi|
+      back = incoming(phi, latch)
+      at = phi.targets.index(ahead).as(Int32)
+      phi.move_incoming(ahead, last)
+      phi.args[at] = values[back]? || back # peel-entry
+    end
+    term = ahead.terminator
+    term.targets.each_with_index { |target, k| term.targets[k] = heads[0] if target == head }
+    keep_originals
+    settle
+  end
+
+  # The loop's own values that are read behind it go into their slots too.
+  def keep_originals : Nil
+    @slots.each do |original, slot|
+      inst = original.as(Inst)
+      block = @cfg.block(@places[inst])
+      at = inst.op == Op::Phi ? block.insts.take_while { |i| i.op == Op::Phi }.size : block.insts.index(inst).as(Int32) + 1
+      block.insts.insert(at, new_inst(Op::Store, @mod.types.void, [original, slot] of Value, 0_i64, MemAux.plain)) # peel-originals
+    end
   end
 
   # The one block that leads back to a header, or -1.
@@ -312,11 +416,16 @@ class Unroll
       copies = Hash(Int32, Block).new
       copies[header] = heads[turn]
       blocks.each { |b| copies[b] = @fn.append_basic_block("turn") if b != header } if turn < turns
-      blocks.each { |b| copy_block(b, header, copies, values, turn < turns ? heads[turn + 1] : nil) if copies.has_key?(b) }
+      blocks.each { |b| copy_block(b, header, copies, values, turn < turns ? heads[turn + 1] : nil, false) if copies.has_key?(b) }
       turn = turn + 1
     end
     term = ahead.terminator
     term.targets.each_with_index { |target, k| term.targets[k] = heads[0] if target == head }
+    settle
+  end
+
+  # The blocks that are left unreached go, and the slots become values again.
+  def settle : Nil
     @fn.relink
     KeptTables.forget(@fn)
     run_cfg_simplify(@mod, @fn)
@@ -326,7 +435,8 @@ class Unroll
   end
 
   # A block of the loop as it is in one turn. `following` is the head of the next, nil in the last, which goes no further than the test.
-  def copy_block(b : Int32, header : Int32, copies : Hash(Int32, Block), values : Hash(Value, Value), following : Block?) : Nil
+  # A peeled turn keeps the head's test, and its way out.
+  def copy_block(b : Int32, header : Int32, copies : Hash(Int32, Block), values : Hash(Value, Value), following : Block?, peeled : Bool) : Nil
     from = @cfg.block(b)
     into = copies[b]
     term = from.terminator
@@ -358,7 +468,8 @@ class Unroll
       keep(into, inst, values)
     end
     waiting.each { |phi| keep(into, phi, values) }
-    if b == header
+    decided = b == header && !peeled
+    if decided
       side = inside?(term.targets[0]) == !following.nil? ? 0 : 1 # unroll-side
       targets = [term.targets[side]]
     else
@@ -383,7 +494,7 @@ class Unroll
         target
       end
     end
-    made = Inst.new(b == header ? Op::Br : term.op, term.type, b == header ? nil : term.args.map { |arg| (values[arg]? || arg).as(Value) }, 0_i64, nil, aims, b == header ? nil : term.stored_cases, "")
+    made = Inst.new(decided ? Op::Br : term.op, term.type, decided ? nil : term.args.map { |arg| (values[arg]? || arg).as(Value) }, 0_i64, nil, aims, decided ? nil : term.stored_cases, "")
     made.loc = term.loc
     into.insts << made
   end

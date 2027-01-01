@@ -1,0 +1,129 @@
+; iyi-ir 1
+source_filename = "peel"
+target triple = "x86_64-unknown-linux-gnu"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+define external i32 @layers(ptr %ui, ptr %more, i32 %n) {
+entry:
+  %0 = icmp slt i32 0, %n
+  br i1 %0, label %peel3, label %none
+head:
+  %i = phi i32 [ 3, label %peel29 ], [ %i1, label %on ]
+  %going = icmp slt i32 %i, %n
+  br i1 %going, label %first, label %none
+first:
+  %a = icmp eq i32 %i, 0
+  br i1 %a, label %root, label %second
+root:
+  br label %took
+second:
+  %b = icmp eq i32 %i, 1
+  br i1 %b, label %toast, label %third
+toast:
+  %pt = getelementptr inbounds ptr, ptr %ui, i64 1
+  br label %took
+third:
+  %c = icmp ne i32 %i, 2
+  br i1 %c, label %rest, label %overlay
+overlay:
+  %po = getelementptr inbounds ptr, ptr %ui, i64 2
+  br label %took
+rest:
+  %less = sub nsw i32 %i, 3
+  %wide = sext i32 %less to i64
+  %pm = getelementptr inbounds ptr, ptr %more, i64 %wide
+  br label %took
+took:
+  %at = phi ptr [ %ui, label %root ], [ %pt, label %toast ], [ %po, label %overlay ], [ %pm, label %rest ]
+  %w = load ptr, ptr %at, align 8
+  %flag = load i8, ptr %w, align 1
+  %set = icmp ne i8 %flag, 0
+  br i1 %set, label %found, label %on
+on:
+  %i1 = add nsw i32 %i, 1
+  br label %head
+found:
+  %1 = phi i32 [ 0, label %peel10 ], [ 1, label %peel19 ], [ 2, label %peel28 ], [ %i, label %took ]
+  ret i32 %1
+none:
+  %2 = phi i32 [ 0, label %entry ], [ 1, label %peel11 ], [ 2, label %peel20 ], [ %i, label %head ]
+  %last = add i32 %2, 100
+  ret i32 %last
+peel3:
+  br i1 true, label %peel9, label %peel4
+peel4:
+  br i1 false, label %peel8, label %peel5
+peel5:
+  br i1 true, label %peel7, label %peel6
+peel6:
+  %3 = getelementptr inbounds ptr, ptr %ui, i64 2
+  br label %peel10
+peel7:
+  %4 = getelementptr inbounds ptr, ptr %more, i64 -3
+  br label %peel10
+peel8:
+  %5 = getelementptr inbounds ptr, ptr %ui, i64 1
+  br label %peel10
+peel9:
+  br label %peel10
+peel10:
+  %6 = phi ptr [ %ui, label %peel9 ], [ %5, label %peel8 ], [ %3, label %peel6 ], [ %4, label %peel7 ]
+  %7 = load ptr, ptr %6, align 8
+  %8 = load i8, ptr %7, align 1
+  %9 = icmp ne i8 %8, 0
+  br i1 %9, label %found, label %peel11
+peel11:
+  %10 = icmp slt i32 1, %n
+  br i1 %10, label %peel12, label %none
+peel12:
+  br i1 false, label %peel18, label %peel13
+peel13:
+  br i1 true, label %peel17, label %peel14
+peel14:
+  br i1 true, label %peel16, label %peel15
+peel15:
+  %11 = getelementptr inbounds ptr, ptr %ui, i64 2
+  br label %peel19
+peel16:
+  %12 = getelementptr inbounds ptr, ptr %more, i64 -2
+  br label %peel19
+peel17:
+  %13 = getelementptr inbounds ptr, ptr %ui, i64 1
+  br label %peel19
+peel18:
+  br label %peel19
+peel19:
+  %14 = phi ptr [ %ui, label %peel18 ], [ %13, label %peel17 ], [ %11, label %peel15 ], [ %12, label %peel16 ]
+  %15 = load ptr, ptr %14, align 8
+  %16 = load i8, ptr %15, align 1
+  %17 = icmp ne i8 %16, 0
+  br i1 %17, label %found, label %peel20
+peel20:
+  %18 = icmp slt i32 2, %n
+  br i1 %18, label %peel21, label %none
+peel21:
+  br i1 false, label %peel27, label %peel22
+peel22:
+  br i1 false, label %peel26, label %peel23
+peel23:
+  br i1 false, label %peel25, label %peel24
+peel24:
+  %19 = getelementptr inbounds ptr, ptr %ui, i64 2
+  br label %peel28
+peel25:
+  %20 = getelementptr inbounds ptr, ptr %more, i64 -1
+  br label %peel28
+peel26:
+  %21 = getelementptr inbounds ptr, ptr %ui, i64 1
+  br label %peel28
+peel27:
+  br label %peel28
+peel28:
+  %22 = phi ptr [ %ui, label %peel27 ], [ %21, label %peel26 ], [ %19, label %peel24 ], [ %20, label %peel25 ]
+  %23 = load ptr, ptr %22, align 8
+  %24 = load i8, ptr %23, align 1
+  %25 = icmp ne i8 %24, 0
+  br i1 %25, label %found, label %peel29
+peel29:
+  br label %head
+}
+

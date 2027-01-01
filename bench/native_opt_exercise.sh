@@ -1782,6 +1782,26 @@ prove_mutation 'UN7: a sum that begins with a number is one' src/compiler/ir/opt
   '      going_on = counters # unroll-counters' \
   -- mutation_check UN7 unroll few_keep || fail 'UN7 was not caught'
 mutation_result UN7
+prove_mutation 'PE1: a loop is peeled for one question' src/compiler/ir/opt/unroll.iyi \
+  '      return last - start.as(Int64).to_i32 + 1 if seen & (seen &- 1) != 0 # peel-chain' \
+  '      return last - start.as(Int64).to_i32 + 1 if seen != 0 # peel-chain' \
+  -- mutation_check PE1 unroll peel_keep || fail 'PE1 was not caught'
+mutation_result PE1
+prove_mutation 'PE2: a counter of any step is one' src/compiler/ir/opt/unroll.iyi \
+  '      next if step.nil? || int_value(step.as(Value)) != start.as(Int64) + 1_i64 # peel-counter' \
+  '      next if step.nil? # peel-counter' \
+  -- mutation_check PE2 unroll peel_keep || fail 'PE2 was not caught'
+mutation_result PE2
+prove_mutation 'PE3: the loop starts over behind the turns peeled' src/compiler/ir/opt/unroll.iyi \
+  '      phi.args[at] = values[back]? || back # peel-entry' \
+  '      # peel-entry' \
+  -- mutation_check PE3 unroll peel || fail 'PE3 was not caught'
+mutation_result PE3
+prove_mutation 'PE4: what is read behind the loop is kept from its peeled turns alone' src/compiler/ir/opt/unroll.iyi \
+  '      block.insts.insert(at, new_inst(Op::Store, @mod.types.void, [original, slot] of Value, 0_i64, MemAux.plain)) # peel-originals' \
+  '      # peel-originals' \
+  -- mutation_check PE4 unroll peel || fail 'PE4 was not caught'
+mutation_result PE4
 prove_mutation 'RE1: a call leaves what was read' src/compiler/ir/opt/reload.iyi \
   '    writes_memory?(inst) || opaque?(inst) ? 2 : 0 # reload-calls' \
   '    0 # reload-calls' \
