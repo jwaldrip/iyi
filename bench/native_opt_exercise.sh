@@ -664,8 +664,8 @@ for file in "$FIXTURES/prove/"*.ir; do
   fixture_stats prove "$file"
 done
 # R5 (range proof): each rule's changed and keep fixture, pinned by name. The loop above also runs them.
-for name in induction_start induction_start_negative srem_urem nsw_add repeat_flag repeat_cmp range_arith extended_pair full_array extended_number shifted byte_run; do fixture_check prove "$name" changed; done
-for name in extended_pair_keep full_array_keep srem_keep sdiv_divisor_keep nsw_keep leaf_unchecked_keep wrap_add_keep trunc_unknown_div_keep entry_checked_keep induction_min_step_keep extended_number_keep shifted_keep byte_run_keep; do fixture_check prove "$name" keep; done
+for name in induction_start induction_start_negative srem_urem nsw_add repeat_flag repeat_cmp range_arith extended_pair full_array extended_number shifted byte_run or_range; do fixture_check prove "$name" changed; done
+for name in extended_pair_keep full_array_keep srem_keep sdiv_divisor_keep nsw_keep leaf_unchecked_keep wrap_add_keep trunc_unknown_div_keep entry_checked_keep induction_min_step_keep extended_number_keep shifted_keep byte_run_keep or_range_keep; do fixture_check prove "$name" keep; done
 
 echo '== 2b-rt. range proof: runtime negatives, hosted and native at release'
 case "$HOST_ID" in
@@ -2722,6 +2722,21 @@ prove_mutation 'CF1: a place in a constant is taken for its first part' src/comp
   'if left >= at # simplify-field-holds' \
   -- mutation_check CF1 simplify constant_field || fail 'CF1 was not caught'
 mutation_result CF1
+prove_mutation 'OR1: an or of a value that may be below zero has a range' src/compiler/ir/opt/prove.iyi \
+  'return nil unless bits > 1 && a.lo >= 0_i64 && b.lo >= 0_i64 && a.lo <= a.hi && b.lo <= b.hi # prove-or-sign' \
+  'return nil unless bits > 1 && a.lo <= a.hi && b.lo <= b.hi # prove-or-sign' \
+  -- mutation_check OR1 prove or_range_keep || fail 'OR1 was not caught'
+mutation_result OR1
+prove_mutation 'OR2: an or sets no bit the larger operand does not reach' src/compiler/ir/opt/prove.iyi \
+  'most = most | (most >> places) # prove-or-bits' \
+  'nil # prove-or-bits' \
+  -- mutation_check OR2 prove or_range_keep || fail 'OR2 was not caught'
+mutation_result OR2
+prove_mutation 'OR3: a shift down of a value below zero is its range divided' src/compiler/ir/opt/prove.iyi \
+  'return nil unless from.lo >= 0_i64 && from.lo <= from.hi # prove-shift-sign' \
+  'return nil unless from.lo <= from.hi # prove-shift-sign' \
+  -- mutation_check OR3 prove or_range_keep || fail 'OR3 was not caught'
+mutation_result OR3
 prove_mutation 'IFCONV: the bypass takes the step too' src/compiler/ir/opt/ifconv.iyi \
   '  calc.args[1] = step # mutation ifconv-unconditional: the step is the condition' \
   '  nil # mutation ifconv-unconditional: the step is the condition' \

@@ -678,6 +678,9 @@ class Prover
       bound = a.hi if a.lo >= 0_i64 && a.hi < bound
       bound = b.hi if b.lo >= 0_i64 && b.hi < bound
       return Interval.new(0_i64, bound) if a.lo >= 0_i64 || b.lo >= 0_i64
+    elsif inst.op == Op::Or
+      return nil if indeterminate?(inst.args[0]) || indeterminate?(inst.args[1])
+      return or_range(inst.type.bits, base(inst.args[0]), base(inst.args[1]))
     elsif inst.op == Op::Shl || inst.op == Op::LShr
       return shifted_range(inst, hi)
     elsif inst.op == Op::URem
@@ -742,6 +745,19 @@ class Prover
     left = inst.type.bits - places
     return nil if left > 62
     Interval.new(0_i64, (1_i64 << left) - 1_i64)
+  end
+
+  # An `or` of two values not below zero sets no bit above the highest of the larger, and is below neither. A value that may be
+  # below zero, and a truth's one bit, bound nothing.
+  def or_range(bits : Int32, a : Interval, b : Interval) : Interval?
+    return nil unless bits > 1 && a.lo >= 0_i64 && b.lo >= 0_i64 && a.lo <= a.hi && b.lo <= b.hi # prove-or-sign
+    most = a.hi > b.hi ? a.hi : b.hi
+    places = 1
+    while places < 64
+      most = most | (most >> places) # prove-or-bits
+      places = places * 2
+    end
+    Interval.new(a.lo > b.lo ? a.lo : b.lo, most)
   end
 
   # The exact range of a + b, a - b, or a * b, when no Int64 intermediate can wrap. Nil when an operand is unknown.
@@ -943,9 +959,21 @@ class Prover
     return range_at(inst.args[0], depth + 1) if inst.op == Op::SExt && supported?(inst.args[0])
     op = inst.op
     args = inst.args
+    # A test on an operand bounds what is made of it: the bytes a code point is written as, and a small size's class.
+    if op == Op::Or && supported?(inst) && !indeterminate?(args[0]) && !indeterminate?(args[1])
+      return or_range(inst.type.bits, range_at(args[0], depth + 1), range_at(args[1], depth + 1))
+    end
+    if (op == Op::LShr || op == Op::AShr) && supported?(inst) && !indeterminate?(args[0])
+      by = int_value(args[1])
+      return nil if by.nil? || by < 1_i64 || by >= inst.type.bits
+      from = range_at(args[0], depth + 1)
+      return nil unless from.lo >= 0_i64 && from.lo <= from.hi # prove-shift-sign
+      return Interval.new(from.lo >> by.to_i32, from.hi >> by.to_i32)
+    end
     if op == Op::ExtractValue && inst.aux_int == 0_i64 && args[0].is_a?(Inst) && args[0].as(Inst).op == Op::Intrinsic && args[0].as(Inst).aux.is_a?(IntrinsicAux)
       id = args[0].as(Inst).aux.as(IntrinsicAux).id
-      op = id == IntrinsicId::SAddOverflow ? Op::Add : (id == IntrinsicId::SSubOverflow ? Op::Sub : op)
+      # The first of a pair is the wrapping sum or difference, asked without signs as with them.
+      op = id == IntrinsicId::SAddOverflow || id == IntrinsicId::UAddOverflow ? Op::Add : (id == IntrinsicId::SSubOverflow || id == IntrinsicId::USubOverflow ? Op::Sub : op)
       args = args[0].as(Inst).args
     end
     return nil unless (op == Op::Add || op == Op::Sub) && args.size == 2 && supported?(args[0])
