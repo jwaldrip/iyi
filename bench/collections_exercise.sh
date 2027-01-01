@@ -468,7 +468,7 @@ prove_fails "a span set from itself is read as it moves" self_splice array.iyi \
 
 prove_fails "a shorter span leaves the gap" open_gap array.iyi \
   "array: a span set to one value" \
-  's/^        @buffer\.array_put(at - count + length, @buffer\.array_at(at))$/        @buffer.array_put(at - count + length, @buffer.array_at(at - count + length))/'
+  's/^        @buffer\.array_store(at - count + length, @buffer\.array_at(at))$/        @buffer.array_store(at - count + length, @buffer.array_at(at - count + length))/'
 
 prove_fails "truncate keeps the front" truncate_front array.iyi \
   "array: truncate keeps the span" \
