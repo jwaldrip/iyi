@@ -254,10 +254,26 @@ def first_of(list : Array(Int32), n : Int32) : Array(Int32)
   acc
 end
 
-# Rebuild a spilled rematerializable constant instead of loading a frame slot.
+# Rebuild a spilled rematerializable value instead of loading a frame slot: a constant is moved in again, an argument
+# the caller left on the stack is read from there again.
 def remat_inst(fn : MFunction, reg : Int32, v : Int32) : MInst
+  from = fn.vreg_arrival
+  load = from.nil? ? nil : from[v]
+  return arrival_load(load, reg) unless load.nil?
   m = new_literal(fn.isa, fn.vreg_remat[v])
   m.defs << Operand.new(OperandKind::Physical, reg)
+  m
+end
+
+# The selector's load of a stack argument, into `reg`.
+def arrival_load(load : MInst, reg : Int32) : MInst
+  m = MInst.new(load.opcode)
+  m.size = load.size
+  m.fp = load.fp
+  m.signed = load.signed
+  m.imm = load.imm
+  m.defs << Operand.new(OperandKind::Physical, reg)
+  m.uses << load.uses[0]
   m
 end
 
@@ -322,7 +338,7 @@ end
 # from one block before it alone.
 pub def rewrite_spills(fn : MFunction) : Nil
   fn.spill_count = spill_scratch_count(fn) if fn.spill_count < 0
-  from = fn.eh.nil? && fn.vreg_slot.any? { |slot| slot >= 0 } ? sole_predecessors(fn) : int_row(fn.blocks.size, -1)
+  from = fn.eh.nil? && (!fn.vreg_arrival.nil? || fn.vreg_slot.any? { |slot| slot >= 0 }) ? sole_predecessors(fn) : int_row(fn.blocks.size, -1)
   held = [] of Array(Int32)
   regs = regs_of(fn)
   scratch = first_of(regs.scratch_gprs.to_a, fn.spill_count)
@@ -2389,9 +2405,8 @@ class LinearScan
   end
 
   # Writes the saves and reloads of the values that live in caller-saved registers across calls: each is stored to its
-  # slot just before the call and loaded back just after it; one written through (write_through) is stored behind each
-  # write instead. The walk is backward from the live-out rows, as measure_crossing's: what a call crosses is what is
-  # live after it, less what it defines itself.
+  # slot ahead of a call and loaded back just after it; one written through (write_through) is stored behind each
+  # write instead. A save whose slot already holds the value is left out (CallSaves).
   def insert_call_saves : Nil
     savers = [] of Int32
     v = 0
@@ -2400,68 +2415,9 @@ class LinearScan
       v = v + 1
     end
     return if savers.empty?
-    b = 0
-    while b < @fn.blocks.size
-      block = @fn.blocks[b]
-      live = @live_out[b].dup
-      insts = block.insts
-      saved = [] of Int32
-      starts = [] of Int32
-      calls = [] of Int32
-      written = false
-      i = insts.size - 1
-      while i >= 0
-        inst = insts[i]
-        inst.defs.each do |op|
-          next unless op.kind == OperandKind::Virtual
-          bit_clear(live, op.reg)
-          written = true if @through[op.reg]
-        end
-        if inst.call
-          first = saved.size
-          savers.each { |s| saved << s if bit?(live, s) }
-          if saved.size > first
-            calls << i
-            starts << first
-          end
-        end
-        inst.uses.each do |op|
-          bit_set(live, op.reg) if op.kind == OperandKind::Virtual
-        end
-        i = i - 1
-      end
-      if written || !calls.empty?
-        rebuilt = Array(MInst).new(insts.size + 2 * saved.size)
-        k = 0
-        while k < insts.size
-          # The calls were met last to first, so the next one is the list's last.
-          if !calls.empty? && calls.last == k # call-saves-of-this-call
-            calls.pop
-            first = starts.pop
-            j = first
-            while j < saved.size
-              rebuilt << slot_access(@fn, false, @homes[saved[j]], saved[j]) unless @through[saved[j]]
-              j = j + 1
-            end
-            rebuilt << insts[k]
-            j = first
-            while j < saved.size
-              rebuilt << slot_access(@fn, true, @homes[saved[j]], saved[j])
-              j = j + 1
-            end
-            saved.truncate(0, first)
-          else
-            rebuilt << insts[k]
-          end
-          insts[k].defs.each do |op|
-            rebuilt << slot_access(@fn, false, @homes[op.reg], op.reg) if op.kind == OperandKind::Virtual && @through[op.reg] # through-store
-          end
-          k = k + 1
-        end
-        block.insts = rebuilt
-      end
-      b = b + 1
-    end
+    saves = CallSaves.new(self, savers)
+    saves.note_current
+    saves.write
     nil
   end
 
@@ -2502,8 +2458,49 @@ class LinearScan
     slots
   end
 
+  # A spilled value that one load of a stack argument alone writes is read from the caller's slot again where it is read:
+  # the caller's area holds it for as long as the function runs, so it needs no slot and no store of its own. A value
+  # written anywhere else (a copy merged into it, a set-aside reload) keeps its slot.
+  def keep_arrivals : Nil
+    loads = @fn.arrival_loads
+    return if loads.nil? || !@fn.eh.nil? # arrival-no-funclet
+    from = Array(MInst?).new(0, nil)
+    loads.each do |load|
+      next unless load.defs.size == 1 && load.uses.size == 1 && load.uses[0].kind == OperandKind::Physical
+      to = load.defs[0]
+      next unless to.kind == OperandKind::Virtual && @homes[to.reg] < 0 && live?(to.reg) && !@fn.vreg_rematerializable[to.reg]
+      from = Array(MInst?).new(@vcount, nil) if from.empty?
+      from[to.reg] = load
+    end
+    return if from.empty?
+    written = bool_row(@vcount)
+    @fn.blocks.each do |block|
+      block.insts.each do |inst|
+        inst.defs.each do |op|
+          next unless op.kind == OperandKind::Virtual
+          load = from[op.reg]
+          next if load.nil?
+          if inst.object_id == load.object_id
+            written[op.reg] = true
+          else
+            from[op.reg] = nil # arrival-written-once
+          end
+        end
+      end
+    end
+    v = 0
+    while v < @vcount
+      from[v] = nil unless written[v]
+      @fn.vreg_rematerializable[v] = true unless from[v].nil?
+      v = v + 1
+    end
+    @fn.vreg_arrival = from
+    nil
+  end
+
   # Publishes the homes, the spill slots, and the callee-saved registers used.
   def finish_frame : Nil
+    keep_arrivals
     slots = share_spill_slots
     @callee_pool.each do |r|
       used = false
@@ -2541,12 +2538,226 @@ class LinearScan
       while i <= block.insts.size
         ahead[i].each do |j|
           load = @loop_loads[j]
-          rebuilt << slot_access(@fn, true, load.reg, load.value)
+          rebuilt << reload_inst(@fn, load.value, load.reg) # loop-load-rebuilds
         end
         rebuilt << block.insts[i] if i < block.insts.size
         i = i + 1
       end
       block.insts = rebuilt
+    end
+    nil
+  end
+end
+
+# The saves and reloads around calls. A forward must-dataflow says which slots already hold their value: a value's slot
+# is current after a save, until the value is written again, and a block entered several ways keeps what is current on
+# every one of them. Only a value's own saves write its slot while the value lives: another value takes the slot only
+# where the two hulls are apart (share_spill_slots), and a value live at a later call is live all the way to it from
+# the save, so no path between them passes where the other one stores.
+class CallSaves
+  @scan : LinearScan
+  @saved : Array(Int32)
+  @at : Array(Int32)
+  @first : Array(Int32)
+  @block_calls : Array(Int32)
+  @stored : Array(Bool)
+  @number : Array(Int32)
+  @words : Int32
+
+  def initialize(@scan : LinearScan, savers : Array(Int32))
+    # The values saved at calls, a block after another and within one last call first, as the backward walk from the
+    # live-out rows meets them: what a call crosses is what is live after it, less what it defines itself.
+    @saved = [] of Int32
+    # Each call with a value to save: its instruction's index, and where its values start in @saved.
+    @at = [] of Int32
+    @first = [] of Int32
+    # The calls of block b are those from @block_calls[b] up to @block_calls[b + 1].
+    @block_calls = [0]
+    fn = @scan.fn
+    b = 0
+    while b < fn.blocks.size
+      live = @scan.live_out[b].dup
+      insts = fn.blocks[b].insts
+      i = insts.size - 1
+      while i >= 0
+        inst = insts[i]
+        inst.defs.each do |op|
+          bit_clear(live, op.reg) if op.kind == OperandKind::Virtual
+        end
+        if inst.call
+          first = @saved.size
+          savers.each { |s| @saved << s if bit?(live, s) }
+          if @saved.size > first
+            @at << i
+            @first << first
+          end
+        end
+        inst.uses.each do |op|
+          bit_set(live, op.reg) if op.kind == OperandKind::Virtual
+        end
+        i = i - 1
+      end
+      @block_calls << @at.size
+      b = b + 1
+    end
+    # Whether the save of each entry of @saved is written: a value written through is stored behind its writes instead.
+    @stored = Array(Bool).new(@saved.size, true)
+    @saved.each_with_index { |s, j| @stored[j] = false if @scan.through[s] }
+    # The bit a value has in the rows, or -1: only a value saved at two calls or more can have a save to spare.
+    @number = Array(Int32).new(0, -1)
+    @words = 0
+  end
+
+  # Leaves out each save whose slot is current on every way to it.
+  def note_current : Nil
+    return if @saved.empty?
+    vcount = @scan.fn.vreg_count
+    sites = Array(Int32).new(vcount, 0)
+    @saved.each_with_index { |s, j| sites[s] = sites[s] + 1 if @stored[j] }
+    number = Array(Int32).new(vcount, -1)
+    count = 0
+    @saved.each do |s|
+      next unless sites[s] > 1 && number[s] < 0
+      number[s] = count
+      count = count + 1
+    end
+    return if count == 0
+    @number = number
+    @words = (count + 63) >> 6
+    blocks = @scan.fn.blocks.size
+    # What is current where each block starts, on every way found to it so far; nil for one no way is found to.
+    into = Array(Array(UInt64)?).new(blocks, nil)
+    into[0] = Array(UInt64).new(@words, 0_u64)
+    waiting = Array(Bool).new(blocks, false)
+    waiting[0] = true
+    again = true
+    while again
+      again = false
+      b = 0
+      while b < blocks
+        if waiting[b]
+          waiting[b] = false
+          again = true
+          walk(b, into[b].as(Array(UInt64)).dup, into, waiting, false)
+        end
+        b = b + 1
+      end
+    end
+    b = 0
+    while b < blocks
+      held = into[b]
+      walk(b, held.dup, into, waiting, true) unless held.nil?
+      b = b + 1
+    end
+    nil
+  end
+
+  # Runs block `b` from `held`, which it changes: hands it to the blocks each branch and the fall reach, or, with
+  # `deciding`, marks the saves that find their slot current.
+  private def walk(b : Int32, held : Array(UInt64), into : Array(Array(UInt64)?), waiting : Array(Bool), deciding : Bool) : Nil
+    fn = @scan.fn
+    insts = fn.blocks[b].insts
+    call = @block_calls[b + 1] - 1
+    i = 0
+    while i < insts.size
+      inst = insts[i]
+      if call >= @block_calls[b] && @at[call] == i
+        j = @first[call]
+        last = call + 1 < @first.size ? @first[call + 1] : @saved.size
+        while j < last
+          n = @number[@saved[j]]
+          if n >= 0
+            @stored[j] = false if deciding && bit?(held, n) # save-slot-current
+            bit_set(held, n)
+          end
+          j = j + 1
+        end
+        call = call - 1
+      end
+      inst.defs.each do |op|
+        bit_clear(held, @number[op.reg]) if op.kind == OperandKind::Virtual && @number[op.reg] >= 0 # save-slot-stale
+      end
+      unless deciding
+        meet(inst.target, held, into, waiting) if inst.target >= 0 && block_branch?(fn.isa, inst)
+        if inst.table >= 0 && table_branch?(fn.isa, inst)
+          fn.jump_tables[inst.table].targets.each { |to| meet(to, held, into, waiting) }
+        end
+      end
+      i = i + 1
+    end
+    unless deciding
+      falls = insts.size == 0 || !leaves_block?(fn.isa, insts[insts.size - 1])
+      meet(b + 1, held, into, waiting) if falls && b + 1 < fn.blocks.size
+    end
+    nil
+  end
+
+  # Leaves at the start of `to` what is current there and in `held` both, and has it walked again if that is less.
+  private def meet(to : Int32, held : Array(UInt64), into : Array(Array(UInt64)?), waiting : Array(Bool)) : Nil
+    known = into[to]
+    if known.nil?
+      into[to] = held.dup
+      waiting[to] = true
+      return
+    end
+    w = 0
+    while w < @words
+      both = known[w] & held[w] # save-current-every-way
+      if both != known[w]
+        known[w] = both
+        waiting[to] = true
+      end
+      w = w + 1
+    end
+    nil
+  end
+
+  # Whether the block writes a value whose slot is written behind each write.
+  private def writes_through?(block : MBlock) : Bool
+    block.insts.each do |inst|
+      inst.defs.each { |op| return true if op.kind == OperandKind::Virtual && @scan.through[op.reg] }
+    end
+    false
+  end
+
+  # Writes the saves that are left ahead of each call, every reload behind it, and the stores behind the writes of the
+  # values written through.
+  def write : Nil
+    fn = @scan.fn
+    b = 0
+    while b < fn.blocks.size
+      block = fn.blocks[b]
+      call = @block_calls[b + 1] - 1
+      if call >= @block_calls[b] || writes_through?(block)
+        insts = block.insts
+        rebuilt = Array(MInst).new(insts.size)
+        k = 0
+        while k < insts.size
+          if call >= @block_calls[b] && @at[call] == k # call-saves-of-this-call
+            last = call + 1 < @first.size ? @first[call + 1] : @saved.size
+            j = @first[call]
+            while j < last
+              rebuilt << slot_access(fn, false, @scan.homes[@saved[j]], @saved[j]) if @stored[j]
+              j = j + 1
+            end
+            rebuilt << insts[k]
+            j = @first[call]
+            while j < last
+              rebuilt << slot_access(fn, true, @scan.homes[@saved[j]], @saved[j])
+              j = j + 1
+            end
+            call = call - 1
+          else
+            rebuilt << insts[k]
+          end
+          insts[k].defs.each do |op|
+            rebuilt << slot_access(fn, false, @scan.homes[op.reg], op.reg) if op.kind == OperandKind::Virtual && @scan.through[op.reg] # through-store
+          end
+          k = k + 1
+        end
+        block.insts = rebuilt
+      end
+      b = b + 1
     end
     nil
   end

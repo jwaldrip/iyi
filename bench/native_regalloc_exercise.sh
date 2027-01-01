@@ -904,6 +904,79 @@ else
   cat "$WORK/caller_saved_cross.pristine.log"
 fi
 
+# A save whose slot already holds the value is not written: a value over three calls in a row is stored once, and once
+# more where it was written again. A spilled stack argument that one load writes is read from the caller's area again.
+check_call_saves() {
+  local ignored=$1 exe="$WORK/call-saves-$RANDOM$EXE" line
+  if ! ./bin/iyi build -o "$(native_path "$exe")" "$(native_path "$FIX_RA/call_saves.iyi")" >"$WORK/call-saves.log" 2>&1; then
+    cat "$WORK/call-saves.log"
+    return 2
+  fi
+  line=$("$exe" 2>&1)
+  if [ "$line" != "aarch64 once amd64 once argument no slot" ]; then
+    echo "a save was written into a slot that held the value, or left out where it did not, or a stack argument got a slot: $line"
+    return 1
+  fi
+  echo "call saves: one store for a value over three calls in a row, and no slot for a spilled stack argument"
+}
+if ! check_call_saves "$DRV" >"$WORK/call_saves.pristine.log" 2>&1; then
+  cat "$WORK/call_saves.pristine.log"
+  fail "call saves fixture"
+else
+  cat "$WORK/call_saves.pristine.log"
+fi
+
+# The same through the x86_64 selector: a stack argument is read from the caller's area wherever it is read, an i32 by one
+# sign-extending load. Not in a function with a tail jump, which writes that area, or with a byval parameter.
+check_arrivals() {
+  local drv=$1 fn
+  for fn in kept jumps byval; do
+    if ! "$drv" mir "$FIX_RA/arrivals/arrivals.ir" "$fn" >"$WORK/arrivals.$fn.mir" 2>&1; then
+      cat "$WORK/arrivals.$fn.mir"
+      return 2
+    fi
+  done
+  "$PY" - "$(native_path "$WORK")" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+work = Path(sys.argv[1])
+
+
+def stored(name):
+    # The offsets from rbp of the stack arguments that are loaded and put in a slot of the frame.
+    lines = (work / f"arrivals.{name}.mir").read_text().split("\n")
+    found = set()
+    for load, store in zip(lines, lines[1:]):
+        m = re.match(r"\s*Load/\d+ (\w+), rbp #imm=(\d+)$", load)
+        if m and re.match(r"\s*StoreFrame/\d+ %s, " % m.group(1), store):
+            found.add(int(m.group(2)))
+    return found
+
+
+kept = (work / "arrivals.kept.mir").read_text()
+wrong = []
+if stored("kept"):
+    wrong.append(f"kept stores the arguments at {sorted(stored('kept'))}")
+if not re.search(r"Load/32 \w+, rbp #imm=24\b", kept) or "Movsx" in kept:
+    wrong.append("the i32 argument is not one sign-extending load")
+if not {16, 24} <= stored("jumps"):
+    wrong.append("a function with a tail jump reads its arguments again")
+if 16 not in stored("byval"):
+    wrong.append("a function with a byval parameter reads an argument again")
+for line in wrong:
+    print(line)
+sys.exit(1 if wrong else 0)
+PY
+}
+if ! check_arrivals "$DRV" >"$WORK/arrivals.pristine.log" 2>&1; then
+  cat "$WORK/arrivals.pristine.log"
+  fail "stack argument fixture"
+else
+  echo "stack arguments: read from the caller's area, with no slot, but not beside a tail jump or a byval parameter"
+fi
+
 # Values that never live together share a spill slot, none that do, and none in a function with unwind edges. For either
 # instruction set whatever the host: the fixture allocates two waves of values and runs the result.
 check_spill_share() {
@@ -2287,6 +2360,34 @@ prove_mutation "loop register: nothing is loaded ahead of the loop" \
   src/compiler/native/regalloc_linear.iyi check_allocation_walk \
   '        @scan.loop_loads << LoopLoad.new(v, r, entry, entry_index(entry)) if write # loop-entry-load' \
   '        nil # loop-entry-load'
+prove_mutation "call saves: a slot that holds the value is stored to again" \
+  src/compiler/native/regalloc_linear.iyi check_call_saves \
+  '@stored[j] = false if deciding && bit?(held, n) # save-slot-current' \
+  'nil # save-slot-current'
+prove_mutation "call saves: a slot is taken to hold the value after it was written again" \
+  src/compiler/native/regalloc_linear.iyi check_call_saves \
+  'bit_clear(held, @number[op.reg]) if op.kind == OperandKind::Virtual && @number[op.reg] >= 0 # save-slot-stale' \
+  'nil # save-slot-stale'
+prove_mutation "stack arguments: a spilled one is given a slot" \
+  src/compiler/native/regalloc_linear.iyi check_call_saves \
+  'from[to.reg] = load' \
+  'from[to.reg] = nil'
+prove_mutation "stack arguments: one written a second time is read from the caller's area" \
+  src/compiler/native/regalloc_linear.iyi check_call_saves \
+  'from[op.reg] = nil # arrival-written-once' \
+  'nil # arrival-written-once'
+prove_mutation "stack arguments: an i32 is loaded whole and then extended" \
+  src/compiler/native/amd64/isel.iyi check_arrivals \
+  'extended = width == 8 || width == 16 || width == 32 # arrival-one-movsx' \
+  'extended = false # arrival-one-movsx'
+prove_mutation "stack arguments: read again in a function whose tail jump writes them" \
+  src/compiler/native/amd64/isel.iyi check_arrivals \
+  '@mf.arrival_loads = nil # arrival-not-jump' \
+  'nil # arrival-not-jump'
+prove_mutation "stack arguments: read again in a function with a byval parameter" \
+  src/compiler/native/amd64/isel.iyi check_arrivals \
+  'keep = iyi || !byval[0].any? { |size| size > 0_i64 } # arrival-not-byval' \
+  'keep = true # arrival-not-byval'
 prove_mutation "loop register: the block ahead of the loop may go elsewhere" \
   src/compiler/native/regalloc_linear.iyi check_allocation_walk \
   '      if found >= 0 || @scan.succs[b].size != 1 || !leaves_at_end?(b) # loop-entry-alone' \

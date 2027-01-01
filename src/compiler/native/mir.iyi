@@ -622,6 +622,12 @@ pub class MFunction
   property vreg_rematerializable : Array(Bool)
   # The frame slots of the values the allocator set aside on rare ways, nil where it set none aside.
   property aside_slots : Array(Int32)? = nil
+  # The loads of arguments the caller left on the stack (amd64/isel); nil in a function that writes that area again or
+  # may hand it out: one with a tail jump or a byval parameter, or one whose debugger is told where arguments are.
+  property arrival_loads : Array(MInst)? = nil
+  # regalloc: for each spilled value that one of those loads alone writes, that load: it is made again where the value is
+  # read and the value has no slot (it is then rematerializable). Nil where there is none.
+  property vreg_arrival : Array(MInst?)? = nil
   # A negative count retains every target scratch register until allocation chooses a count.
   property spill_count : Int32
   # The frame slot each of the function's variables lives in, -1 for none, by DebugBody#variables; nil unless a debugger is

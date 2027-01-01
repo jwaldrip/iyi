@@ -1192,6 +1192,10 @@ class X64Isel
     note_arrivals(call.args) if @mf.debug_optimized
     # An argument no code reads is not fetched, with --debug as without: a debugger is told where it arrived.
     read = read_params(@fn)
+    # The loads of stack arguments the allocator may make again (MFunction#arrival_loads): not where a byval parameter
+    # hands the area out. A debugger is told a stack argument is in that area all along, so --debug changes nothing.
+    arrivals = nil.as(Array(MInst)?)
+    keep = iyi || !byval[0].any? { |size| size > 0_i64 } # arrival-not-byval
     i = 0
     while i < @fn.params.size
       if !read[i] && !(sret_first && i == 0) # unread-param
@@ -1214,7 +1218,9 @@ class X64Isel
           flat = flatten_leaves(@layout, t)
           k = 0
           while k < flat.size
+            at = @cur.insts.size
             regs[k] = load_leaf(incoming, 16_i64 + locs[0].offset + flat[k][0], flat[k][1])
+            arrivals = noted(arrivals, @cur.insts[at]) if keep
             k = k + 1
           end
         end
@@ -1231,6 +1237,7 @@ class X64Isel
           m.defs << vop(p)
           m.uses << incoming_base
           emit(m)
+          arrivals = noted(arrivals, m) if keep
         end
         flat = flatten_leaves(@layout, t)
         k = 0
@@ -1262,20 +1269,26 @@ class X64Isel
         while k < locs.size
           loc = locs[k]
           dst = regs[k]
+          extended = false
           if loc.kind == 0
             move(vop(dst), phys(loc.reg), false)
           elsif loc.kind == 1
             move(vop(dst), phys(loc.reg), true)
           else
+            # An i8, i16 or i32 is sign-extended by the load itself, which is then the argument's one definition.
+            width = loc.leaf_type.int? ? loc.leaf_type.bits : 64
+            extended = width == 8 || width == 16 || width == 32 # arrival-one-movsx
             m = xop(XOp::Load)
-            m.size = loc.fp ? loc.bits : 64
+            m.size = loc.fp ? loc.bits : (extended ? width : 64)
+            m.signed = extended
             m.fp = loc.fp
             m.imm = 16_i64 + loc.offset
             m.defs << vop(dst)
             m.uses << incoming_base
             emit(m)
+            arrivals = noted(arrivals, m) if keep
           end
-          if loc.leaf_type.int? && loc.leaf_type.bits < 64
+          if !extended && loc.leaf_type.int? && loc.leaf_type.bits < 64
             regs[k] = canon(dst, loc.leaf_type) # canon-incoming
           end
           k = k + 1
@@ -1283,9 +1296,16 @@ class X64Isel
       end
       i = i + 1
     end
+    @mf.arrival_loads = arrivals
     if sret_first
       @sret_vreg = lookup(@fn.params[0]).as(Array(Int32))[0]
     end
+  end
+
+  def noted(loads : Array(MInst)?, load : MInst) : Array(MInst)
+    list = loads.nil? ? [] of MInst : loads
+    list << load
+    list
   end
 
   # ---- instructions ------------------------------------------------------------------------------
@@ -4934,6 +4954,8 @@ class X64Isel
   # function's caller.
   def emit_jump(callee : Value, extra : Array(Int32)) : Nil
     @mf.frame.has_calls = true
+    # The jump writes the callee's arguments where this function's own arrived.
+    @mf.arrival_loads = nil # arrival-not-jump
     m = xop(XOp::TailJmp)
     m.sym = symbol_index(callee.as(Function).name)
     extra.each { |r| m.uses << phys(r) }

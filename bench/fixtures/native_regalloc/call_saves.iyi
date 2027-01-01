@@ -1,0 +1,132 @@
+module call_saves
+
+import compiler/native/mir::{MFunction, MBlock, MInst, MOp, Operand, OperandKind, RegClass, Role, RegList}
+import compiler/native/target::{isa_amd64, is_role?, regs_of}
+import compiler/native/amd64/abi::{x86_64_target}
+import compiler/native/amd64/opcodes::{XOp}
+import compiler/native/regalloc_linear::{allocate_linear}
+
+# What the allocator writes round calls and for arguments the caller left on the stack.
+#
+# Saves: more values cross three calls in a row than the target has callee-saved registers, each read many times after the
+# last, and one is written again between the second call and the third. A value kept in a caller-saved register is saved
+# ahead of the first call, found current at the second, saved at the third only if it was written, and reloaded after each.
+#
+# Arguments: one value is a stack argument loaded from the caller's area and read once, after more values than the target
+# has registers have each been read many times, so it is the one put out. It is read from the caller's area again: no
+# slot, no store. The same function with that load not named keeps a slot for it, and so does one that writes the value a
+# second time.
+def movimm(amd64 : Bool, value : Int32, v : Int32) : MInst
+  m = MInst.new(amd64 ? XOp::MovImm.value.to_i32 : MOp::MovImm.value.to_i32)
+  m.imm = value.to_i64
+  m.defs << Operand.new(OperandKind::Virtual, v)
+  m
+end
+
+def reads(amd64 : Bool, block : MBlock, v : Int32, times : Int32) : Nil
+  k = 0
+  while k < times
+    m = MInst.new(amd64 ? XOp::CmpImm.value.to_i32 : MOp::CmpImm.value.to_i32)
+    m.imm = k.to_i64
+    m.uses << Operand.new(OperandKind::Virtual, v)
+    block.insts << m
+    k = k + 1
+  end
+  nil
+end
+
+def machine(amd64 : Bool, name : String) : MFunction
+  fn = MFunction.new(name)
+  if amd64
+    fn.isa = isa_amd64
+    fn.regs = x86_64_target(false).regs
+  end
+  fn.blocks << MBlock.new(0, "entry")
+  fn
+end
+
+def saves(amd64 : Bool) : String
+  fn = machine(amd64, "saves")
+  block = fn.blocks[0]
+  regs = regs_of(fn)
+  count = regs.callee_gprs.to_a.size + 4
+  values = [] of Int32
+  count.times do |k|
+    v = fn.new_vreg(RegClass::Gpr)
+    values << v
+    block.insts << movimm(amd64, k, v)
+  end
+  3.times do |n|
+    # The last value is read, so it lives across the first two calls, then written again before the third.
+    if n == 2
+      reads(amd64, block, values[-1], 1)
+      block.insts << movimm(amd64, 100, values[-1])
+    end
+    call = MInst.new(amd64 ? XOp::Call.value.to_i32 : MOp::Bl.value.to_i32)
+    call.call = true
+    call.clobbers = RegList.new(regs.caller_gprs.to_a + regs.caller_fprs.to_a)
+    block.insts << call
+  end
+  values.each { |v| reads(amd64, block, v, 24) }
+  allocate_linear(fn)
+  stores = 0
+  loads = 0
+  at_first = 0
+  calls = 0
+  block.insts.each do |inst|
+    calls = calls + 1 if inst.call
+    if is_role?(fn.isa, inst, Role::SlotStore)
+      stores = stores + 1
+      at_first = at_first + 1 if calls == 0
+    end
+    loads = loads + 1 if is_role?(fn.isa, inst, Role::SlotLoad)
+  end
+  kept = loads // 3
+  return "no saver" if kept == 0
+  # One store each ahead of the first call, and one more for the value written again.
+  stores == kept + 1 && at_first == kept && loads == 3 * kept ? "once" : "stores #{stores} of #{kept} values, loads #{loads}"
+end
+
+# The slots of `arguments`, whether the argument is stored to one, and the reads of the caller's area.
+def arguments(named : Bool, twice : Bool) : {Int32, Int32}
+  fn = machine(true, "arguments")
+  block = fn.blocks[0]
+  regs = regs_of(fn)
+  frame = x86_64_target(false).frame_pointer
+  argument = fn.new_vreg(RegClass::Gpr)
+  load = MInst.new(XOp::Load.value.to_i32)
+  load.imm = 16_i64
+  load.defs << Operand.new(OperandKind::Virtual, argument)
+  load.uses << Operand.new(OperandKind::Physical, frame)
+  block.insts << load
+  fn.arrival_loads = [load] if named
+  block.insts << movimm(true, 7, argument) if twice
+  count = regs.callee_gprs.to_a.size + regs.caller_gprs.to_a.size + 4
+  values = [] of Int32
+  count.times do |k|
+    v = fn.new_vreg(RegClass::Gpr)
+    values << v
+    block.insts << movimm(true, k, v)
+  end
+  values.each { |v| reads(true, block, v, 16) }
+  reads(true, block, argument, 1)
+  allocate_linear(fn)
+  read = 0
+  block.insts.each do |inst|
+    next unless inst.opcode == XOp::Load.value.to_i32 && inst.uses.size == 1 && inst.uses[0].kind == OperandKind::Physical && inst.uses[0].reg == frame
+    read = read + 1
+  end
+  {fn.frame.slots.size, read}
+end
+
+def spilled : String
+  plain = arguments(false, false)
+  named = arguments(true, false)
+  written = arguments(true, true)
+  fewer = plain[0] - named[0]
+  # Named: one slot fewer, and the caller's area is read where the value is (the entry load is gone). Written twice: as
+  # unnamed, a slot and the one entry load.
+  fewer == 1 && named[1] == 1 && plain[1] == 1 && written[1] == 1 && written[0] == plain[0] ? "no slot" : "slots #{plain[0]} #{named[0]} #{written[0]}, reads #{plain[1]} #{named[1]} #{written[1]}"
+end
+
+puts "aarch64 #{saves(false)} amd64 #{saves(true)} argument #{spilled}"

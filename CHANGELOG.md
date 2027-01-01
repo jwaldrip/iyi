@@ -27,6 +27,11 @@ average take as long as before, and the cases of kilim's `bench/core` take 17%
 longer than with 0.22.0 on average, the worst 1.47 times as long. The guide has
 the seconds.
 
+**Less work round calls in `--release`:** a value kept in a register over
+several calls is stored ahead of one only where it has changed since, and on
+x86-64 an argument passed on the stack that finds no register is read where the
+caller put it instead of being copied to the frame.
+
 **Also repaired, faults 0.22.0 has:** on Linux, `Process.run` or
 `Process.spawn` in a task of the pool could hang the program or run its other
 tasks twice, and in a `--release` program with threads a `WeakRef` could answer

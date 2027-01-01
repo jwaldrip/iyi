@@ -38,7 +38,7 @@ allocation_holds() { # allocation_holds <native_cg> <functions> [fixture ...]
 for tool in "ir_opt ir_opt" "native_cg native_cg -Dcheck_allocation"; do
   build_tool $tool || { cat "$WORK/build.log"; echo "FAIL: ${tool%% *} did not build"; exit 1; }
 done
-allocation_holds native_cg 1000 bench/fixtures/native_cg/*.ir bench/fixtures/native_regalloc/*.ir || { echo 'FAIL: the allocator reads a register that does not hold the value'; exit 1; }
+allocation_holds native_cg 1000 bench/fixtures/native_cg/*.ir bench/fixtures/native_regalloc/*.ir bench/fixtures/native_regalloc/arrivals/*.ir || { echo 'FAIL: the allocator reads a register that does not hold the value'; exit 1; }
 
 broken_holds() {
   local rc=0
@@ -49,7 +49,12 @@ broken_holds() {
 }
 A=src/compiler/native/regalloc_linear.iyi
 prove_mutation 'a value in a register a call overwrites is not saved round it' "$A" \
-  'if !calls.empty? && calls.last == k # call-saves-of-this-call' 'if false # call-saves-of-this-call' -- broken_holds || exit 1
+  'if call >= @block_calls[b] && @at[call] == k # call-saves-of-this-call' 'if false # call-saves-of-this-call' -- broken_holds || exit 1
+prove_mutation 'a save is left out after the value was written again' "$A" \
+  'bit_clear(held, @number[op.reg]) if op.kind == OperandKind::Virtual && @number[op.reg] >= 0 # save-slot-stale' \
+  'nil # save-slot-stale' -- broken_holds || exit 1
+prove_mutation 'a save is left out though one way to its call made none' "$A" \
+  'both = known[w] & held[w] # save-current-every-way' 'both = known[w] | held[w] # save-current-every-way' -- broken_holds || exit 1
 prove_mutation 'a value a loop keeps in a register is not loaded again after a call' "$A" \
   'valid = false if held_at_read || clobbers?(b, e, r) # loop-register-lost' 'valid = false if held_at_read # loop-register-lost' -- broken_holds || exit 1
 prove_mutation 'a spill slot is given on while its value is still read' "$A" \
