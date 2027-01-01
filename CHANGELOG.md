@@ -2721,7 +2721,8 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
 
 - **Property tests: `std/property`.** `for_all "name", Gen.array(Gen.int32) do
   |xs| ... end` is a named test case run on generated values; a failing one is
-  printed with the `iyi test --seed N FILE` that reproduces it, and shrunk to
+  printed with the `iyi test --seed N FILE` that reproduces it, the
+  `--release` and `-D` of the run included (#482, @hahwul), and shrunk to
   the smallest value that still fails. Values come from a seed derived from the
   property's name, so a run repeats, on every system, and its pass can be reused
   by `--cached`. A property whose generator panics, or whose filter refuses the
