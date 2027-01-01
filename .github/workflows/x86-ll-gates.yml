@@ -1,0 +1,58 @@
+# Probe, not for merging: the gates a Win64 frame change reaches, on the runners that run them.
+name: x86-ll-gates
+
+on:
+  push:
+    branches: ["probe/x86-loop-layout-gates"]
+
+concurrency:
+  group: x86-ll-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    name: ${{ matrix.gate }} ${{ matrix.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [native_win64_codegen, native_win64_eh, native_backtrace, native_debug_info]
+        host: [windows-x86_64]
+        include:
+          - {host: windows-x86_64, os: windows-2025}
+          - {gate: native_heap_flow, host: linux-x86_64, os: ubuntu-24.04}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      SELFHOST_HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compiler from the 0.23.0-rc1 seed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/rel"
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; asset=iyi-0.23.0-rc1-windows-x86_64.zip; else exe=; asset=iyi-0.23.0-rc1-linux-x86_64.tar.gz; fi
+          gh release download v0.23.0-rc1 -R iyilang/iyi -p "$asset" -D "$RUNNER_TEMP/dl"
+          case $asset in
+            *.zip) python -m zipfile -e "$RUNNER_TEMP/dl/$asset" "$RUNNER_TEMP/rel" ;;
+            *) tar -xzf "$RUNNER_TEMP/dl/$asset" -C "$RUNNER_TEMP/rel" ;;
+          esac
+          seed=$(find "$RUNNER_TEMP/rel" -type f -path "*/bin/iyi$exe")
+          if [ "$RUNNER_OS" = Windows ]; then
+            make -f Makefile.win seed="$(cygpath -m "$seed")" < /dev/null
+          else
+            make seed="$seed" < /dev/null
+          fi
+          echo "IYI_COMPILER=$PWD/.build/iyi$exe" >> "$GITHUB_ENV"
+
+      - name: ${{ matrix.gate }}
+        shell: bash
+        run: bash bench/${{ matrix.gate }}_exercise.sh
