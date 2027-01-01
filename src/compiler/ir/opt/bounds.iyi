@@ -143,7 +143,7 @@ end
 
 # The most the copy of a loop may be, in instructions, and the most loops of one function that are copied.
 LOOP_MOST  = 160
-LOOPS_MOST =  32
+LOOPS_MOST =  0
 SUMS_DEEP  =  12
 NEEDS_MOST =  24
 
