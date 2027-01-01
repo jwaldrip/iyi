@@ -1,0 +1,4 @@
+# Cold-data slice (S4): index failures out of line.
+v022 release:v0.22.0
+base 51b44edf5557b6e5d617b1c5865ebc11c6c31cd1
+slice HEAD
