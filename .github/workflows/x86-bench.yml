@@ -1,0 +1,129 @@
+# Probe, not for merging: iyi v0.22.0 against v0.23.0-rc1 (and, on Windows,
+# rc1 with PR #473's collector change) on x86-64.
+name: x86-bench
+
+on:
+  push:
+    branches: [probe/x86-bench]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    name: ${{ matrix.suite }} ${{ matrix.os }} #${{ matrix.rep }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-latest]
+        suite: [build, metric, kilim]
+        rep: [1]
+        include:
+          - {os: windows-2025, suite: metric, rep: 2}
+          - {os: windows-2025, suite: kilim, rep: 2}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 300
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line ends
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+
+      - name: Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for v in 0.22.0 0.23.0-rc1; do
+            if [ "$RUNNER_OS" = Windows ]; then asset=iyi-$v-windows-x86_64.zip; else asset=iyi-$v-linux-x86_64.tar.gz; fi
+            mkdir -p dl/$v rel/$v
+            gh release download v$v -R iyilang/iyi -p "$asset" -p SHA256SUMS -D dl/$v
+            (cd dl/$v && sha256sum -c --ignore-missing SHA256SUMS)
+            case $asset in
+              *.zip) unzip -q dl/$v/$asset -d rel/$v ;;
+              *) tar -xzf dl/$v/$asset -C rel/$v ;;
+            esac
+          done
+          find rel -type f -path '*/bin/iyi*'
+
+      - name: Benchmark repositories
+        run: |
+          set -euo pipefail
+          mkdir repos
+          while read -r name sha; do
+            git init -q repos/$name
+            git -C repos/$name fetch -q --depth 1 https://github.com/sdogruyol/$name $sha
+            git -C repos/$name checkout -q FETCH_HEAD
+          done <<'EOF'
+          iyi-metric 2ff5438b5d8d8debec25342c4e95bb15fce23eac
+          kilim 67f5118468c2f4aa3c7cfcf3070be8a2f3063716
+          iytty 97eeb429415e677957c07ec7bbf258d16602159d
+          iyimark 2c8e05b8b1a7297d2141355efdabc561f5f83f1f
+          iyl ddcb2d2af8dbb377b3264a3fbc38500014289dbf
+          iytm 0009aed88edb2c40a1593e5936f7abcb1f7e8512
+          wtop HEAD
+          itop HEAD
+          EOF
+          for r in repos/*; do echo "$r $(git -C $r rev-parse HEAD)"; done
+
+      - name: Linux libraries kilim's window links
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libcairo2-dev libfreetype-dev libharfbuzz-dev
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: runner.os == 'Windows'
+        with:
+          repository: iyilang/iyi
+          ref: v0.23.0-rc1
+          path: pr473
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: runner.os == 'Windows'
+        with:
+          repository: iyilang/iyi
+          ref: v0.23.0-rc1
+          path: rc1self
+
+      - name: Build rc1, and rc1 with PR 473, with the rc1 release
+        if: runner.os == 'Windows'
+        run: |
+          set -euo pipefail
+          git -C pr473 apply --verbose ../probe/.github/x86-bench/pr473.patch
+          git -C pr473 diff --stat
+          seed=$(cygpath -m "$PWD/$(find rel/0.23.0-rc1 -type f -name iyi.exe)")
+          for tree in rc1self pr473; do
+            (cd $tree && make -f Makefile.win seed="$seed")
+          done
+          sha256sum "$seed" rc1self/.build/iyi.exe pr473/.build/iyi.exe
+
+      - name: Measure
+        env:
+          RUNNER_LABEL: ${{ matrix.os }} replicate ${{ matrix.rep }}
+        run: |
+          set -euo pipefail
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          old=$(find rel/0.22.0 -type f -path "*/bin/iyi$exe")
+          new=$(find rel/0.23.0-rc1 -type f -path "*/bin/iyi$exe")
+          arms=("v022=$old" "rc1=$new")
+          if [ "$RUNNER_OS" = Windows ]; then
+            # The rc1 built here is an arm of its own only if it is not the release's bytes.
+            cmp -s rc1self/.build/iyi.exe "$new" || arms+=("rc1self=rc1self/.build/iyi.exe")
+            arms+=("pr473=pr473/.build/iyi.exe")
+          fi
+          python probe/.github/x86-bench/bench.py ${{ matrix.suite }} "${arms[@]}"
+          cat out/${{ matrix.suite }}.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ matrix.suite }}-${{ matrix.os }}-${{ matrix.rep }}
+          path: out
+          if-no-files-found: warn
