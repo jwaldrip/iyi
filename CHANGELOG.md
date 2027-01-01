@@ -143,6 +143,8 @@ repaired (see Fixed).
   A store of one pointer made while a mark runs is one call of the runtime
   rather than three: iyi-metric's code is 10 KB smaller and `bench/core`'s
   16 KB.
+  An index out of range in `std`'s `Slice`, `List`, `Deque` and `Indexable`
+  is refused out of line too, with the same message, file and line.
 - **A `--release` build runs the last part of the optimizer on the code
   generator's threads** (#476, @jwaldrip). The passes after escape analysis run
   on a copy of each function where its code is made, and a rebuild takes an
