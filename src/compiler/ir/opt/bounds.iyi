@@ -1286,6 +1286,7 @@ class LoopCopy
 end
 
 pub def run_bounds(mod : Module, fn : Function) : Bool
+  return false # probe: no versioned loops
   return false if fn.declaration? || fn.blocks.size < 3
   cfg = KeptTables.cfg(fn)
   return false unless cfg.rpo.any? { |tail| cfg.succs(tail).to_a.any? { |head| cfg.rpo_number(head) <= cfg.rpo_number(tail) } }
