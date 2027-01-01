@@ -99,6 +99,8 @@ repaired (see Fixed).
   passes the index and the size instead of building the message: on x86-64
   Windows the code those sites take is 73% smaller in kilim's `bench/core` and
   63% smaller in iyi-metric.
+  A program carries the class names a failed `.as` can print, those its source
+  types allow, and no longer every type's.
 - **Faster library**: `to_s` of integers, comparing, copying and trimming
   strings, `StaticArray`, `Hash#dup` (@jwaldrip), and a collector that asks for
   fewer helper threads.
