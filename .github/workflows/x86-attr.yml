@@ -1,0 +1,96 @@
+# Probe, not for merging: Binarytrees split into collector, allocator and walk,
+# for each arm in .github/x86-attr/arms.txt.
+name: x86-attr
+
+on:
+  push:
+    branches: ["probe/x86-alloc-attr*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-attr-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  attr:
+    name: attr ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line ends
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+
+      - name: Compilers and programs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          release() { # TAG -> the path of that release's iyi
+            if [ ! -d rel/$1 ]; then
+              if [ "$RUNNER_OS" = Windows ]; then asset=iyi-${1#v}-windows-x86_64.zip; else asset=iyi-${1#v}-linux-x86_64.tar.gz; fi
+              mkdir -p dl/$1 rel/$1
+              gh release download $1 -R iyilang/iyi -p "$asset" -p SHA256SUMS -D dl/$1
+              (cd dl/$1 && sha256sum -c --ignore-missing SHA256SUMS) >&2
+              case $asset in
+                *.zip) python -m zipfile -e dl/$1/$asset rel/$1 ;;
+                *) tar -xzf dl/$1/$asset -C rel/$1 ;;
+              esac
+            fi
+            find "$PWD/rel/$1" -type f -path "*/bin/iyi$exe"
+          }
+          seed=$(release v0.23.0-rc1)
+          if [ "$RUNNER_OS" = Windows ]; then seed=$(cygpath -m "$seed"); fi
+          mkdir -p out/bin src
+          : > out/arms.paths
+          while read -r name ref rest; do
+            case $name in ''|'#'*) continue ;; esac
+            case $ref in
+              release:*)
+                iyi=$(release ${ref#release:})
+                (cd probe/.github/x86-attr && "$iyi" build --release -o "../../../out/bin/$name$exe" bt.iyi)
+                ;;
+              *)
+                git init -q src/$name
+                git -C src/$name fetch -q https://github.com/$GITHUB_REPOSITORY "$ref" ||
+                  git -C src/$name fetch -q https://github.com/iyilang/iyi "$ref"
+                git -C src/$name checkout -q FETCH_HEAD
+                if [ "$RUNNER_OS" = Windows ]; then
+                  (cd src/$name && make -f Makefile.win seed="$seed" < /dev/null)
+                else
+                  (cd src/$name && make seed="$seed" < /dev/null)
+                fi
+                (cd probe/.github/x86-attr && "$GITHUB_WORKSPACE/src/$name/.build/iyi$exe" build --release -o "../../../out/bin/$name$exe" bt.iyi)
+                ;;
+            esac
+            path="$PWD/out/bin/$name$exe"
+            if [ "$RUNNER_OS" = Windows ]; then path=$(cygpath -m "$path"); fi
+            echo "$name=$path" >> out/arms.paths
+          done < probe/.github/x86-attr/arms.txt
+
+      - name: Measure
+        run: |
+          set -euo pipefail
+          mapfile -t arms < out/arms.paths
+          python probe/.github/x86-attr/attr.py "${arms[@]}" | tee out/attr.md
+          cat out/attr.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: attr-${{ matrix.os }}
+          path: out

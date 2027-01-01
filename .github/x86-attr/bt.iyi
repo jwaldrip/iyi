@@ -1,0 +1,86 @@
+# iyi-metric's Binarytrees (sdogruyol/iyi-metric 2ff5438, metric.iyi), split so
+# the collector, the allocator and the walk can be timed apart.
+#   bt full     the benchmark as it is
+#   bt nogc     the benchmark with automatic collections off
+#   bt collect  200 collections over one live depth-18 tree
+#   bt walk     200 walks of one live depth-18 tree
+import std/time::{Time}
+import std/gc::{GC}
+import std/steppable
+
+class TreeNode
+  @item : Int32
+  @left : TreeNode?
+  @right : TreeNode?
+
+  def initialize(item : Int32, depth : Int32)
+    @item = item
+    @left = nil
+    @right = nil
+    if depth > 0
+      @left = TreeNode.new(2 * item - 1, depth - 1)
+      @right = TreeNode.new(2 * item, depth - 1)
+    end
+  end
+
+  def self.create(item : Int32, depth : Int32) : TreeNode
+    TreeNode.new(item, depth - 1)
+  end
+
+  def check : Int32
+    lft = @left
+    return @item if lft.nil?
+    rgt = @right
+    return @item if rgt.nil?
+    lft.check - rgt.check + @item
+  end
+end
+
+def benchmark(n : Int32) : Int32
+  res = 0
+  min_depth = 4
+  max_depth = min_depth + 2 > n ? min_depth + 2 : n
+  stretch_depth = max_depth + 1
+  res = res + TreeNode.create(0, stretch_depth).check
+
+  long_lived_tree = TreeNode.create(0, max_depth)
+
+  min_depth.step(to: max_depth, by: 2) do |depth|
+    iterations = 1 << (max_depth - depth + min_depth)
+    i = 1
+    while i <= iterations
+      res = res + TreeNode.create(i, depth).check
+      res = res + TreeNode.create(-i, depth).check
+      i = i + 1
+    end
+  end
+  res + long_lived_tree.check - long_lived_tree.check
+end
+
+mode = Program.args.size > 0 ? Program.args[0] : "full"
+GC.collect
+result = 0
+seconds = 0.0
+if mode == "full" || mode == "nogc"
+  GC.disable if mode == "nogc"
+  started = Time.monotonic
+  result = benchmark(18)
+  seconds = (Time.monotonic - started).total_seconds
+else
+  tree = TreeNode.create(0, 19)
+  GC.disable
+  started = Time.monotonic
+  i = 0
+  while i < 200
+    if mode == "collect"
+      GC.collect
+    else
+      result = result &+ tree.check
+    end
+    i = i + 1
+  end
+  seconds = (Time.monotonic - started).total_seconds
+  result = result &+ tree.check
+end
+stats = GC.stats
+puts "#{mode} seconds=#{seconds} collections=#{stats.collections} kept=#{stats.bytes_kept_by_last_sweep} mapped=#{stats.mapped_bytes} result=#{result}"
