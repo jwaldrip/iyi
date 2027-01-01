@@ -10,6 +10,8 @@
 #
 #   1. the hosted compiler builds the port's tool
 #   2. every program, at every tier, equals the hosted program's run, or the .out beside it
+#   2c. on Linux x86_64, every loop of loop_shapes' turns_* functions turns by a conditional branch to a 16-byte
+#      boundary (bench/loop_heads.py, which reads objdump's disassembly)
 #   3. mutation proofs: each mutant of the tool is built and the programs it is meant to break are run again; a mutant
 #      that every program still equals is not caught, and the proof fails
 #
@@ -77,7 +79,7 @@ diff_programs() {
   "$PY" "$(native_path "$DIFF")" "$(native_path "$WORK/diff")" "$(native_path "$IYI")" "$(native_path "$tool")" "$(native_path "$REPO")" \
     --target "$TRIPLE" --exe "$EXE" --tiers "$tiers" --jobs 3 "${list[@]}"
 }
-ALL_PROGRAMS="array_alias caller_save gc_loop isel_edges overflow_loop panic_loop shrink_wrap memory_ops narrow_wrap rotates addr_fold store_imm coalesce_spill spill_rotate imm_add32 imm_sub32 imm_mul32 imm_add64 imm_sub64 imm_mul64 imm_uadd32 imm_usub32 imm_uadd64 imm_usub64 cold_cross gc_cold narrow_store zero_load narrow_conv globals_addend tls_fold tls_migrate pressure_frame idiom_loops idiom_overlap gc_idiom operand_forms loop_reload flag_tests address_forms carry_overflow deep_loops wide_float fma copy_runs copy_words word_forms low_halves shifted_pairs raise_ways held_ahead held_kinds held_numbers held_store held_steps held_ways asm_live asm_instructions float_args"
+ALL_PROGRAMS="array_alias caller_save gc_loop isel_edges overflow_loop panic_loop shrink_wrap memory_ops narrow_wrap rotates addr_fold store_imm coalesce_spill spill_rotate imm_add32 imm_sub32 imm_mul32 imm_add64 imm_sub64 imm_mul64 imm_uadd32 imm_usub32 imm_uadd64 imm_usub64 cold_cross gc_cold narrow_store zero_load narrow_conv globals_addend tls_fold tls_migrate pressure_frame idiom_loops idiom_overlap gc_idiom operand_forms loop_reload flag_tests address_forms carry_overflow deep_loops wide_float fma copy_runs copy_words word_forms carry_words turned_numbers masked_copies low_halves shifted_pairs raise_ways held_ahead held_kinds held_numbers held_store held_steps held_ways asm_live asm_instructions float_args loop_shapes literal_runs"
 # The generated programs of inline asm, one a seed.
 ASM_SEEDS="1 2 3 4 5 6 10 12"
 case "$HOST_ARCH" in x86_64) ASM_ARCH=x86_64 ;; *) ASM_ARCH=aarch64 ;; esac
@@ -108,6 +110,22 @@ if [ "${RELEASE_DIFF_ALL:-0}" = 1 ]; then
   else
     fail 'a program of the corpus differs from the hosted run'
   fi
+fi
+
+# The functions of loop_shapes whose loops have no cold block that jumps back: every branch back in them turns a loop.
+HEADS=(::turns_plain ::turns_meet ::turns_nested ::turns_break ::turns_down ::turns_near_top ::turns_until ::turns_while_true ::turns_search)
+# loop_heads <tool>: the fixture built by <tool> at --release, asked for its loops. 0 right, 1 wrong, 2 not asked.
+loop_heads() {
+  IYI_PATH="$REPO/src" "$1" "$FIX/loop_shapes.iyi" -o "$WORK/loop_shapes" --target "$TRIPLE" --pipeline typed --prelude --release >"$WORK/heads.build.log" 2>&1 ||
+    { tail -n 20 "$WORK/heads.build.log"; return 2; }
+  "$PY" "$REPO/bench/loop_heads.py" "$WORK/loop_shapes" "${HEADS[@]}" >"$WORK/heads.log" 2>&1
+  local status=$?
+  tail -n 4 "$WORK/heads.log"
+  return "$status"
+}
+if [ "$HOST_ID" = linux-x86_64 ]; then
+  echo '== 2c. loop heads of loop_shapes'
+  loop_heads "$TOOL" || fail 'a loop of loop_shapes does not turn by a conditional branch to a 16-byte boundary'
 fi
 
 # A check for prove_mutation: build the mutant tool and run the programs it is meant to break. 1 = a difference is seen.
@@ -635,8 +653,8 @@ mutation 'isel: an address made of a number is named by the number of its base' 
   '    held = @held.held?(p) || @held.made_ahead?(p, p.args[0])' \
   '    held = false' release held_numbers held_steps
 mutation 'peephole: an address is folded back into its loads behind a call' "$PEEP" \
-  '    return -1 if inst.call # address-over-call' \
-  '    nil # address-over-call' release held_kinds
+  '    return -1 if inst.call                               # address-over-call' \
+  '    nil                                                  # address-over-call' release held_kinds
 
 # Words read in part, joined and put together again.
 # Where a pass runs, the product is gone ahead of the back end: -O0 and --debug builds keep it.
@@ -664,6 +682,27 @@ mutation 'fold: a sign extension to 128 bits is taken to have an empty high word
 mutation 'isel: a 128-bit shift by over 64 is one short' "$ISEL" \
   '      return [const_gpr(0_i64), by == 64_i64 ? a[0] : tied_imm(XOp::ShlImm, a[0], by - 64_i64)] if by >= 64_i64 # wide-shift-word' \
   '      return [const_gpr(0_i64), by == 64_i64 ? a[0] : tied_imm(XOp::ShlImm, a[0], by - 63_i64)] if by >= 64_i64 # wide-shift-word' release word_forms
+mutation 'simplify: the halves of two other sums are taken for a carry' src/compiler/ir/opt/simplify.iyi \
+  '    return nil unless (p == a && q == b) || (p == b && q == a) # carry-of-the-same-two' \
+  '    return nil if p.nil? || q.nil? # carry-of-the-same-two' release carry_words
+mutation 'simplify: a high half a place short is taken for one of a carry' src/compiler/ir/opt/simplify.iyi \
+  '    by.as(Inst).aux_int == 64_i64 && by.as(Inst).aux_hi == 0_i64 ? shift.args[0] : nil # carry-shift-64' \
+  '    by.as(Inst).aux_int >= 63_i64 && by.as(Inst).aux_hi == 0_i64 ? shift.args[0] : nil # carry-shift-64' release carry_words
+mutation 'fold: a shift by 63 is taken to empty the high word' src/compiler/ir/opt/fold.iyi \
+  '    return by.as(Inst).aux_int >= 64_i64 && by.as(Inst).aux_int < 128_i64 # wide-high-shift' \
+  '    return by.as(Inst).aux_int >= 63_i64 && by.as(Inst).aux_int < 128_i64 # wide-high-shift' release carry_words
+mutation 'isel: any compare after a 128-bit add is answered with its carry' "$ISEL" \
+  '      if test.op == Op::ICmp && test.aux_int == IntPredicate::ULT.value.to_i64 && test.args[0] == sum && (test.args[1] == sum.args[0] || test.args[1] == sum.args[1]) && !@deferred.has_key?(test) # wide-carry-flag' \
+  '      if test.op == Op::ICmp && test.aux_int == IntPredicate::ULT.value.to_i64 && test.args[0] == sum && !@deferred.has_key?(test) # wide-carry-flag' release carry_words
+mutation 'isel: whether a 128-bit add did not wrap is answered with its carry' "$ISEL" \
+  '      if test.op == Op::ICmp && test.aux_int == IntPredicate::ULT.value.to_i64 && test.args[0] == sum && (test.args[1] == sum.args[0] || test.args[1] == sum.args[1]) && !@deferred.has_key?(test) # wide-carry-flag' \
+  '      if test.op == Op::ICmp && (test.aux_int == IntPredicate::ULT.value.to_i64 || test.aux_int == IntPredicate::UGE.value.to_i64) && test.args[0] == sum && (test.args[1] == sum.args[0] || test.args[1] == sum.args[1]) && !@deferred.has_key?(test) # wide-carry-flag' release carry_words
+mutation 'simplify: a difference with the number on its left is turned round' src/compiler/ir/opt/simplify.iyi \
+  '      value = number_last(inst) if !value && (inst.op == Op::Add || inst.op == Op::Mul || inst.op == Op::And || inst.op == Op::Or || inst.op == Op::Xor)' \
+  '      value = number_last(inst) if !value && (inst.op == Op::Add || inst.op == Op::Sub || inst.op == Op::Mul || inst.op == Op::And || inst.op == Op::Or || inst.op == Op::Xor)' release turned_numbers
+mutation 'peephole: the low half of a value that is still read is taken as its low byte' "$PEEP" \
+  '            m.imm = sum.imm == 255_i64 ? 8_i64 : 16_i64' \
+  '            m.imm = 8_i64' release masked_copies
 mutation 'peephole: a compare is dropped where two ways meet' "$PEEP" \
   '      from[s] = from[s] == -1 ? b : -2 if s >= 0 && s < n' \
   '      from[s] = b if s >= 0 && s < n' release word_forms
@@ -713,6 +752,23 @@ mutation 'regalloc: a store to a spill slot is dropped though the slot is read b
 # spill-end
 X86_PRESSURE=1 mutation 'regalloc: how often a block runs is not held to a number that can be added up' "$RA" \
   '      while d > 0 && factor < most_frequent # deep-loops-saturate' '      while d > 0 && factor < limit # deep-loops-saturate' release deep_loops
+
+mutation 'peephole: a loop test whose other way does not follow is left to fall through' "$PEEP" \
+  'return if follows && other == after # loop-test-falls' 'return if follows # loop-test-falls' release loop_shapes
+
+# The same for what no output shows: build the mutant tool and ask loop_shapes for its loops.
+mutant_heads() {
+  build_tool "$WORK/mutant" || { tail -n 20 "$WORK/build.log"; return 2; }
+  loop_heads "$WORK/mutant$EXE"
+}
+if [ "$HOST_ID" = linux-x86_64 ]; then
+  MUTATIONS_RUN=$((MUTATIONS_RUN + 2))
+  prove_mutation 'encoder: a loop head is not aligned' "$REPO/$ENCODE" \
+    '    put_nops(enc.bytes, ((16_i64 - (enc.here & 15_i64)) & 15_i64).to_i32) if heads[at] # loop-head-aligned
+' '' -- mutant_heads || fail 'encoder: a loop head is not aligned was not caught'
+  prove_mutation 'peephole: a loop test of two parts is copied one part' "$REPO/$PEEP" \
+    'LOOP_TEST_PARTS = 2 # loop-test-parts' 'LOOP_TEST_PARTS = 1 # loop-test-parts' -- mutant_heads || fail 'peephole: a loop test of two parts was not caught'
+fi
 
 echo "mutations run: $MUTATIONS_RUN ($HOST_ID)"
 if [ "$failures" -eq 0 ]; then

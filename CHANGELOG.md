@@ -62,6 +62,11 @@ repaired (see Fixed).
 - **A `@[ThreadLocal]` variable may hold no object**, which the collector would
   have missed.
 - **`ldflags:` runs no command.** `pkg_config:` asks for a library's flags.
+- **An `llvm.` name in a `lib` is lowered by this compiler or refused** by
+  `iyi check`, which names `asm`: 0.22.0 handed any name to LLVM. Pause, the
+  fences, `rdtsc`, `readcyclecounter`, the arm64 hints and barriers, `expect`,
+  `lrint`, the stack pointer's save and the rest the guide lists are lowered
+  (#483).
 - **Answers that changed:** collections of two element types compare element by
   element; `Float#infinite?` is true or false; a symbol prints as `:name`; a
   loop method answers nil where its `break` is not taken; NaN sorts after every
@@ -73,10 +78,26 @@ repaired (see Fixed).
   Linux on x86-64 and arm64 with glibc or musl, macOS on arm64, Windows on
   x86-64, and WebAssembly under WASI or in a browser, with no linker there.
 - **An archive for Linux on arm64.**
+- **HTTP/3**: `std/http3` serves and makes requests over QUIC, with
+  `std/quic_endpoint`, `std/qpack` and `std/alt_svc` under it (#304, @jwaldrip).
 - **`iyi guide`**, the language guide in the binary, and `iyi guide skill` for
   coding agents.
 - **`iyi test --cached`** runs what changed, and `--explain` says why.
+- **Post-quantum TLS and certificates** (#303, @jwaldrip): `std/mldsa`
+  (ML-DSA-44, -65, -87) in `std/x509` and TLS 1.3, ML-KEM-1024, and the
+  SecP256r1MLKEM768 and SecP384r1MLKEM1024 hybrid groups.
+- **`std/mtc`** (#305, @jwaldrip): Merkle Tree Certificates
+  (draft-ietf-plants-merkle-tree-certs-09), verified by `std/x509` and
+  negotiated by `std/tls`.
 - **Property tests and allocation budgets**, `std/property` and `std/budget`.
+- **`std/region`**, raw bytes bump-allocated and freed all at once,
+  `@[Unsafe]` (#431, @jwaldrip).
+- **`iyi test --list`** prints the tests a run would run, and `--reaching NAME`
+  only those whose program reaches a definition (#444, @jwaldrip). The MCP
+  `test` tool takes `reaching`.
+- **`iyi perf FILE`** builds a program that counts its allocations, runs it and
+  reports what it cost; `--save` keeps that as a baseline, and `--compare` fails
+  a change that allocates more (#445, @jwaldrip).
 - **`iyi lsp`** in one process: references, renames and calls through a whole
   workspace while hover and completion go on.
 - **`--debug` together with `--release`**, on three systems.
@@ -88,22 +109,45 @@ repaired (see Fixed).
 
 ### Changed
 
+- **`--release` on x86-64 Linux and macOS keeps a `Float32` or `Float64` that a loop
+  updates in a register** across the loop's calls. A sum or a position carried
+  through a loop with calls on some of its ways waited at every turn for memory:
+  kilim's Markdown relayout took 1.3 to 1.45 times what it takes built by 0.22.0,
+  and takes 1.05 to 1.15 times now.
+- **`iyi test` answers a test from its last pass** while nothing it was built
+  from has changed (#471, @jwaldrip). A plain run does what `--cached` did,
+  `--json` and the named cases included. A test that reads the clock, files or
+  the network, or starts processes, always runs; `--no-cached` runs every test,
+  and Windows runs every test unless `--cached` is given.
 - **A build without a flag optimizes** (@jwaldrip), and its programs run faster
   than 0.22.0's did; `hello` is a quarter smaller than 0.22.0's, with `--release` half its size.
 - **A `--release` program is smaller.** A constant nothing reads leaves nothing
   behind (std's Unicode tables stayed in programs that never read them), the
-  places where a function fails the same check are one, and a long literal of
-  numbers is copied from a constant. On Windows kilim's `bench/core` is 16%
-  smaller and iyi-metric 22% smaller than without these.
+  copies of one check fail in one place, and a long literal of numbers is copied
+  from a constant. On Windows kilim's `bench/core` is 15% smaller and iyi-metric
+  20% smaller than without these.
   An array index out of range is refused by one def out of line, so a site
   passes the index and the size instead of building the message: on x86-64
   Windows the code those sites take is 73% smaller in kilim's `bench/core` and
   63% smaller in iyi-metric.
   A program carries the class names a failed `.as` can print, those its source
   types allow, and no longer every type's.
+- **A `--release` build runs the last part of the optimizer on the code
+  generator's threads** (#476, @jwaldrip). The passes after escape analysis run
+  on a copy of each function where its code is made, and a rebuild takes an
+  unchanged function's code from the last build without running them.
+- **An arm64 function with a small frame makes it in one step** (#477,
+  @jwaldrip): the pair that saves the frame record moves the stack pointer down
+  for the slots too.
 - **Faster library**: `to_s` of integers, comparing, copying and trimming
   strings, `StaticArray`, `Hash#dup` (@jwaldrip), and a collector that asks for
   fewer helper threads.
+- **The collector's mark costs less processor time** (#473, @jwaldrip): a mark
+  worker keeps a live count for each of up to 64 arenas and adds each once,
+  where it added one count, atomically, at every change of arena. Building the
+  compiler with itself took 49% fewer cycles in a debug build and 30% fewer
+  with `--release` on an 18-core arm64 Mac, as measured on the change; on a
+  32 GB x86-64 Linux machine the difference was within the noise.
 - **A server's memory stops growing with the time it runs**: task stacks are
   shared by its threads.
 - **`--release` compares with a string literal and reads digits with fewer
@@ -112,6 +156,22 @@ repaired (see Fixed).
   `b >= 48_u8 && b <= 57_u8` has 48 taken from it without a second test.
   Reading JSON with `PullParser` takes as many instructions as with 0.22.0,
   where it took 8% more.
+- **`--release` checks a value read from a new block once.** The size asked of
+  `Pointer(T).malloc` was taken for an address, and nothing read from the block
+  could be folded: a checked conversion of it stayed two comparisons joined.
+  `String#tr`, which reads such a table for every byte, is a fifth faster.
+- **`--release` adds and multiplies long numbers in fewer instructions.** The
+  carry of a 128-bit sum is read off the addition that makes it, and a number
+  shifted down by a word is known to have an empty upper half: `std/big`'s
+  checks take 1.03 times 0.22.0's instructions, where they took 1.33 times.
+- **`--release` indexes `table[256 + i]` without working the sum out first.** A
+  number written on the left of a sum, a product or a bit operation is used as
+  one written on the right is: `std/password`'s checks take a fifth fewer
+  instructions.
+- **`--release` adds two words of memory in one instruction fewer.** One of them
+  is read by the addition (or the bit operation) itself, and the low byte of a
+  value that is used again is taken in one move: `std/password`'s checks take a
+  further 8% fewer instructions.
 - **JSON numbers of 16 to 18 digits are read without a copy of their text.** A
   double written in full has seventeen: reading such a document with
   `PullParser` or `from_json` takes a fifth fewer instructions, and nothing is
@@ -123,11 +183,35 @@ repaired (see Fixed).
 - **The compiler takes less time and memory**: `iyi check` of an application does
   a twentieth less work, a quarter less on kilim's `smoke_access`, and a build
   without a flag of a 618-line program peaks at two thirds of the memory.
+- **The compiler's heap ceiling follows the machine** (#475, @jwaldrip). It was
+  4 GiB everywhere; it is now a quarter of physical memory, from 4 to 8 GiB,
+  and on Linux of the control group's limit where that is lower. A machine of
+  16 GB or less and Windows keep 4 GiB. A larger machine spends more memory on
+  a large compile and less processor time: on a 32 GB Linux machine, building
+  the compiler peaks at 5.3 GB for 4.2 without `--release` and 6.9 for 4.9
+  with it, for about 30% and 40% less processor time.
 - **Windows** says which request for memory failed, finds its name servers after
   an adapter has gone, and asks them over TCP when UDP is silent.
 
 ### Fixed
 
+- **Programs 0.22.0 builds are no longer refused by a fault of the
+  compiler's own or by a wrong error.** A call in a proc or a constant whose
+  subclass has a def that would take a number only by converting it; a call on
+  a union holding a module nothing includes, typed again with a subclass; a
+  spawn writing a value whose generic module has a def with macro code naming
+  the module's parameter; `x.as(T)` where a proc writes `x`; and a local that a
+  block, or a `defer` cleanup, declares under a name also declared later
+  (`variable 'a' already declared`).
+
+- **A call on one of several classes runs the class's own method after a local
+  is given another type further down, as in 0.22.0.** With a method that asks
+  `{{ @type }}` in the class above and a local declared with a type or held by a
+  closure, the call could run the class above's copy instead of the class's own
+  method, and where a generic class stands below, `typeof`, `is_a?` and an
+  overload could see an instance such as `Kid(Nil)` that the program never
+  makes. Some forms with a closure or a loop still do, and past 20,000 methods
+  typed again in one build nothing is undone.
 - **A value nothing reads again is no longer kept by a register.** The collector
   marked from a register that still held a tree built and dropped a moment
   before, so a `--release` program that builds and drops trees in a loop kept one
@@ -139,6 +223,13 @@ repaired (see Fixed).
   `instance_sizeof`. `f(x : Fn?)` of `alias Fn = Proc(Fn?, Nil)` was refused as
   "to be (Proc | Nil), not (Proc | Nil)", and a missing method did not name the
   alias. `a[0].responds_to?(:size)` answered true where 0.22.0 answers false.
+- **A macro's `resolve` of a union is what each member resolves to, as in
+  0.22.0.** `parse_type("T?").resolve.union_types` answered without the
+  subclasses of `T` and in another order, and a member that is itself a union
+  (`T | String` with `T` a union) was flattened; `Int32 | Int32` was merged. In a
+  def's body `parse_type(...).resolve?` could be `nil` for a type that is there,
+  `X.class.class` written as a type is `Object.class`, and the class of a generic
+  module's instance has no superclass. All without a word.
 - **A macro reads a generic's instance as 0.22.0 does where the generic has a
   class below it, or is abstract.** Written as a type (an alias of a union, a
   type argument, a variable's declaration) it is a hierarchy, neither a class nor
@@ -161,7 +252,20 @@ repaired (see Fixed).
   as in 0.22.0.** With `class Held(T)` including `Shown` and
   `class Below < Held(Int32)`, a value typed as `Shown` left `Below` out of its
   types until one was passed as `Shown`: `pick(x : Held(T)) forall T` took a
-  `Held(Char)` that 0.22.0 gives to `pick(x)`.
+  `Held(Char)` that 0.22.0 gives to `pick(x)`. The same for a generic module the
+  class includes with its arguments written, `include Shown(Int32)`.
+
+- **An abstract generic class that includes a module gives the module no
+  value of its own, as in 0.22.0.** `abstract class Held(T)` with
+  `include Shown` left `Held(Int32)` among the types of a value typed as
+  `Shown` after `is_a?`: `typeof` named it, and `pick(x : Held(T)) forall T`
+  could take a value 0.22.0 gives to `pick(x)`.
+
+- **`forall T` given a value of a class hierarchy picks as 0.22.0 does when an
+  overload writes an instance of the generic.** `def h(x : Box(Array(Int32)))`
+  beside `def h(x : Nil)` makes that instance where the two are declared, before
+  `class IntBox < Box(Int32)` below them: `pick(x : Box(T)) forall T` binds `T`
+  from the first of the two, and the other order ran another overload.
 
 - **A recursive alias named in a union inside its own value builds, as in
   0.22.0.** `alias Tree = Int32 | Array(Tree?)`, and the same in a `Hash`, a
@@ -188,6 +292,14 @@ repaired (see Fixed).
   where it is written, as in 0.22.0.** `puts 0` above `module M` holding only
   `{{ "puts 1".id }}` printed `1` before `0`: the statements of such a body ran
   before the program's own.
+- **Programs 0.22.0 refuses that a build took are refused as it refuses them:**
+  an argument no built-in generic holds (`alias P = Pointer(Float)`,
+  `alias U = {Float}`, `Float ->`, `@p : Pointer(Float)?`); `U.new` of
+  `alias U = Array(Float)`; a macro's `Union(G, Int32)` of a bare generic or
+  `Pointer(Float)`; a declaration after a `defer` a macro wrote in the same body
+  (`can't declare def dynamically`); and, where two files of one package declare
+  one module (`module tally` beside `module shop/tally`), a name they import
+  from two modules, or a definition that reaches what its file did not import.
 - **A `defer` a macro writes as the whole of a class body builds**, as in 0.22.0.
   A build refused it ("visit(Defer) is not ported yet").
 - **A block that yields a proc meets a written proc type as in 0.22.0.**
@@ -343,6 +455,90 @@ What the new compiler got wrong before it was released, how it was written and w
 the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.md).
 
 #### What the compiler written in iyi does
+
+- **HTTP/3 (RFC 9114).** `std/http3` serves and makes requests over QUIC.
+  `Http3Server.bind` takes a TLS server configuration whose ALPN includes
+  `h3` and runs the same `Request -> Response` handler as `Server.serve`.
+  `stop` sends GOAWAY, gives requests in flight `drain_ms` to finish, and
+  closes with H3_NO_ERROR. `Http3Client.connect` holds one connection to one
+  origin for the length of its block; `Http3.get` and `Http3.request` make
+  one request from a URL. Bodies stream under QUIC flow control, field
+  sections use QPACK with its dynamic table, and a malformed message is a
+  stream error that leaves the connection open. `Http3Settings` bounds a
+  server: `max_requests` requests in flight across its connections,
+  `header_timeout_ms` and `request_timeout_ms` for each request, and
+  `max_body` for each body, where a declared length past the limit is
+  answered 413 before the handler runs, and `write_timeout_ms` bounds an
+  answer the client does not read. A client's `response_timeout_ms` bounds
+  the wait for the final response head and `pause_timeout_ms` each wait on
+  the server. An `Http3Error` says whether
+  the request was `unprocessed` and can be sent again, whether the peer
+  asked for `fallback` to another HTTP version, and carries a
+  `transport_code` when QUIC closed the connection. Server push, CONNECT,
+  datagrams, priorities and 0-RTT are not implemented; CONNECT is answered
+  501. The exercises run the client against the server in one process. A
+  second driver runs curl `--http3-only` and `aioquic` against the server,
+  and the client against an `aioquic` server. UDP says nothing of an address
+  where nothing listens, so of a name's addresses each but the last gets
+  1.5 s before the others have their turn. A connection keeps about 1.5 KB
+  of the server's memory for each request it has served, so a server takes
+  `max_requests_per_connection` requests on one (1000 by default, 0 for no
+  limit), then sends GOAWAY and closes it once they are answered; what comes
+  after is `unprocessed`, to be asked on a new connection (#304, @jwaldrip).
+
+- **A QUIC endpoint over UDP.** `std/quic_endpoint` adds `QuicServer` and
+  `QuicClient`, which carry `std/quic_core` connections over UDP sockets and
+  hand out `QuicConnection` and `QuicStream`. The client follows a Retry,
+  and the server answers an unknown version with Version Negotiation. A
+  server holds nothing for an Initial that does not authenticate, and past
+  `retry_threshold` unvalidated connections answers a new client with a
+  Retry. Out-of-order data and unacknowledged connection ID retirements are
+  bounded.
+  `QuicConnection#drain` waits for written stream data to be acknowledged,
+  and a stream's buffers are released once both directions have finished.
+  0-RTT, migration, issuing new connection IDs, stateless resets, path-MTU
+  discovery and ECN are not implemented. The exercise passes transfers
+  through a relay that drops and reorders datagrams, and can run both roles
+  against `aioquic`.
+
+- **Alt-Svc (RFC 7838).** `std/alt_svc` parses and writes the header and
+  keeps an `AltSvcCache` of h3 alternatives with their lifetimes.
+  `AltSvcClient` sends the first request to an `https://` origin over TCP
+  and later ones over HTTP/3 once the origin has advertised an alternative
+  on the same host. It checks the alternative's certificate against the
+  origin's name, sends `Alt-Used`, drops an alternative on 421, and falls
+  back to TCP when the alternative fails. After a request has been sent it
+  retries an idempotent method, and any other method only when the server
+  reports the request unprocessed or asks for another HTTP version. The
+  `HTTPClient`'s resolver and `timeout_ms` apply over HTTP/3 too.
+  Alternatives on other hosts, the HTTP/2 ALTSVC frame and HTTPS records
+  are not used.
+
+- **QUIC connection building blocks.** Separate modules encode and validate
+  transport parameters and packet headers, track acknowledgments and loss,
+  and buffer streams with flow control. A transport-independent core drives
+  the TLS handshake, packet spaces, stream frames, recovery, close and key
+  phase updates. `UdpSocket#send_to?` returns address and socket failures
+  as values. Recovery does not retain descriptors for packets acknowledged
+  after they were declared lost, or timestamps for ACK-only packets.
+
+- **A QUIC transport can drive the TLS 1.3 handshake without TLS records.**
+  `TlsClient.quic` and `TlsServer.quic` use a `TlsQuicLink` to exchange
+  handshake bytes and traffic secrets by encryption level. QUIC requires
+  ALPN and exchanges transport parameters in extension 57. ECH and 0-RTT
+  are refused on this interface; the caller owns QUIC packet transport.
+
+- **QUIC version 1 primitives (RFC 9000 and RFC 9001).** `std/quic`
+  provides variable-length integers, packet numbers, transport frames,
+  Initial key derivation, Retry integrity, and AES-GCM or ChaCha20-Poly1305
+  packet and header protection. The exercise checks RFC packet vectors and
+  can compare packet protection against `aioquic`.
+
+- **QPACK field compression (RFC 9204).** `std/qpack` encodes and decodes
+  field sections, dynamic-table instructions and decoder feedback, including
+  blocked streams and HPACK Huffman coding. `std/http3` uses it for request
+  and response fields. The exercise checks the RFC Appendix B exchanges and
+  refusals, and can compare both directions with `pylsqpack`.
 
 - **The self-hosted compiler builds for arm64 Linux.** `iyi build --target
   aarch64-linux-gnu` (or `-musl`) writes a static executable from any host,
@@ -1263,6 +1459,12 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
   `Int64` took two elements a register, and now takes four: the loop in #462
   runs about a quarter faster on x86-64.
 
+- **`--release` copies a few more methods into their callers, in the
+  self-hosted compiler.** A method handed a struct is copied in wherever it is
+  called, outside loops too, when the struct's fields make up what it has over
+  the usual size, unless the caller may call itself again. The HPKE and P-384
+  checks run 4 to 5% fewer instructions.
+
 - **`--release` programs that compare or pass structs run faster, in the
   self-hosted compiler.** A field of a struct read from an array is read where it
   is first compared or used, not every field ahead of the first, and a large
@@ -1272,10 +1474,13 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
   resize of 10,000 paragraphs 1.4 times as long where it took 2.2.
 
 - **A program of one thread collects sooner done on a machine of 8 to 15
-  cores.** Its mark asks for every helper on 8 cores and for fewer the more
-  there are up to 15, where it asked for two and one more for every 8 MiB
-  alive. A binary-trees run on 8 cores takes 12% less time for 9% more
-  processor time; under 8 cores and from 16 up nothing changes.
+  cores, and on Windows of 8 or more.** Its mark asks for every helper on 8
+  cores and for fewer the more there are up to 15, where it asked for two and
+  one more for every 8 MiB alive. A binary-trees run on 8 cores takes 12% less
+  time for 9% more processor time. Windows asks for eight from 8 cores on: on
+  a machine of 20 logical processors binary trees take 1.13 s where they took
+  1.50, in the same processor time. Under 8 cores nothing changes, nor from 16
+  up on the other systems.
 
 - **An arm64 program extends a 32-bit value to 64 bits only where something
   reads the upper half** (#472, Jason Waldrip). Extensions and signed 32-bit
@@ -2395,6 +2600,59 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
 
 #### The language, the library and the runtime
 
+- **std/mtc: Merkle Tree Certificate proof verification.** Reads the
+  draft-ietf-plants-merkle-tree-certs-09 MTCProof, SHA-256 CA parameters,
+  and certificate log entry; checks subtree inclusion, configured
+  landmarks, serial revocation, and CA and cosigner signatures with
+  ML-DSA, Ed25519, ECDSA or RSA. `bench/std_mtc_exercise.sh` checks
+  published large-tree vectors, certificates from the IETF demo, and
+  signatures from Python cryptography, and catches a removed CA signature
+  check. `std/x509` verifies a policy-bound MTC leaf with the existing
+  path checks, and `std/tls` negotiates standalone CA IDs and can present
+  a configured standalone MTC. Landmark updates and server-side
+  landmark-relative selection remain outside this module (#305, @jwaldrip).
+
+- **std/mlkem: ML-KEM-1024 (FIPS 203).** `MlKem1024` and
+  `MlKem1024PrivateKey` beside ML-KEM-768's, the parameter set CNSA 2.0
+  asks for, over the same K-PKE, which now takes k, du and dv (ML-KEM-768's
+  code and its machine-code checks are unchanged).
+  `bench/std_mlkem1024_exercise.sh` holds it to a subset of NIST's ACVP
+  vectors (key generation, encapsulation, decapsulation with implicit
+  rejection, both key checks), plain and `--release`, and to Python's
+  `cryptography`.
+
+- **ML-DSA certificates and TLS 1.3 authentication.** `std/x509` reads
+  and signs RFC 9881 ML-DSA-44, -65 and -87 certificates and PKCS #8
+  private keys. `std/tls` offers and verifies their CertificateVerify
+  schemes and presents ML-DSA identities in TLS 1.3, including mutual TLS.
+  ML-DSA is not used in TLS 1.2.
+
+- **std/tls: RFC 10024 P-curve and ML-KEM hybrid groups.**
+  TLS 1.3 clients and servers support SecP256r1MLKEM768 and
+  SecP384r1MLKEM1024, including HelloRetryRequest and peer key checks.
+  `TlsConfig#groups` chooses the exact client offer; by default the
+  ClientHello sends the same X25519MLKEM768 and X25519 shares as before.
+  The server prefers the three hybrids in `TlsServerConfig#groups` order.
+
+- **std/mldsa: ML-DSA (FIPS 204), the post-quantum signature, in iyi.**
+  ML-DSA-44, ML-DSA-65 and ML-DSA-87: key generation from a 32-byte seed
+  (Algorithm 6), the key read back from its 2,560, 4,032 or 4,896 bytes
+  and checked (a coefficient of s1 or s2 out of range, a tr or t0 the rest of
+  the key does not compute), signing with a context, hedged or
+  deterministic (Algorithms 2 and 7), and verification (Algorithms 3 and 8).
+  It imports std/digest's SHAKE128 and SHAKE256 and nothing else.
+  `bench/std_mldsa_exercise.sh` holds it to a subset of NIST's ACVP vectors
+  (`bench/std_mldsa_fixture`: key generation, signing on the external and
+  internal interfaces, deterministic and hedged, and verification with its
+  modified-signature cases), plain and `--release`, and to Python's
+  `cryptography`, each side's keys signed by and verified under the other's,
+  and a copy of the module with one rounding constant changed is caught at
+  the first ACVP signature. `sign_mu` and `verify_mu` are FIPS 204's
+  external mu, and the gate also runs a subset of Project Wycheproof's
+  vectors, its harness from Onurcan Genç (#464). Not yet: SLH-DSA (FIPS
+  205), a timing measurement of the signing path, and the pre-hash
+  interface (HashML-DSA). Both post-quantum PRs are @jwaldrip's (#303).
+
 - **A thread holds nothing its parent had in a register, on Linux.** `clone`
   gives a new thread its parent's registers, and the thread's first frames kept
   them as long as it lived: 61 MiB of a text a task had made stayed in a worker
@@ -2444,6 +2702,13 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
   block that allocates more often than it promised, `bytes:` bounds the bytes
   too, and `count_allocs { ... }` answers both. `iyi test` builds a test that
   imports it with the counters, `-Diyi_count_allocs`; no other program has them.
+
+- **`std/region`, a low-level raw-memory allocator with bulk free.**
+  `Region#alloc` carves zeroed bytes from chunks the collector owns; `free`
+  makes every object in the region dead at once, zeroes and keeps its chunks,
+  and gives an oversized request's chunk back; `release` gives the rest back.
+  It knows no types and checks no lifetime, and the module is `@[Unsafe]`: a
+  reference that outlives `free` dangles (#431, @jwaldrip).
 
 - **There is an archive for Linux on arm64**, `iyi-<version>-linux-arm64.tar.gz`,
   and `install.sh` takes it. Its compiler is one static program that asks for
@@ -2704,6 +2969,12 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
   `Int32` and shifts and joins what it read waited for each sign extension in
   turn. Decoding Base64 (iyi-metric's Base64Decode, `--release`) took 1.4
   times as long as with 0.22.0 and now takes as long.
+
+- **On x86-64 every loop begins on a 16-byte boundary, and a loop whose test
+  stands at its head makes the test itself at the end of a turn**, as LLVM
+  lays them out. A loop of a few instructions across a boundary ran markedly
+  slower. On iyi-metric's programs (`--release`), Revcomp, Base64Decode and
+  RegexDna take about 5% less time.
 
 - **A loop that turns integers into floats is up to six times as fast on
   x86-64.** `cvtsi2sd`, `sqrtsd` and the conversions between `Float32` and
@@ -32968,7 +33239,7 @@ the same flags.
 
 - **`samples/iyi/calc`: a language, in the language.** Three modules — a
   scanner, a parser and an evaluator — reading a program from standard input,
-  written against iyi's own 38,674-line library and nothing else. Every other
+  written against iyi's own 38,747-line library and nothing else. Every other
   sample is a page long, and a language that has only been used for pages has
   not been used.
 

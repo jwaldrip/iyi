@@ -13,9 +13,9 @@ import compiler/foundation/error_text::{ExactOperation, KeptNames}
 import compiler/semantic/error_sites::{raise_at, ErrorHint, ErrorSites}
 import compiler/syntax/parser::{Parser}
 import compiler/syntax/token::{NumberKind}
-import compiler/syntax/ast::{AlignOf, AnnotationDef, InstanceAlignOf, InstanceSizeOf, SizeOf, UsingDecl}
+import compiler/syntax/ast::{AlignOf, AnnotationDef, Defer, InstanceAlignOf, InstanceSizeOf, SizeOf, UsingDecl}
 import compiler/syntax/ast::{ASTNode, Alias, And, Annotation, Arg, Assign, AssocTypeDecl, BoolLiteral, Call, CStructOrUnionDef, ClassDef, ClassVar, Def, EnumDef, Expressions, Extend, ExternalVar, FunDef, Generic, ImplDef, Include, ImportDecl, InstanceVar, LibDef, Macro, MacroExpression, MacroFor, MacroIf, MacroLiteral, Metaclass, ModuleDef, ModuleHeader, Nop, Not, NumberLiteral, Or, Path, Primitive, ProcNotation, Require, Self, Splat, StringLiteral, SymbolLiteral, TraitDef, TypeDeclaration, TypeDef, TypeOf, Union, Var, Visibility, VisibilityModifier}
-import compiler/syntax/ast::{NamedArgument, Splat, Underscore, Yield, MultiAssign, Out, UninitializedVar}
+import compiler/syntax/ast::{NamedArgument, Splat, Underscore, Yield, MultiAssign, Out, UninitializedVar, call_leaves_defer?}
 import compiler/syntax/ast::{HashLiteral, MacroVerbatim, NodeMap, OffsetOf, ProcLiteral, ProcPointer, ReadInstanceVar, RegexLiteral, Rescue}
 import compiler/syntax/visitor::{Visitor}
 import compiler/syntax/transformer::{Transformer}
@@ -939,6 +939,8 @@ pub abstract class ModuleType < NamedType
   # Where the file of the unit writes its `module` header (hosted ModuleType#iyi_unit_file). The places of the type begin
   # with a nested unit's when that file is read first: `module db/core` makes `Db` before `module db` does.
   property iyi_unit_place : Location? = nil
+  # Whether a second file declares this unit (`module tally` and `module shop/tally` in the package `.../shop`).
+  property iyi_unit_shared : Bool = false
 
   # A struct's argless `initialize` is generated here when the declarations are read, where hosted adds it when the
   # program is typed (its default `new` pass skips value types and runs after the top-level sites): a top-level site
@@ -1273,9 +1275,26 @@ pub abstract class ModuleType < NamedType
         place_by_strictness(l, a_def)
       end
       if (l.size > 1 || replaced) && l.any? { |d| d.args.any? { |arg| DeclarationOrder.writes_generic?(arg.restriction) } }
-        @program.compare_generics(self, a_def.name)
+        @program.compare_generics(self, a_def)
       end
     end
+  end
+
+  # Takes *copy* off again, and puts back the def that made way for it (Trace).
+  def take_back_def(copy : Def, replaced : Def?) : Nil
+    list = @defs[copy.name]?
+    return nil if list.nil?
+    at = list.index { |held| held.object_id == copy.object_id }
+    return nil if at.nil?
+    if old = replaced
+      old.next = nil
+      list[at] = old
+    else
+      list.delete_at(at)
+      @defs.delete(copy.name) if list.empty?
+    end
+    @program.bump_shape
+    nil
   end
 
   private def less_strict_before?(l : Array(Def), count : Int32, a_def : Def) : Bool
@@ -1325,12 +1344,19 @@ pub abstract class ModuleType < NamedType
   # Hosted compares a new def with each of its name before it (restrictions.cr compare_strictness), and to compare a
   # written generic it looks the instance up, which makes it: `def m(x : G(String) | Bb)` beside `def m(x : H)` makes
   # G(String), a subclass of G's parent that a virtual argument then meets. The same comparisons, in the same order,
-  # once instances can be made (DeclarationOrder.note_compared).
-  def compare_as_added(name : String) : Nil
-    list = @defs[name]?
-    return if list.nil?
-    placed = [] of Def
-    added_defs(list).each do |a_def|
+  # once instances can be made (DeclarationOrder.note_compared): *held* says how far they have been made, and they go
+  # on through *upto*.
+  def compare_as_added(held : ComparedOverloads, upto : Def) : Nil
+    defs = held.defs
+    if defs.empty?
+      list = @defs[upto.name]?
+      return if list.nil?
+      defs = held.defs = added_defs(list)
+    end
+    placed = held.placed
+    while held.at < defs.size
+      a_def = defs[held.at]
+      held.at += 1
       yields = DeclarationOrder.yields?(a_def)
       taken = false
       i = 0
@@ -1350,6 +1376,7 @@ pub abstract class ModuleType < NamedType
         i += 1
       end
       placed << a_def unless taken
+      break if a_def.node_id == upto.node_id
     end
   end
 
@@ -2576,7 +2603,7 @@ pub class DeclarationOrder
   end
 
   private def self.make_written(written : ASTNode, owner : ModuleType, vars : Array(String)?) : Nil
-    return if writes_free?(written, vars) || writes_underscore?(written)
+    return if writes_free?(written, vars) || writes_underscore?(written) || writes_unbound_subclass?(written, owner)
     # A written union is no instance of a class, its generic members are (and one of a recursive alias is not to be
     # merged here).
     if written.is_a?(Generic) && (name = written.name).is_a?(Path) && name.names.size == 1 && name.names[0] == "Union"
@@ -2590,6 +2617,20 @@ pub class DeclarationOrder
     program.lookup_written_type?(written, owner)
     program.private_paths_unresolved = saved_private
     nil
+  end
+
+  # Whether *node* writes, at any depth, a generic class whose own generic superclass is not bound yet
+  # (SemanticProgram#resolve_pending_generic_superclasses): it is declared further down than the comparison being made
+  # again, where hosted's lookup found nothing, and an instance made now would take no superclass arguments.
+  private def self.writes_unbound_subclass?(node : ASTNode, owner : ModuleType) : Bool
+    return node.types.any? { |member| writes_unbound_subclass?(member, owner) } if node.is_a?(Union)
+    return writes_unbound_subclass?(node.name, owner) if node.is_a?(Metaclass)
+    return false unless node.is_a?(Generic)
+    return true if node.type_vars.any? { |arg| writes_unbound_subclass?(arg, owner) }
+    name = node.name
+    return false unless name.is_a?(Path)
+    base = path_type(name, owner)
+    base.is_a?(GenericClassType) && base.superclass.is_a?(GenericClassType)
   end
 
   # Hosted looks a written instance up to compare two defs of a name (restrictions.cr Path#restriction_of?(Generic),
@@ -4776,7 +4817,8 @@ pub class UnionType < Type
     return false unless other.is_a?(UnionType)
     theirs = other.as(UnionType).union_types
     return false unless theirs.size == @union_types.size
-    @union_types.all? { |member| theirs.any? { |their| member.macro_same?(their) } }
+    # Both ways: a union `resolve` made may hold a type twice.
+    @union_types.all? { |member| theirs.any? { |their| member.macro_same?(their) } } && theirs.all? { |their| @union_types.any? { |member| their.macro_same?(member) } }
   end
 
   def name_without_arguments : String?
@@ -4955,9 +4997,9 @@ pub abstract class TypeHook
   abstract def virtual_of(type : Type) : Type
   # The union of the types as they are, classes of one hierarchy side by side.
   abstract def union_of(types : Array(Type)) : Type
-  # The refusal hosted's lookup(Union) gives a member that cannot be stored (type_lookup.cr: `can't use X in unions yet`),
-  # nil when it can be.
-  abstract def union_member_refusal(type : Type) : String?
+  # The refusal hosted's lookup gives a type that cannot be stored (type_lookup.cr: `can't use X in unions yet`), *where*
+  # naming what would hold it; nil when it can be.
+  abstract def unstored_refusal(type : Type, where : String) : String?
 end
 
 # Where an impl's method was written: its impl, and the label the hosted pass prints for it.
@@ -5237,6 +5279,7 @@ pub class MacroTypeKeys
     facts.is_annotation_type = mine.made_type.is_a?(AnnotationType)
     facts.annotation_of = ->(other : UInt64) : Array(Annotation)? { mine.macro_annotations(@@described[other.to_i32 - 1]) }
     facts.implements = ->(other : UInt64) : Bool? { mine.macro_implements?(@@described[other.to_i32 - 1]) }
+    facts.union_of = ->(members : Array(ASTNode)) : ASTNode? { MacroTypeLinks.resolved_union(members) }
     facts
   end
 end
@@ -5280,6 +5323,52 @@ pub class MacroTypeLinks
       MacroMemberNode.new(shape.name, shape.type_args, shape.sized, shape.facts || MacroTypeFacts.new, shape.member_facts)
     end
     node
+  end
+
+  # What `resolve` gives for a written union (hosted Program#union_of): the members as each resolved, Nil first and the
+  # others by name; one Nil goes last unless the union is two members and the other is a proc, or a reference type that is
+  # no hierarchy. Nil where a member is no type the program made.
+  def self.resolved_union(members : Array(ASTNode)) : ASTNode?
+    held = [] of {MacroMemberNode, Type, String}
+    members.each do |member|
+      return nil unless member.is_a?(TypeNode) && (facts = member.facts) && facts.type_key != 0_u64
+      type = MacroTypeKeys.made_type(facts.type_key)
+      return nil if type.nil?
+      shape = MacroMemberNode.new(member.name, member.type_args, member.sized, facts, member.member_facts)
+      order = type.nil_type? ? "" : (facts.hierarchy ? "#{type}+" : type.to_s)
+      held << {shape, type, order}
+    end
+    held = held.sorted_by { |member| member[2] }
+    if held[0][2].empty?
+      beside = held.size == 2 ? held[1] : nil
+      unless beside && (beside[0].name.starts_with?("Proc(") || (!beside[0].facts.hierarchy && reference_union_member?(beside[1])))
+        held << held.delete_at(0)
+      end
+    end
+    # The union the program compares is of these very types: one that is a union stays one, and one written twice is there
+    # twice.
+    program = held[0][1].program
+    node = written_union(UnionType.new(program, held.map { |member| member[1] }), program)
+    facts = node.facts.as(MacroTypeFacts)
+    facts.union_members = held.map { |member| member[0] }
+    facts.members_repeat = true
+    # Printed with the first Nil last, whatever the order.
+    names = held.map { |member| member[0].name }
+    if at = held.index { |member| member[2].empty? }
+      names << names.delete_at(at)
+    end
+    renamed = TypeNode.new("(#{names.join(" | ")})")
+    facts.bare_name = renamed.name
+    renamed.facts = facts
+    facts.instance_of = -> : ASTNode? { renamed }
+    renamed
+  end
+
+  # Whether one pointer holds a value of *type*, a member of a union (hosted Type#reference_like?): a union is one where
+  # each of its members is.
+  private def self.reference_union_member?(type : Type) : Bool
+    return type.union_types.all? { |one| reference_union_member?(one.devirtualize) } if type.is_a?(UnionType)
+    type.nil_type? || (!type.is_a?(MetaclassType) && type.macro_class? && !type.struct?)
   end
 
   # The type arguments of an instance (hosted TypeNode.type_vars, methods.cr:2602-2632); nil where one is a number.
@@ -6002,6 +6091,21 @@ pub class ArmLevels
   end
 end
 
+# What a typing gave the classes while a statement list settles (SemanticProgram#settling): a copy of a def that asks
+# `@type` on a class below, with the def that made way for it, or an instance of a generic below a class. What a call
+# finds hangs on both, so a pass thrown away takes its own back (MainVisitor#take_back_traces).
+pub class Trace
+  getter owner : ModuleType?
+  getter copy : Def?
+  getter replaced : Def?
+  getter heir : Type?
+  # SemanticProgram#nesting when it was made.
+  getter nesting : Int32
+
+  def initialize(@nesting : Int32, @owner : ModuleType?, @copy : Def?, @replaced : Def?, @heir : Type?)
+  end
+end
+
 # What *path* names in *scope* with the names of *imports*, found with nothing private or walled off in its way.
 pub class PathAnswer
   getter path : Path
@@ -6170,6 +6274,18 @@ pub class SemanticProgram < NonGenericModuleType
   property typed_defs : Int64 = 0_i64
   # How many writes the typed calls keep to make again (MainVisitor#keep_settle_redo); counted as typed_defs is.
   property kept_writes : Int64 = 0_i64
+
+  # How many statement lists are being settled, what their typing gave the classes (Trace), and how many times a pass took
+  # some of that back: a body typed before then may have found it. `nesting` counts the loops and blocks that are open,
+  # whose bodies are typed with what they learned the time before.
+  property settling : Int32 = 0
+  property nesting : Int32 = 0
+  getter traces : Array(Trace) = [] of Trace
+  # The size of `traces` when a constant or a generic's initializer was last typed.
+  property kept_at : Int32 = 0
+  property strays : Int32 = 0
+  # The instances typed again for that (MainVisitor::STRAY_BUDGET).
+  property stray_instances : Int32 = 0
 
   def tick_type_clock : Int32
     @type_clock += 1
@@ -6846,8 +6962,12 @@ pub class SemanticProgram < NonGenericModuleType
   @generated_news : Set(UInt64)
   @typing_news : Set(UInt64)
   @generated_initializes : Set(UInt64)
-  # The overloads that write a generic, whose comparisons make instances (ModuleType#compare_as_added).
-  @generic_compared : Array({ModuleType, String}) = [] of {ModuleType, String}
+  # The overloads that write a generic, whose comparisons make instances (ModuleType#compare_as_added): what waits for
+  # instances to be made, in the order it was declared, how much of that is done, and each name's comparisons by its
+  # owner's object id and its name.
+  @waiting_comparisons : Array(WaitingComparisons) = [] of WaitingComparisons
+  @comparisons_done : Int32 = 0
+  @compared_overloads : Hash({UInt64, String}, ComparedOverloads) = Hash({UInt64, String}, ComparedOverloads).new
   # Set while those comparisons are made again.
   getter? making_compared : Bool = false
   # The classes define_default_new_single has completed once (by object id; a type lives as long as its
@@ -6867,6 +6987,8 @@ pub class SemanticProgram < NonGenericModuleType
   # Hosted keeps the imports of every file with no `module` header in the program's own scope (`using_modules?` of the
   # program), whichever of them wrote them: the names those files imported so far, same shape as current_imports.
   getter headerless_imports : Hash(String, Type) = Hash(String, Type).new
+  # The expansions of hooks the declarations pass placed in bodies (TopLevelVisitor#expand_hook).
+  getter hook_statements : Set(UInt64) = Set(UInt64).new
   # The defs those files import by name.
   getter headerless_import_defs : Hash(String, Array(Def)) = Hash(String, Array(Def)).new
   # While a lookup for the not-reopening check stands in the program, the table imported_type? reads in place of the
@@ -7484,6 +7606,23 @@ pub class SemanticProgram < NonGenericModuleType
     nil
   end
 
+  # Lays *copy* on *owner*, noted while a statement list settles.
+  def lay_copy(owner : ModuleType, copy : Def) : Nil
+    unless @settling > 0
+      owner.add_def(copy)
+      return nil
+    end
+    held = owner.defs[copy.name]?
+    before = held.nil? ? nil : held.dup
+    owner.add_def(copy)
+    replaced : Def? = nil
+    if before && (now = owner.defs[copy.name]?) && now.size == before.size
+      replaced = before.find { |other| now.none? { |kept| kept.object_id == other.object_id } }
+    end
+    @traces << Trace.new(@nesting, owner, copy, replaced, nil)
+    nil
+  end
+
   # *definition* is a copy of a def that a class above its own tells too (MainVisitor#told_above?).
   def record_copy_told_above(definition : Def) : Nil
     @copies_told_above.add(definition.node_id)
@@ -7585,16 +7724,41 @@ pub class SemanticProgram < NonGenericModuleType
     true
   end
 
-  # The comparisons of *owner*'s defs of *name* that make instances, now where they can be made and else once they can.
-  def compare_generics(owner : ModuleType, name : String) : Nil
+  # The comparisons of *owner*'s defs through *added* that make instances, now where they can be made and else once they
+  # can: hosted makes them as the def is added, between the instances of the generic superclasses declared before and
+  # after it, which a virtual value then meets in that order (resolve_pending_generic_superclasses).
+  def compare_generics(owner : ModuleType, added : Def) : Nil
     if @merge_hook
       @making_compared = true
-      owner.compare_as_added(name)
+      owner.compare_as_added(ComparedOverloads.new(owner), added)
       @making_compared = false
-    elsif !@generic_compared.any? { |held| held[0].object_id == owner.object_id && held[1] == name }
-      @generic_compared << {owner, name}
+      return
+    end
+    key = {owner.object_id, added.name}
+    held = @compared_overloads[key]?
+    if held.nil?
+      held = ComparedOverloads.new(owner)
+      @compared_overloads[key] = held
+    end
+    after = @pending_generic_superclasses.size
+    last = @waiting_comparisons.last?
+    if last && last.after == after && last.held.object_id == held.object_id
+      last.upto = added
+    else
+      @waiting_comparisons << WaitingComparisons.new(held, added, after)
     end
     nil
+  end
+
+  # The waiting comparisons declared before the generic superclass numbered *bound* was.
+  private def compare_declared_generics(bound : Int32) : Nil
+    @making_compared = true
+    while @comparisons_done < @waiting_comparisons.size && @waiting_comparisons[@comparisons_done].after <= bound
+      waiting = @waiting_comparisons[@comparisons_done]
+      waiting.held.owner.compare_as_added(waiting.held, waiting.upto)
+      @comparisons_done += 1
+    end
+    @making_compared = false
   end
 
   # iyi: the declaration pass resolves a generic type node to its base only, since no type system is
@@ -7603,10 +7767,10 @@ pub class SemanticProgram < NonGenericModuleType
   # `fun get(p : Pointer(Int32))` takes `Pointer(Int32)`, as the hosted pass has it.
   def resolve_declared_types : Nil
     resolve_impl_traits
-    @making_compared = true
-    @generic_compared.each { |held| held[0].compare_as_added(held[1]) }
-    @making_compared = false
-    @generic_compared.clear
+    compare_declared_generics(2147483647)
+    @waiting_comparisons.clear
+    @comparisons_done = 0
+    @compared_overloads.clear
     saved = @current_imports
     @early_alias_sites.each do |site|
       next if resolve_recursive_alias(site)
@@ -8836,7 +9000,8 @@ pub class SemanticProgram < NonGenericModuleType
 
   def resolve_pending_generic_superclasses : Nil
     saved_imports = @current_imports
-    @pending_generic_superclasses.each do |pending|
+    @pending_generic_superclasses.each_with_index do |pending, index|
+      compare_declared_generics(index)
       owner = pending.owner
       old = owner.superclass
       @current_imports = pending.imports
@@ -8922,6 +9087,7 @@ pub class SemanticProgram < NonGenericModuleType
         if base_type.is_a?(GenericClassType) || base_type.is_a?(GenericModuleType)
           if plain_generic?(g, base_type)
             type_args = g.type_vars.map { |t| remove_alias_if_simple(lookup_type_node(t, current_type)) }
+            refuse_unstored_arguments(hook, g, base_type, type_args)
             return hook.instantiate_type(base_type, type_args)
           end
           return hook.resolve_node(node, current_type)
@@ -8984,7 +9150,7 @@ pub class SemanticProgram < NonGenericModuleType
         else
           members << nil_type
         end
-        if members.any? { |m| m.is_a?(GenericClassType) || m.is_a?(GenericModuleType) }
+        if members.any? { |m| !hook.unstored_refusal(m, "as proc argument").nil? }
           return hook.resolve_node(node, current_type)
         end
         return hook.instantiate_type(proc_type, members)
@@ -8994,6 +9160,19 @@ pub class SemanticProgram < NonGenericModuleType
       raise_at(node, "can't use underscore as generic type argument")
     else
       raise_at(node, node.is_a?(TypeOf) ? "can't use 'typeof' here" : "expected type, got #{node.to_s}")
+    end
+  end
+
+  # Hosted lookup(Generic) asks an argument of a built-in generic alone whether a type may hold it, in either lookup
+  # (type_lookup.cr 370-374): `Pointer(Float)` is no alias's value and no variable's type, while a program's own generic
+  # takes it until its instance is made.
+  private def refuse_unstored_arguments(hook : TypeHook, g : Generic, base : Type, type_args : Array(Type)) : Nil
+    name = base.full_name
+    return unless name == "Pointer" || name == "Tuple" || name == "Proc"
+    type_args.each_with_index do |arg, index|
+      if message = hook.unstored_refusal(arg, "as a generic type argument")
+        raise_at(g.type_vars[index], message)
+      end
     end
   end
 
@@ -9083,6 +9262,7 @@ pub class SemanticProgram < NonGenericModuleType
             if !@strict_instantiation && base_type.is_a?(GenericClassType) && base_type.as(GenericClassType).reference_storage && !base_type.as(GenericClassType).reference_storage_argument?(hook.virtual_of(type_args[0]))
               return nil
             end
+            refuse_unstored_arguments(hook, g, base_type, type_args)
             return hook.instantiate_type(base_type, type_args)
           end
           # A generic of another number of arguments is no type: the strict path says so.
@@ -9109,7 +9289,7 @@ pub class SemanticProgram < NonGenericModuleType
         t = lookup_type_node?(subnode, current_type)
         return nil if t.nil?
         # Hosted lookup(Union) raises for a member that cannot be stored whether or not the lookup is the raising one.
-        if (refusing = @merge_hook) && (message = refusing.union_member_refusal(t.as(Type)))
+        if (refusing = @merge_hook) && (message = refusing.unstored_refusal(t.as(Type), "in unions"))
           raise_at(subnode, message)
         end
         if hook = @merge_hook
@@ -9158,6 +9338,8 @@ pub class SemanticProgram < NonGenericModuleType
           result = remove_alias_if_simple(found)
         end
         args << result
+        # Hosted lookup(ProcNotation) raises for a member that cannot be stored whether or not the lookup is the raising one.
+        return hook.resolve_node(node, current_type) if args.any? { |m| !hook.unstored_refusal(m, "as proc argument").nil? }
         return hook.instantiate_type(proc_type, args)
       end
       proc_type
@@ -9189,8 +9371,14 @@ pub class SemanticProgram < NonGenericModuleType
   # the program's scope, and the names each imports with it.
   def imported_in_scope?(scope : ModuleType, name : String) : Type?
     found = imported_type?(name)
-    if scope.is_a?(SemanticProgram) && (found.nil? || @ambiguous_type_imports > 0)
-      found = imported_type_in(headerless_imports, name) || found
+    if scope.is_a?(SemanticProgram)
+      if found.nil? || @ambiguous_type_imports > 0
+        found = imported_type_in(headerless_imports, name) || found
+      end
+    elsif found && @ambiguous_type_imports > 0
+      # Two files that declare one unit share its scope (hosted keeps their imports on the unit's type): a name they
+      # import from two modules is ambiguous in either.
+      unit_imported_type?(scope, name)
     end
     found
   end
@@ -9421,6 +9609,49 @@ pub class SemanticProgram < NonGenericModuleType
     hook ? hook.union_of(members) : type_merge(members)
   end
 
+  # A macro resolves a written generic as hosted's lookup does, which asks an argument of a built-in generic, and a
+  # named tuple's member, whether a type may hold it (type_lookup.cr 339-374), at any depth: `Union(G, Int32)` with a
+  # generic `G`, `Pointer(Float)`.
+  private def refuse_macro_arguments(written : ASTNode, scope : ModuleType) : Nil
+    case written
+    when Union     then written.types.each { |member| refuse_macro_arguments(member, scope) }
+    when Metaclass then refuse_macro_arguments(written.name, scope)
+    when Generic
+      name = written.name
+      base = name.is_a?(Path) && name.as(Path).names.size == 1 ? name.as(Path).names[0] : ""
+      checked = base == "Union" || base == "Pointer" || base == "StaticArray" || base == "Tuple" || base == "Proc"
+      written.type_vars.each do |argument|
+        refuse_macro_arguments(argument, scope)
+        refuse_macro_argument(argument, scope) if checked
+      end
+      if named = written.named_args
+        named.each do |entry|
+          refuse_macro_arguments(entry.value, scope)
+          refuse_macro_argument(entry.value, scope) if base == "NamedTuple"
+        end
+      end
+    end
+    nil
+  end
+
+  private def refuse_macro_argument(argument : ASTNode, scope : ModuleType) : Nil
+    return unless argument.is_a?(Path) || argument.is_a?(Generic)
+    if argument.is_a?(Path)
+      named = lookup_type_path_any?(argument.as(Path), scope)
+      if named.is_a?(AliasType)
+        # An alias of a written instance is held as its generic alone here; one of a name is what the name is.
+        value = named.as(AliasType).value
+        refuse_macro_argument(value, named.as(AliasType).namespace || self) if value.is_a?(Path)
+        return
+      end
+    end
+    found = lookup_type_node?(argument, scope)
+    return if found.nil?
+    type = remove_alias?(found) || found
+    return unless RestrictionResolver.generic_type?(type) && !argument.is_a?(Generic) || abstract_root_type?(self, type) || type.object_id == types["Class"].object_id
+    raise_at(argument, "can't use #{type.to_s} as a generic type argument yet, use a more specific type")
+  end
+
   # The type *written* is as another type's argument; nil while the program makes no instances.
   private def written_argument_type?(written : ASTNode, scope : ModuleType) : Type?
     return nil if @merge_hook.nil?
@@ -9484,6 +9715,7 @@ pub class SemanticProgram < NonGenericModuleType
   def macro_path_lookup(scope : ModuleType) : Proc(Path, ASTNode?)
     ->(path : Path) : ASTNode? do
       if written = path.written_type
+        refuse_macro_arguments(written, scope)
         found = path.written_argument ? written_argument_type?(written, scope) : written_macro_type?(written, scope)
         return nil if found.nil?
         return MacroTypeLinks.written_union(found.as(UnionType), scope) if found.is_a?(UnionType)
@@ -9895,6 +10127,29 @@ end
 pub class BodyImports
   getter types : Hash(String, Type) = Hash(String, Type).new
   getter defs : Hash(String, Array(Def)) = Hash(String, Array(Def)).new
+end
+
+# One name's defs of one owner as far as their comparisons have been made (ModuleType#compare_as_added): the defs in the
+# order they were added, how many of them are compared, and where each of those stands.
+pub class ComparedOverloads
+  getter owner : ModuleType
+  property defs : Array(Def) = [] of Def
+  property at : Int32 = 0
+  getter placed : Array(Def) = [] of Def
+
+  def initialize(@owner : ModuleType)
+  end
+end
+
+# Comparisons that wait for instances to be made: those of *held* through *upto*, and how many generic superclasses were
+# declared before *upto* was.
+pub class WaitingComparisons
+  getter held : ComparedOverloads
+  property upto : Def
+  getter after : Int32
+
+  def initialize(@held : ComparedOverloads, @upto : Def, @after : Int32)
+  end
 end
 
 # A generic subclass declared before the type system is installed resolves its
@@ -10544,6 +10799,7 @@ pub class TopLevelVisitor < Visitor
       @file_headerless = !node.expressions.any? { |exp| exp.is_a?(ModuleDef) && exp.as(ModuleDef).iyi_unit }
     end
     @exp_nest = @exp_nest + 1
+    written = node.expressions
     has_inline = node.expressions.any? { |exp| exp.is_a?(MacroIf) || exp.is_a?(MacroFor) || exp.is_a?(MacroExpression) }
     if has_inline
       # Resolve paths in the site's lexical scope, in declaration order.
@@ -10580,11 +10836,60 @@ pub class TopLevelVisitor < Visitor
       end
     end
     refuse_unended_skip
+    # As written, sites and all: a `defer` covers the list its statement stands in, not one a site's pieces join.
+    refuse_declarations_under_defer(has_inline ? written : node.expressions)
     @exp_nest = @exp_nest - 1
     if @exp_nest == 0
       finish
     end
     false
+  end
+
+  # Hosted lowers a `defer` a macro wrote where a body's statements are typed (main_visitor.cr iyi_splice_macro_defers):
+  # what follows it in that body is inside the `ensure` it makes, and a declaration there is refused as in any
+  # expression (`can't declare def dynamically`). Constants and variable declarations are taken. A macro site's pieces
+  # are a list of their own, whose statements are asked the same.
+  private def refuse_declarations_under_defer(list : Array(ASTNode)) : Nil
+    if index = list.index { |exp| leaves_defer?(exp) }
+      i = index + 1
+      while i < list.size
+        refuse_covered(list[i])
+        i += 1
+      end
+    end
+    list.each do |exp|
+      if site = @program.normalizer.site_pieces[exp.object_id]?
+        refuse_declarations_under_defer(site[1])
+      end
+    end
+  end
+
+  # Whether *exp*, a statement of a body, leaves a `defer` in that body's list: one itself, or a macro call or site
+  # written there whose expansion lists one (a hook's expansion is typed apart).
+  private def leaves_defer?(exp : ASTNode) : Bool
+    return true if exp.is_a?(Defer)
+    if site = @program.normalizer.site_pieces[exp.object_id]?
+      return site[1].any? { |piece| piece.is_a?(Defer) }
+    end
+    call_leaves_defer?(exp) && !@program.hook_statements.includes?(exp.object_id)
+  end
+
+  private def refuse_covered(node : ASTNode) : Nil
+    if site = @program.normalizer.site_pieces[node.object_id]?
+      site[1].each { |piece| refuse_covered(piece) }
+    elsif node.is_a?(Expressions)
+      node.as(Expressions).expressions.each { |child| refuse_covered(child) }
+    elsif node.is_a?(VisibilityModifier)
+      refuse_covered(node.as(VisibilityModifier).exp)
+    elsif node.is_a?(Call)
+      if expansion = node.as(Call).expanded
+        refuse_covered(expansion)
+      end
+    elsif !(node.is_a?(Assign) || node.is_a?(FunDef) || node.is_a?(ImportDecl) || node.is_a?(Require))
+      if what = TopLevelVisitor.declaration_name(node)
+        raise_at(node, what)
+      end
+    end
   end
 
   # Hosted top_level_visitor.cr 2622-2657: a visibility modifier applies to a def, a type, a
@@ -11801,7 +12106,11 @@ pub class TopLevelVisitor < Visitor
       end
       @program.unit_imports[type.object_id] = imports
       @program.unit_import_defs[type.object_id] = import_defs
-      type.iyi_unit_place = node.location if type.iyi_unit_place.nil?
+      if (place = type.iyi_unit_place).nil?
+        type.iyi_unit_place = node.location
+      elsif (here = node.location) && here.filename != place.filename
+        type.iyi_unit_shared = true
+      end
       unless @import_macros.empty?
         table = type.imported_macros || (type.imported_macros = Hash(String, Array(ModuleType)).new)
         @import_macros.each { |macro_name, units| units.each { |unit| keep_import_macro(table, macro_name, unit) } }
@@ -14794,7 +15103,9 @@ pub class TopLevelVisitor < Visitor
       refuse_port(failure.message) if failure.skipped
       raise failure.message
     end
-    visit_expansion(expanded.as(ASTNode))
+    made = visit_expansion(expanded.as(ASTNode))
+    @program.hook_statements.add(made.object_id)
+    made
   end
 
   # An expansion visited by this pass (hosted expand_macro's `generated_nodes.accept self`). The hooks a def in it

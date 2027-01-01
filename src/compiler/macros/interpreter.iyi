@@ -3,6 +3,7 @@ module compiler/macros/interpreter
 
 import compiler/syntax/ast::{ASTNode, AlignOf, Annotation, Metaclass, ProcNotation, SizeOf, Union, And, AnnotationDef, Arg, ArrayLiteral, Assign, Block, BoolLiteral, Call, CharLiteral, ClassDef, ClassVar, Def, DoubleSplat, Expressions, FunDef, Generic, Global, HashLiteral, If, ImplDef, ImplicitObj, InstanceVar, IsA, LibDef, Macro, MacroExpression, MacroFor, MacroIf, MacroLiteral, MacroVar, MacroVerbatim, MagicConstant, ModuleDef, MultiAssign, NamedArgument, NamedTupleLiteral, Next, NilLiteral, Nop, Not, NumberLiteral, OpAssign, Or, Path, RangeLiteral, RegexLiteral, Return, Self, Splat, StringInterpolation, StringLiteral, string_literal_text, SymbolLiteral, TraitDef, TupleLiteral, Underscore, Unless, Until, Var, While, Yield, StringBuilder}
 import compiler/syntax/parser::{Parser}
+import compiler/foundation/named_key::{quote_for_named_argument}
 import compiler/syntax/transformer::{SourceTransformer}
 import compiler/syntax/token::{NumberKind}
 import compiler/semantic/math_interpreter::{MathInterpreter}
@@ -238,8 +239,7 @@ pub class MacroInterpreter
       i = 0
       while i < binding.members.size
         member = binding.members[i]
-        if colon = member.index(':')
-          key = member[0, colon]
+        if (colon = MacroMethods.named_member_colon(member)) && (key = MacroMethods.named_member_key(member))
           typ = member[colon + 1, member.bytesize - (colon + 1)]
           held = TypeNode.new(typ)
           held.facts = binding.member_facts[i]?
@@ -1556,8 +1556,9 @@ pub class MacroInterpreter
       # The type a written type names, for a macro that reads the types it was given.
       if (cl.name == "resolve" || cl.name == "resolve?") && cl.args.empty? && cl.block.nil? && written_type?(receiver)
         @asked_program = true
-        return NilLiteral.new if cl.name == "resolve?" && !resolves?(receiver)
-        return resolve_written_type(receiver)
+        # Ahead of the typing of a def's body there is no program to look a name up in: the site is left to it.
+        return NilLiteral.new if cl.name == "resolve?" && !(@path_lookup.nil? && @macro_def) && !resolves?(receiver)
+        return receiver.is_a?(Union) ? resolved_union(receiver) : resolve_written_type(receiver)
       end
       if (cl.name == "sort_by" || cl.name == "sort") && (receiver.is_a?(ArrayLiteral) || receiver.is_a?(TupleLiteral))
         return sort_by_call(receiver, cl)
@@ -1847,6 +1848,23 @@ pub class MacroInterpreter
     end
   end
 
+  # Hosted `resolve` of a written union: the union of what each member resolves to, which is not the type the same text
+  # names where a type is written.
+  private def resolved_union(union : Union) : ASTNode
+    members = [] of ASTNode
+    union.types.each do |type|
+      members << (type.is_a?(Union) ? resolved_union(type) : resolve_written_type(type))
+      return Nop.new if halted?
+    end
+    first = members[0]
+    # `(A -> B)` is a union of the one member, which is no union.
+    return first if members.size == 1
+    if first.is_a?(TypeNode) && (facts = first.facts) && (made = facts.union_of) && (node = made.call(members))
+      return node
+    end
+    resolve_written_type(union)
+  end
+
   # The type a written type names. The macro has failed when it names none.
   def resolve_written_type(node : ASTNode) : ASTNode
     case node
@@ -1855,6 +1873,10 @@ pub class MacroInterpreter
     when Metaclass
       instance = typed(resolve_written_type(node.name))
       return instance if halted?
+      # Hosted's lookup of the class of a class (`X.class.class` written) is `Object.class`, whatever X is.
+      if node.name.is_a?(Metaclass) || (instance.is_a?(TypeNode) && instance.name.ends_with?(".class"))
+        return resolve_written_type(Metaclass.new(Path.global("Object")).at(node))
+      end
       return MacroMethods.interpret_method(@flags, instance, "class", [] of ASTNode, nil, nil) || evaluate(node)
     when ProcNotation
       return evaluate(written_proc(node))
@@ -2084,7 +2106,7 @@ pub class MacroInterpreter
     args = [] of String
     if na = g.named_args
       na.each do |a|
-        args << "#{a.name}: #{type_arg_text(a.value, base)}"
+        args << "#{quote_for_named_argument(a.name)}: #{type_arg_text(a.value, base)}"
       end
     end
     first, last = splat_places(g, base)
@@ -2092,6 +2114,8 @@ pub class MacroInterpreter
       args << type_arg_text(tv, base, args.size >= first && args.size <= last)
     end
     if base == "Union"
+      # Refuses an argument no union holds, as hosted's lookup of the written generic does.
+      written_type_node(g)
       # `Union(B, C)` and `AB?` are looked up as types (hosted), which merges a hierarchy's classes into the class above
       # them; `B | C` written as an expression is not merged.
       if union = written_union_node(g.type_vars)
@@ -2146,7 +2170,9 @@ pub class MacroInterpreter
       if g.named_args
         facts.type_var_members = [MacroMemberNode.new(node.name, node.type_args, node.sized, facts, node.member_facts)]
       elsif facts.type_var_members.nil?
-        facts.type_var_members = written_type_members(base, found ? found.name : "", g.type_vars)
+        # Where its `*T` stands is the generic's to say: a made instance's name holds the arguments.
+        declared = MacroAnswers.builtin_type?(base) ? found : evaluate(g.name)
+        facts.type_var_members = written_type_members(base, declared.is_a?(TypeNode) ? declared.name : "", g.type_vars)
       end
     end
     node

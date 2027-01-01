@@ -144,6 +144,24 @@ PY
   return 1
 }
 
+# A pass that changed a function without saying so is found by the verifier's own tables alone: 1 when the mutant, run
+# with --verify-each, ends saying the uses changed unsaid.
+unsaid_mutation_check() {
+  local label="$1" pass="$2" name="$3" status="$WORK/$1.status"
+  printf '2\n' >"$status"
+  if ! build_driver "$MUTANT"; then
+    echo "mutant $label did not build" >&2; cat "$WORK/build.log" >&2; return 2
+  fi
+  if "$MUTANT" run --verify-each "$pass" "$(native_path "$FIXTURES/$pass/$name.ir")" >/dev/null 2>"$WORK/mut-actual.err"; then
+    printf '0\n' >"$status"; return 0
+  fi
+  if ! grep -Fq 'changed unsaid' "$WORK/mut-actual.err"; then
+    cat "$WORK/mut-actual.err" >&2; return 2
+  fi
+  printf '1\n' >"$status"
+  return 1
+}
+
 # These fixtures are generated under WORK so the guard exercises large or
 # specially ordered control flow without adding generated files to the tree.
 generated_mutation_check() {
@@ -360,6 +378,10 @@ fixture_check simplify narrow_range_other changed
 # Two compares of one value with constants, joined, are one where what they let through lies in one run of numbers.
 fixture_check simplify one_compare changed
 fixture_check simplify one_compare_keep keep
+# A size is a place counted from null, no address: what a block of that size holds folds as any number does, and what is
+# read from a block asked for with a global's address is left as it is.
+fixture_check simplify size_of changed
+fixture_check simplify size_of_keep keep
 # An unsigned compare of a value whose own instruction bounds it (a logical shift right, an and with a constant, a zero
 # extension) against a constant that settles it is that constant.
 fixture_check simplify fold_bounded changed
@@ -381,6 +403,8 @@ for name in copy_bytes copy_bytes_words copy_known copy_words copy_exit_phi copy
 # volatile one leave them as they are.
 fixture_check idiom constant_run changed
 fixture_check idiom constant_run_keep keep
+# The run copied where another rule of the pass has asked who uses what, and one behind asks again.
+fixture_check idiom constant_run_uses changed
 for name in copy_volatile_keep copy_atomic_keep copy_pointer_keep copy_step_keep copy_start_keep copy_checked_keep copy_call_keep copy_index_used_keep copy_second_store_keep copy_in_memmove_keep fill_nonuniform_keep fill_variable_keep word_run_keep; do fixture_check idiom "$name" keep; done
 fixture_check entry constant changed
 fixture_check entry keep keep
@@ -458,6 +482,8 @@ unroll_fixture_check inline loop_site_large inline
 # takes a callee it hands a struct at twice that size.
 unroll_fixture_check inline loop_site_handed inline
 unroll_fixture_check inline loop_site_moved inline
+# A struct handed by value takes a callee by its fields over the usual size in any call.
+unroll_fixture_check inline call_site_handed inline
 # None of that in a function that leads back to itself or calls through a pointer, nor of a function that took such a copy.
 unroll_fixture_check inline loop_site_recursive inline
 # A function that only makes one call takes the callee in place of it.
@@ -479,6 +505,7 @@ fixture_check fixed-params one changed
 fixture_check fixed-params unread changed
 fixture_check fixed-params keep keep
 fixture_check fixed-params wide_keep keep
+fixture_check fixed-params memory_routine keep
 fixture_check cfg-simplify tags changed
 fixture_check cfg-simplify tags_keep keep
 fixture_check ifconv wrap changed
@@ -551,6 +578,25 @@ def dispatch(name, count, cycle, expected_calls):
         raise RuntimeError('%s retained %d leaf calls, expected %d' % (name, found, expected_calls))
     print('  ok: %s' % name)
 
+# A caller past the size at which it takes no other callee still takes a comparison or a field read.
+def full_caller():
+    path = os.path.join(root, 'inline', 'full_caller.ir')
+    expected = os.path.join(root, 'inline', 'full_caller.out.ir')
+    adds = ''.join('  %%a%d = add i64 %%a%d, %%x\n' % (i + 1, i) for i in range(3000))
+    head = '; iyi-ir 1\nsource_filename = "full-caller"\n' + layout
+    field = ('define internal i64 @field(ptr %p) {\nentry:\n  %g = getelementptr i64, ptr %p, i64 1\n'
+             '  %v = load i64, ptr %g, align 8\n  ret i64 %v\n}\n')
+    caller = 'define external i64 @full(ptr %p, i64 %x) {\nentry:\n  %a0 = add i64 %x, 1\n' + adds
+    with open(path, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(head + field + caller + '  %c = call i64 (ptr) @field(ptr %p)\n  %s = add i64 %a3000, %c\n  ret i64 %s\n}\n')
+    with open(expected, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(head + field + caller + '  br label %entry1\nentry1:\n  %0 = getelementptr i64, ptr %p, i64 1\n'
+                '  %1 = load i64, ptr %0, align 8\n  br label %inline.cont\ninline.cont:\n'
+                '  %2 = phi i64 [ %1, label %entry1 ]\n  %s = add i64 %a3000, %2\n  ret i64 %s\n}\n')
+    if execute(['run', '--verify-each', 'inline'], path) != execute(['print'], expected):
+        raise RuntimeError('a field read was kept out of a caller of 3,000 instructions')
+    print('  ok: full_caller')
+
 def cache_cleanup():
     path = os.path.join(root, 'release', 'cache_cleanup.ir')
     expected = os.path.join(root, 'release', 'cache_cleanup.out.ir')
@@ -569,7 +615,11 @@ define internal i64 @callee(i64 %x) {
 entry:
   br i1 true, label %good, label %cold
 good:
-  ret i64 %x
+  %s0 = mul i64 %x, %x
+  %s1 = xor i64 %s0, %x
+  %s2 = mul i64 %s1, %x
+  %s3 = xor i64 %s2, %s0
+  ret i64 %s3
 cold:
   call void () @sink()
   call void () @sink()
@@ -610,11 +660,23 @@ entry:
 }
 define internal i64 @callee(i64 %x) {
 entry:
-  ret i64 %x
+  %s0 = mul i64 %x, %x
+  %s1 = xor i64 %s0, %x
+  %s2 = mul i64 %s1, %x
+  %s3 = xor i64 %s2, %s0
+  ret i64 %s3
 }
 define external i64 @late(i64 %x) {
 entry:
-  ret i64 %x
+  %0 = mul i64 %x, %x
+  %1 = xor i64 %0, %x
+  %2 = mul i64 %1, %x
+  %3 = xor i64 %2, %0
+  %4 = mul i64 %3, %3
+  %5 = xor i64 %4, %3
+  %6 = mul i64 %5, %3
+  %7 = xor i64 %6, %4
+  ret i64 %7
 }
 define external i64 @padding(i64 %x) {
 entry:
@@ -632,6 +694,7 @@ try:
     dispatch('dispatch5', 5, False, 5)
     dispatch('dispatch_cycle', 5, True, 0)
     cache_cleanup()
+    full_caller()
 except RuntimeError as exc:
     print(str(exc), file=sys.stderr)
     sys.exit(1)
@@ -1569,6 +1632,16 @@ prove_mutation 'OC4: a subtraction comes on top of a compare that is read again'
   '      return nil unless @du.use_count(b) >= 1 # one-compare-for-two' \
   -- mutation_check OC4 simplify one_compare_keep || fail 'OC4 was not caught'
 mutation_result OC4
+prove_mutation 'SZ1: a size is taken for an address' src/compiler/ir/opt/simplify.iyi \
+  '  !(at.is_a?(Inst) && at.as(Inst).op == Op::ConstNull) # size-of-is-no-address' \
+  '  true # size-of-is-no-address' \
+  -- mutation_check SZ1 simplify size_of || fail 'SZ1 was not caught'
+mutation_result SZ1
+prove_mutation 'SZ2: the address of a global is taken for a size' src/compiler/ir/opt/simplify.iyi \
+  '  !(at.is_a?(Inst) && at.as(Inst).op == Op::ConstNull) # size-of-is-no-address' \
+  '  false # size-of-is-no-address' \
+  -- mutation_check SZ2 simplify size_of_keep || fail 'SZ2 was not caught'
+mutation_result SZ2
 prove_mutation 'SS1: a joined way hands on what the other one does' src/compiler/ir/opt/ifconv.iyi \
   '      at = phi.targets[0] == yes ? 0 : 1 # joined-ways' \
   '      at = phi.targets[0] == yes ? 1 : 0 # joined-ways' \
@@ -1644,6 +1717,11 @@ prove_mutation 'CR3: a volatile store is copied from a constant' src/compiler/ir
   '  return 0_i64 if aux.ordering != Ordering::NotAtomic # constant-run-plain' \
   -- mutation_check CR3 idiom constant_run_keep || fail 'CR3 was not caught'
 mutation_result CR3
+prove_mutation 'CR4: the uses held before a run was copied are read after it' src/compiler/ir/opt/idiom.iyi \
+  '  KeptTables.forget(fn) if changed # constant-run-forget: the passes behind ask who uses what' \
+  '  # constant-run-forget' \
+  -- unsaid_mutation_check CR4 idiom constant_run_uses || fail 'CR4 was not caught'
+mutation_result CR4
 prove_mutation 'SF1: traps that hand another line to the same call are one' src/compiler/ir/opt/layout.iyi \
   '  return false unless a.op == b.op && a.type == b.type && a.aux_int == b.aux_int && a.arg_count == b.arg_count' \
   '  return false unless a.op == b.op && a.type == b.type && a.arg_count == b.arg_count' \
@@ -1661,6 +1739,11 @@ prove_mutation 'SF3: the branches to a second trap stay where they were' src/com
   '        # share-failure-block' \
   -- mutation_check SF3 layout shared_failure || fail 'SF3 was not caught'
 mutation_result SF3
+prove_mutation 'SF4: traps written at two lines are one, and a trace names the first for both' src/compiler/ir/opt/layout.iyi \
+  '  return false if a.op == Op::Call && !same_place?(a.loc, b.loc) # share-failure-place' \
+  '  # share-failure-place' \
+  -- mutation_check SF4 layout shared_failure_keep || fail 'SF4 was not caught'
+mutation_result SF4
 prove_mutation 'LB9: an index that is not below zero is counted from the end' src/compiler/ir/opt/bounds.iyi \
   '      return value(inst.args[2]) if known # bounds-from-the-end' \
   '      return value(inst.args[1]) if known # bounds-from-the-end' \
@@ -2446,8 +2529,8 @@ prove_mutation 'EN6: the first way in answers every phi' src/compiler/ir/opt/ent
   -- mutation_check EN6 entry constant || fail 'EN6 was not caught'
 mutation_result EN6
 prove_mutation 'EN7: the entries are written out before escape analysis' src/compiler/ir/opt/pipeline.iyi \
-  '            PassId::Escape, PassId::BarrierStack, PassId::Sroa,' \
-  '            PassId::Entry, PassId::Escape, PassId::BarrierStack, PassId::Sroa,' \
+  '   PassId::Escape, PassId::BarrierStack, PassId::Sroa,' \
+  '   PassId::Entry, PassId::Escape, PassId::BarrierStack, PassId::Sroa,' \
   -- mutation_check EN7 release entry_after_escape || fail 'EN7 was not caught'
 mutation_result EN7
 prove_mutation 'SS1: one write of a part ends the need for the whole' src/compiler/ir/opt/stack_share.iyi \
@@ -2550,10 +2633,10 @@ prove_mutation 'IL6: a function that makes one call keeps it when the callee lea
   '  if graph.same_component?(fn, callee)' \
   -- mutation_check IL6 inline wrapper || fail 'IL6 was not caught'
 mutation_result IL6
-prove_mutation 'IL7: a comparison or a field read is held to the budget' src/compiler/ir/opt/inline.iyi \
+prove_mutation "IL7: a comparison or a field read is held to the caller's size" src/compiler/ir/opt/inline.iyi \
   '  return true if trivial?(callee) # trivial-callee' \
-  '  return true if trivial?(callee) && budget.used + instruction_count(callee) <= budget.limit # trivial-callee' \
-  -- mutation_check IL7 inline trivial_callee || fail 'IL7 was not caught'
+  '  return true if trivial?(callee) && instruction_count(fn) < 3000 # trivial-callee' \
+  -- generated_mutation_check IL7 inline full_caller || fail 'IL7 was not caught'
 mutation_result IL7
 prove_mutation 'CSE-class: an element of an array is read as any memory' src/compiler/ir/opt/cse.iyi \
   '    return 2 # mutation CSE-class: an element is read as any memory' \
@@ -3478,6 +3561,11 @@ prove_mutation 'FP3: a number of two words is passed as its low one' src/compile
   'value.as(Inst).op == Op::ConstInt # fixed-params-one-word' \
   -- mutation_check FP3 fixed-params wide_keep || fail 'FP3 was not caught'
 mutation_result FP3
+prove_mutation 'FP4: the calls the back end makes of memcpy go unseen' src/compiler/ir/opt/deadfn.iyi \
+  ' || memory_routine?(fn) # entered-memory-routine' \
+  ' # entered-memory-routine' \
+  -- mutation_check FP4 fixed-params memory_routine || fail 'FP4 was not caught'
+mutation_result FP4
 prove_mutation 'WM1: a signed step that may leave its type is a wrap around' src/compiler/ir/opt/ifconv.iyi \
   '    next unless phi.args[at] == sum && (sum.args[0] == x || sum.args[1] == x) && signed_same?(test.args[0], x) # wrap-same-index' \
   '    next unless phi.args[at] == sum && (sum.args[0] == x || sum.args[1] == x) && true # wrap-same-index' \
@@ -3779,6 +3867,16 @@ prove_mutation 'SK18: a thread-local address is carried past a turn of a loop' s
   '            true                                                                                  # load-late-thread' \
   -- mutation_check SK18 sink load_late_keep || fail 'SK18 was not caught'
 mutation_result SK18
+prove_mutation 'SK19: the first operand'"'"'s load takes the place of the one read from memory' src/compiler/ir/opt/sink.iyi \
+  'at = at - 1 if second_in_place?(user, load, insts[at - 1], uses) # late-second' \
+  '# late-second' \
+  -- mutation_check SK19 sink second_load || fail 'SK19 was not caught'
+mutation_result SK19
+prove_mutation 'SK20: a word updated where it stands is read ahead of the other operand' src/compiler/ir/opt/sink.iyi \
+  'store.op == Op::Store && store.args[1] == load.args[0] # late-back' \
+  'false # late-back' \
+  -- mutation_check SK20 sink second_load || fail 'SK20 was not caught'
+mutation_result SK20
 prove_mutation 'SK14: a load read besides the phi is joined' src/compiler/ir/opt/sink.iyi \
   ' && @uses.use_count(load) == 1 # join-alone' \
   ' # join-alone' \
@@ -3820,8 +3918,8 @@ prove_mutation 'IN6: a callee of one caller handed numbers alone is moved as one
   -- mutation_check IN6 inline loop_site_moved inline || fail 'IN6 was not caught'
 mutation_result IN6
 prove_mutation 'IN7: a recursive function takes the larger callee' src/compiler/ir/opt/inline.iyi \
-  '    return false if may_recurse?(fn, graph)                                                                                   # loop-site-recursive' \
-  '    nil                                                                                   # loop-site-recursive' \
+  '    return false if may_recurse?(fn, graph) # loop-site-recursive' \
+  '    nil # loop-site-recursive' \
   -- mutation_check IN7 inline loop_site_recursive inline || fail 'IN7 was not caught'
 mutation_result IN7
 prove_mutation 'IN8: a recursive function takes a callee that took one' src/compiler/ir/opt/inline.iyi \
@@ -3834,6 +3932,11 @@ prove_mutation 'IN9: a call through a pointer is no recursion' src/compiler/ir/o
   '  false # loop-site-pointer' \
   -- mutation_check IN9 inline loop_site_recursive inline || fail 'IN9 was not caught'
 mutation_result IN9
+prove_mutation 'IN10: a struct handed by value takes nothing off a call outside a loop' src/compiler/ir/opt/inline.iyi \
+  '    unless cost <= 52 + handed                                                                                                  # call-site-handed' \
+  '    unless cost <= 52                                                                                                           # call-site-handed' \
+  -- mutation_check IN10 inline call_site_handed inline || fail 'IN10 was not caught'
+mutation_result IN10
 prove_mutation 'TH15: a block inside a run is asked for the way into the run' src/compiler/ir/opt/thread.iyi \
   'inst.targets.index(n == 0 ? pred : run[n - 1])' \
   'inst.targets.index(pred)' \
@@ -3990,8 +4093,8 @@ prove_mutation 'TJ1: a result that is worked on is jumped past' src/compiler/ir/
   -- mutation_check TJ1 tailjump kept || fail 'TJ1 was not caught'
 mutation_result TJ1
 prove_mutation 'TJ2: a frame whose address is kept is given up' src/compiler/ir/opt/tailrec.iyi \
-  'return false if sites.empty? || !frame_is_free? # tailjump-frame-escape' \
-  'return false if sites.empty? # tailjump-frame-escape' \
+  'fn.jump_free = TailRec.new(mod, fn).frame_is_free? # tailjump-frame-escape' \
+  'fn.jump_free = true # tailjump-frame-escape' \
   -- mutation_check TJ2 tailjump kept || fail 'TJ2 was not caught'
 mutation_result TJ2
 prove_mutation 'TJ3: a slot of the frame is handed to a jump' src/compiler/ir/opt/tailrec.iyi \
@@ -4005,7 +4108,7 @@ prove_mutation 'TJ4: a jump into another convention' src/compiler/ir/opt/tailrec
   -- mutation_check TJ4 tailjump kept || fail 'TJ4 was not caught'
 mutation_result TJ4
 prove_mutation 'TJ5: a call that leaves the cycle is jumped too' src/compiler/ir/opt/tailrec.iyi \
-  'return false if aux.tail || to.declaration? || !graph.same_component?(@fn, to)                               # tailjump-same-cycle' \
+  'return false if aux.tail || to.jump_group != @fn.jump_group                                                  # tailjump-same-cycle' \
   'return false if aux.tail || to.declaration? # tailjump-same-cycle' \
   -- mutation_check TJ5 tailjump kept || fail 'TJ5 was not caught'
 mutation_result TJ5
