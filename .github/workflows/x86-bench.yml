@@ -45,7 +45,7 @@ jobs:
             gh release download v$v -R iyilang/iyi -p "$asset" -p SHA256SUMS -D dl/$v
             (cd dl/$v && sha256sum -c --ignore-missing SHA256SUMS)
             case $asset in
-              *.zip) unzip -q dl/$v/$asset -d rel/$v ;;
+              *.zip) python -m zipfile -e dl/$v/$asset rel/$v ;;
               *) tar -xzf dl/$v/$asset -C rel/$v ;;
             esac
           done

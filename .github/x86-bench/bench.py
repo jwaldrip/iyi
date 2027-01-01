@@ -259,6 +259,8 @@ def metric_suite(md):
 
 
 def kilim_suite(md):
+    # A kilim program is over in seconds, so it is given more rounds than the rest.
+    RUN_ROUNDS.update(release=int(os.environ.get("KILIM_RELEASE_ROUNDS", "15")), default=int(os.environ.get("KILIM_DEFAULT_ROUNDS", "9")))
     source = os.path.join(REPOS, "kilim")
     data["samples"], data["errors"] = {}, {}
     benches = ["core"] + (["render"] if WIN else [])
