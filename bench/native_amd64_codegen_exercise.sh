@@ -1330,6 +1330,14 @@ prove_mutation "flags: a zero is written as xor between a compare and the setcc 
     elsif value >= 0_i64 && value <= 4294967295_i64
       put(mov_reg_imm(32, rd, value))' \
   check_hazards
+prove_mutation "flags: a zero is made an xor though the setcc behind it reads the compare" src/compiler/native/amd64/peephole.iyi \
+  '    if reads_flags?(op, inst) || !inst.asm.nil? || op == XOp::JmpInd # flags-read-here' \
+  '    if !inst.asm.nil? || op == XOp::JmpInd # flags-read-here' \
+  check_hazards
+prove_mutation "rip-relative: an address inside a global is the global's first byte" "$ISEL" \
+  '    m.imm = off # near-addend' \
+  '    m.imm = 0_i64 # near-addend' \
+  check_hazards
 prove_mutation "addresses: an element read and written is a lea of its own before both" "$ISEL" \
   'return unless (single || in_frame || only_accessed?(v)) && shape.terms.size == 1' \
   'return unless (single || in_frame) && shape.terms.size == 1' \
@@ -1935,11 +1943,11 @@ prove_mutation "dead constants: what a written constant names is not, so a strin
   '      todo << at if r.symbol < 0' \
   check_dead_constants
 printf 'mutations: %s total, %s caught, %s host-limited\n' "$mutation_total" "$mutation_caught" "$mutation_limited"
-[ "$mutation_total" -eq 148 ] || fail "the mutation inventory is not 148"
+[ "$mutation_total" -eq 150 ] || fail "the mutation inventory is not 150"
 if [ "$runs" -eq 1 ]; then
-  [ "$mutation_caught" -eq 148 ] || fail "not every mutation was caught"
+  [ "$mutation_caught" -eq 150 ] || fail "not every mutation was caught"
 else
-  [ "$mutation_limited" -eq 148 ] || fail "the host-limited mutation inventory is incomplete"
+  [ "$mutation_limited" -eq 150 ] || fail "the host-limited mutation inventory is incomplete"
 fi
 
 echo
