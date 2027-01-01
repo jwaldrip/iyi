@@ -4,7 +4,7 @@ name: x86-zeros-gates
 
 on:
   push:
-    branches: ["probe/x86-zeros"]
+    branches: ["probe/zeros-gates"] # not probe/x86-*: x86-bench would start again
 
 concurrency:
   group: x86-zeros-gates-${{ github.ref }}
@@ -56,12 +56,14 @@ jobs:
         shell: bash
         run: IYI_COMPILER="$PWD/.build/iyi$([ "$RUNNER_OS" = Windows ] && echo .exe || true)" bash bench/native_stack_root_exercise.sh
 
+      # The step above stops on Linux at its last part, on rc2 too: its red zone fixture expects a hosted compiler that
+      # stores under rsp, and the seed's build is the native back end, which never does.
       - name: x86-64 codegen gate
-        if: runner.os == 'Linux'
+        if: "!cancelled() && runner.os == 'Linux'"
         run: bash bench/native_amd64_codegen_exercise.sh
 
       - name: Binarytrees peak resident memory, base and slice
-        if: runner.os == 'Linux'
+        if: "!cancelled() && runner.os == 'Linux'"
         shell: bash
         run: |
           set -euo pipefail
