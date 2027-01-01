@@ -886,6 +886,7 @@ class X64Isel
       end
       plan = planned.as(EhPlan)
       @plan = plan
+      keep_frame_record # funclets find the parent's frame through rbp
       k = 0
       while k < @fn.blocks.size
         @mf.blocks[k].funclet = plan.color[k]
