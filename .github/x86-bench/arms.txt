@@ -1,0 +1,5 @@
+# One arm per line: name ref. The first is the baseline; ratios are also given
+# against an arm named base.
+v022 release:v0.22.0
+base 51b44edf5557b6e5d617b1c5865ebc11c6c31cd1
+slice 9243e7573edf9279bc0cabefd8e06b3a2222373b
