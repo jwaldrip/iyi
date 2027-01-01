@@ -159,7 +159,7 @@ src/compiler/ir/opt/mem2reg.iyi 31
 src/compiler/ir/opt/pack.iyi 60
 src/compiler/ir/opt/pipeline.iyi 64
 src/compiler/ir/opt/pool.iyi 6
-src/compiler/ir/opt/prove.iyi 95
+src/compiler/ir/opt/prove.iyi 94
 src/compiler/ir/opt/reduce.iyi 25
 src/compiler/ir/opt/rejoin.iyi 14
 src/compiler/ir/opt/reload.iyi 59
