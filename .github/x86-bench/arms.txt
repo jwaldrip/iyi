@@ -1,0 +1,7 @@
+# One arm per line: name ref. The first is the baseline; ratios are also given
+# against an arm named base. A ref is release:<tag> (a published iyilang/iyi
+# release), HEAD (the pushed commit), or a full commit sha or branch of
+# jwaldrip/iyi or iyilang/iyi, which is built with the 0.23.0-rc1 release.
+v022 release:v0.22.0
+base f472c19b1d54bd0bc505fc401a3a410fa4a127de
+slice HEAD
