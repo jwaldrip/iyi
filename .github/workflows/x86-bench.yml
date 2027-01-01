@@ -117,7 +117,7 @@ jobs:
       - name: Measure
         env:
           RUNNER_LABEL: ${{ matrix.os }} replicate ${{ matrix.rep }}
-          METRIC_ONLY: Fannkuchredux Pidigits Nbody
+          METRIC_ONLY: ""
         run: |
           set -euo pipefail
           mapfile -t arms < out/arms.paths

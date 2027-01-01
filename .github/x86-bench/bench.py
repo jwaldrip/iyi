@@ -270,7 +270,7 @@ def metric_suite(md):
     source = os.path.join(REPOS, "iyi-metric")
     data["samples"], data["status"], data["sizes"], data["errors"] = {}, {}, {}, {}
     only = os.environ.get("METRIC_ONLY", "").split()
-    for mode in (["release"] if only else MODES):
+    for mode in ["release"]:
         dirs = {}
         for arm in arms:
             d = os.path.join(WORK, "metric", mode, arm)
