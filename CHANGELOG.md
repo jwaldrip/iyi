@@ -95,6 +95,10 @@ repaired (see Fixed).
   places where a function fails the same check are one, and a long literal of
   numbers is copied from a constant. On Windows kilim's `bench/core` is 16%
   smaller and iyi-metric 22% smaller than without these.
+  An array index out of range is refused by one def out of line, so a site
+  passes the index and the size instead of building the message: on x86-64
+  Windows the code those sites take is 73% smaller in kilim's `bench/core` and
+  63% smaller in iyi-metric.
 - **Faster library**: `to_s` of integers, comparing, copying and trimming
   strings, `StaticArray`, `Hash#dup` (@jwaldrip), and a collector that asks for
   fewer helper threads.
