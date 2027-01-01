@@ -1,0 +1,119 @@
+# Scratch: the primitives kilim's style and event paths lean on, timed one by one.
+
+module prim2
+
+import std/float
+import std/indexable
+import std/time::{Time}
+
+class Rule
+  getter v : Int32
+
+  def initialize(@v : Int32)
+  end
+end
+
+class Entry
+  getter rule : Rule
+  getter key : Int64
+
+  def initialize(@rule : Rule, @key : Int64)
+  end
+end
+
+abstract class Widget
+  abstract def bounds_hit(x : Float32) : Bool
+
+  def weight : Int32
+    1
+  end
+end
+
+class Leaf < Widget
+  def initialize(@w : Float32)
+  end
+
+  def bounds_hit(x : Float32) : Bool
+    x < @w
+  end
+end
+
+class Box < Widget
+  def initialize(@kids : Array(Widget))
+  end
+
+  def bounds_hit(x : Float32) : Bool
+    i = @kids.size - 1
+    while i >= 0
+      return true if @kids[i].bounds_hit(x)
+      i -= 1
+    end
+    false
+  end
+end
+
+def time(name : String, n : Int32, &) : Nil
+  best = 9223372036854775807_i64
+  sink = 0_i64
+  30.times do
+    t = Time.monotonic
+    n.times { |i| sink += yield i }
+    d = (Time.monotonic - t).total_nanoseconds.to_i64
+    best = d if d < best
+  end
+  puts "#{name}\t#{best.to_f64 / n}\t#{sink % 7}"
+end
+
+def main : Int32
+  classes = [] of String
+  64.times { |i| classes << "c#{i}" }
+  index = {} of String => Array(Entry)
+  rules = [] of Rule
+  128.times { |i| rules << Rule.new(i) }
+  64.times { |i| index[".c#{i}"] = [Entry.new(rules[i], i.to_i64)] }
+  index["label"] = [Entry.new(rules[100], 7_i64), Entry.new(rules[101], 3_i64), Entry.new(rules[102], 5_i64)]
+  time("concat_lookup", 20000) { |i| ((v = index["." + classes[i % 64]]?) ? v.size : 0).to_i64 }
+  time("collect_sort3", 10000) do |i|
+    matched = [] of Entry
+    index["label"].each { |e| matched << e }
+    matched.sort_in_place_by { |e| e.key }
+    matched[0].key
+  end
+  cache = {} of String => Int32
+  keys = [] of String
+  32.times do |i|
+    k = "94000000000#{i}|0,1,94812345678#{i},94812345699#{i},"
+    keys << k
+    cache[k] = i
+  end
+  time("cache_hit_longkey", 20000) { |i| (cache[keys[i % 32]]? || 0).to_i64 }
+  time("key_build_and_hit", 10000) do |i|
+    s = String.build do |b|
+      b << 940000000000_u64 + (i % 32).to_u64 << '|'
+      b << 0 << ',' << 1 << ','
+      2.times { |k| b << 948123456780_u64 + k.to_u64 << ',' }
+    end
+    (cache[s]? || 1).to_i64
+  end
+  leaves = [] of Widget
+  8.times { |i| leaves << Leaf.new(i.to_f32) }
+  tree = Box.new([Box.new(leaves), Box.new(leaves), Box.new(leaves)] of Widget)
+  time("virtual_walk", 20000) { |i| tree.bounds_hit((i % 16).to_f32 - 8_f32) ? 1_i64 : 0_i64 }
+  nums = [] of Float64?
+  1000.times { |i| nums << ((i * 7919) % 1000).to_f64 }
+  idx = [] of Int32
+  1000.times { |i| idx << i }
+  time("sort_indices1000", 20) do |i|
+    a = idx.dup
+    a.sort_in_place do |x, y|
+      u = nums[x]
+      v = nums[y]
+      d = u && v ? (u < v ? -1 : (u > v ? 1 : 0)) : 0
+      d == 0 ? x <=> y : d
+    end
+    a[0].to_i64
+  end
+  0
+end
+
+exit main

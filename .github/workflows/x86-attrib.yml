@@ -1,31 +1,27 @@
 # Probe, not for merging: iyi compilers against each other on x86-64. The
 # arms are the lines of .github/x86-bench/arms.txt.
-name: x86-bench
+name: x86-attrib
 
 on:
   push:
-    branches: ["probe/x86-*"]
+    branches: ["probe/x86-kilim-attrib"]
 
 permissions:
   contents: read
 
 concurrency:
-  group: x86-bench-${{ github.ref }}
+  group: x86-attrib-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
-  bench:
-    name: ${{ matrix.suite }} ${{ matrix.os }} #${{ matrix.rep }}
+  attrib:
+    name: attrib ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [windows-2025, ubuntu-latest]
-        suite: [kilim]
-        rep: [1]
-        include:
-          - {os: windows-2025, suite: kilim, rep: 2}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 340
+    timeout-minutes: 90
     defaults:
       run:
         shell: bash
@@ -115,36 +111,25 @@ jobs:
           cat out/arms.refs out/arms.paths
 
       - name: Measure
-        env:
-          RUNNER_LABEL: ${{ matrix.os }} replicate ${{ matrix.rep }}
         run: |
           set -euo pipefail
-          mapfile -t arms < out/arms.paths
-          python probe/.github/x86-bench/bench.py ${{ matrix.suite }} "${arms[@]}"
-          cat out/${{ matrix.suite }}.md >> "$GITHUB_STEP_SUMMARY" || echo "the table is too long for the job summary: see the artifact"
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          mkdir -p bin
+          args=()
+          while IFS== read -r arm compiler; do
+            cp probe/.github/x86-attrib/prim2.iyi bin/prim2.iyi
+            cp probe/.github/x86-attrib/micro.iyi repos/kilim/bench/micro.iyi
+            if [ "$RUNNER_OS" = Windows ]; then compiler=$(cygpath -m "$compiler"); fi
+            (cd bin && "$compiler" build --release -o prim2-$arm$exe prim2.iyi)
+            (cd repos/kilim && "$compiler" build --release -o ../../bin/micro-$arm$exe bench/micro.iyi)
+            args+=("prim2=$arm=$PWD/bin/prim2-$arm$exe" "micro=$arm=$PWD/bin/micro-$arm$exe")
+          done < out/arms.paths
+          python probe/.github/x86-attrib/run.py "${args[@]}" | tee out/attrib.md
+          cat out/attrib.md >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: ${{ matrix.suite }}-${{ matrix.os }}-${{ matrix.rep }}
+          name: attrib-${{ matrix.os }}
           path: out
-          if-no-files-found: warn
-
-  summary:
-    name: summary
-    needs: bench
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          path: all
-      - name: All jobs side by side
-        run: |
-          python3 .github/x86-bench/bench.py summary all > /dev/null
-          cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: summary
-          path: out/summary.md
