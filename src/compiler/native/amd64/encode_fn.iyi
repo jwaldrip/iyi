@@ -10,8 +10,8 @@ module compiler/native/amd64/encode_fn
 # never used. In a Windows exception funclet rsp is the funclet's own and rbp the parent's, so a slot is addressed
 # from rbp there (AMD64.md, "Exception funclets").
 #
-# A branch to a block is the rel32 form, fixed up once every block is placed. A constant is never written as
-# `xor`: MovImm leaves the flags alone (amd64/opcodes.iyi, "Flags").
+# A branch to a block is the rel32 form, fixed up once every block is placed. MovImm is never written as
+# `xor`: it leaves the flags alone (amd64/opcodes.iyi, "Flags"); ZeroReg is the `xor`.
 
 import compiler/native/mir::{MFunction, MBlock, MInst, Operand, OperandKind, FrameInfo}
 import compiler/native/obj/object::{Reloc, RelocKind, FrameEvent, FrameOp}
@@ -192,6 +192,8 @@ pub class FnEncoder
       put(movq_from_xmm(inst.size, reg(inst.uses[0]), reg(inst.defs[0])))
     elsif op == XOp::MovImm
       move_imm(reg(inst.defs[0]), inst.imm)
+    elsif op == XOp::ZeroReg
+      put(alu(6, 32, reg(inst.defs[0]), reg(inst.defs[0]))) # zero-is-xor
     elsif op == XOp::Lea
       put(with_mem(lea(reg(inst.defs[0]), 0), mem_base(reg(inst.uses[0]), inst.imm)))
     elsif op == XOp::LeaFrame

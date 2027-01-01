@@ -95,6 +95,10 @@ repaired (see Fixed).
   places where a function fails the same check are one, and a long literal of
   numbers is copied from a constant. On Windows kilim's `bench/core` is 16%
   smaller and iyi-metric 22% smaller than without these.
+- **Smaller code on x86-64.** A register is zeroed with `xor` wherever nothing
+  reads the flags afterwards, and only a register that may have held an address is
+  emptied when its value dies. On Windows iyi-metric's code is 31 KB smaller (5%)
+  and kilim's `bench/core` 61 KB smaller (5%).
 - **Faster library**: `to_s` of integers, comparing, copying and trimming
   strings, `StaticArray`, `Hash#dup` (@jwaldrip), and a collector that asks for
   fewer helper threads.
