@@ -1,0 +1,110 @@
+# Scratch: splits the mouse-move rows into their parts. Not part of kilim.
+
+module bench/micro
+
+import std/float
+import bench/timing::{todo_tree, header, measure}
+
+import kilim/geom::{Rect, Size}
+import kilim/canvas::{Canvas, Color}
+import kilim/image::{Image}
+import kilim/ui::{Ui}
+import kilim/widget::{Widget}
+import kilim/event::*
+import kilim/testing::{MemoryClipboard}
+import kilim/css::{Stylesheet, StyleError}
+
+class NullCanvas < Canvas
+  pub def fill_rect(r : Rect, c : Color) : Nil
+  end
+
+  pub def stroke_rect(r : Rect, c : Color) : Nil
+  end
+
+  pub def line(x1 : Float32, y1 : Float32, x2 : Float32, y2 : Float32, c : Color) : Nil
+  end
+
+  pub def text(x : Float32, y : Float32, s : String, c : Color) : Nil
+  end
+
+  pub def draw_image(img : Image, r : Rect) : Nil
+  end
+
+  pub def measure(s : String) : Size
+    Size.new(s.size * 8_f32, 16_f32)
+  end
+
+  pub def line_height : Float32
+    16_f32
+  end
+
+  pub def push_clip(r : Rect) : Nil
+    @clips << (@clips.empty? ? r : @clips.last.intersect(r))
+  end
+
+  pub def pop_clip : Nil
+    @clips.pop unless @clips.empty?
+  end
+
+  pub def visible?(r : Rect) : Bool
+    @clips.empty? || r.overlaps?(@clips.last)
+  end
+
+  @clips : Array(Rect) = [] of Rect
+end
+
+def frame(ui : Ui) : Nil
+  ui.paint_damage if ui.prepare
+end
+
+def main : Int32
+  header("micro")
+  n = 100
+  root = todo_tree(n)
+  ui = Ui.new(root, NullCanvas.new, MemoryClipboard.new)
+  ui.resize(480_f32, 420_f32)
+  frame(ui)
+  measure("moves alternating x100", n, 1000.0, -> {
+    500.times do
+      ui.dispatch MouseMove.new(40_f32, 70_f32)
+      ui.dispatch MouseMove.new(40_f32, 110_f32)
+    end
+    nil
+  })
+  measure("moves same spot x100", n, 1000.0, -> {
+    500.times do
+      ui.dispatch MouseMove.new(40_f32, 70_f32)
+      ui.dispatch MouseMove.new(40_f32, 70_f32)
+    end
+    nil
+  })
+  hits = 0
+  measure("root.hit x100", n, 1000.0, -> {
+    500.times do
+      hits += 1 if root.hit(40_f32, 70_f32)
+      hits += 1 if root.hit(40_f32, 110_f32)
+    end
+    nil
+  })
+  sheet = Stylesheet.parse("label:hover { background: #fde68a; }")
+  raise "sheet" if sheet.is_a?(StyleError)
+  measure("resolve styles cold", n, 1000.0, -> {
+    ui.styler.sheet = sheet
+    ui.styler.stale_all(root)
+    ui.styler.resolve(root)
+    nil
+  })
+  measure("relayout", n, 1000.0, -> {
+    10.times do
+      ui.resize(470_f32, 420_f32)
+      frame(ui)
+      ui.resize(480_f32, 420_f32)
+      frame(ui)
+    end
+    nil
+  })
+  puts hits
+  0
+end
+
+exit main

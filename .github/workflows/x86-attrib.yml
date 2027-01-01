@@ -1,0 +1,135 @@
+# Probe, not for merging: iyi compilers against each other on x86-64. The
+# arms are the lines of .github/x86-bench/arms.txt.
+name: x86-attrib
+
+on:
+  push:
+    branches: ["probe/x86-dispatch"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-attrib-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  attrib:
+    name: attrib ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line ends
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+
+      - name: Benchmark repositories
+        run: |
+          set -euo pipefail
+          mkdir repos
+          while read -r name owner sha; do
+            git init -q repos/$name
+            git -C repos/$name fetch -q --depth 1 https://github.com/$owner/$name $sha
+            git -C repos/$name checkout -q FETCH_HEAD
+          done <<'EOF'
+          iyi-metric sdogruyol 2ff5438b5d8d8debec25342c4e95bb15fce23eac
+          kilim tuntii c9ed521d44644c34280ddc95dfa71ef104146d08
+          iytty sdogruyol 97eeb429415e677957c07ec7bbf258d16602159d
+          iyimark sdogruyol 2c8e05b8b1a7297d2141355efdabc561f5f83f1f
+          iyl sdogruyol ddcb2d2af8dbb377b3264a3fbc38500014289dbf
+          iytm sdogruyol 0009aed88edb2c40a1593e5936f7abcb1f7e8512
+          wtop sdogruyol d87b465cafc1583606dca13adbced67acc74eb8f
+          itop sdogruyol 12a54514350bf97954e6a42a92a45c4afd198fd2
+          EOF
+
+      - name: Linux libraries kilim's window links
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libx11-dev libcairo2-dev libfreetype-dev libharfbuzz-dev
+
+      - name: Compilers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          release() { # TAG -> the path of that release's iyi
+            if [ ! -d rel/$1 ]; then
+              if [ "$RUNNER_OS" = Windows ]; then asset=iyi-${1#v}-windows-x86_64.zip; else asset=iyi-${1#v}-linux-x86_64.tar.gz; fi
+              mkdir -p dl/$1 rel/$1
+              gh release download $1 -R iyilang/iyi -p "$asset" -p SHA256SUMS -D dl/$1
+              (cd dl/$1 && sha256sum -c --ignore-missing SHA256SUMS) >&2
+              case $asset in
+                *.zip) python -m zipfile -e dl/$1/$asset rel/$1 ;;
+                *) tar -xzf dl/$1/$asset -C rel/$1 ;;
+              esac
+            fi
+            find "$PWD/rel/$1" -type f -path "*/bin/iyi$exe"
+          }
+          seed=$(release v0.23.0-rc1)
+          if [ "$RUNNER_OS" = Windows ]; then seed=$(cygpath -m "$seed"); fi
+          mkdir -p out src
+          : > out/arms.paths
+          : > out/arms.refs
+          while read -r name ref rest; do
+            case $name in ''|'#'*) continue ;; esac
+            case $ref in
+              release:*)
+                path=$(release ${ref#release:})
+                echo "$name $ref" >> out/arms.refs
+                ;;
+              *)
+                [ "$ref" != HEAD ] || ref=$GITHUB_SHA
+                git init -q src/$name
+                git -C src/$name fetch -q https://github.com/$GITHUB_REPOSITORY "$ref" ||
+                  git -C src/$name fetch -q https://github.com/iyilang/iyi "$ref"
+                git -C src/$name checkout -q FETCH_HEAD
+                echo "$name $(git -C src/$name rev-parse HEAD)" >> out/arms.refs
+                if [ "$RUNNER_OS" = Windows ]; then
+                  (cd src/$name && make -f Makefile.win seed="$seed" < /dev/null)
+                else
+                  (cd src/$name && make seed="$seed" < /dev/null)
+                fi
+                path=$PWD/src/$name/.build/iyi$exe
+                ;;
+            esac
+            [ -f "$path" ]
+            echo "$name=$path" >> out/arms.paths
+          done < probe/.github/x86-bench/arms.txt
+          cat out/arms.refs out/arms.paths
+
+      - name: Measure
+        run: |
+          set -euo pipefail
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          mkdir -p bin
+          args=()
+          while IFS== read -r arm compiler; do
+            cp probe/.github/x86-attrib/prim3.iyi bin/prim3.iyi
+            cp probe/.github/x86-attrib/micro.iyi repos/kilim/bench/micro.iyi
+            if [ "$RUNNER_OS" = Windows ]; then compiler=$(cygpath -m "$compiler"); fi
+            (cd bin && "$compiler" build --release -o prim3-$arm$exe prim3.iyi)
+            (cd repos/kilim && "$compiler" build --release -o ../../bin/micro-$arm$exe bench/micro.iyi)
+            args+=("prim3=$arm=$PWD/bin/prim3-$arm$exe" "micro=$arm=$PWD/bin/micro-$arm$exe")
+          done < out/arms.paths
+          python probe/.github/x86-attrib/run.py "${args[@]}" | tee out/attrib.md
+          cat out/attrib.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: attrib-${{ matrix.os }}
+          path: out
