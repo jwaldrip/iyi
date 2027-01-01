@@ -1,0 +1,51 @@
+; iyi-ir 1
+source_filename = "or_range"
+target triple = "aarch64-apple-darwin"
+target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
+; An `or` of values not below zero is below neither and sets no bit above the higher one's, and a shift down of a tested
+; value is the test divided: the bytes a code point is written as need no check, and a small size's class fits.
+define internal i1 @continuation(i32 %point) {
+entry:
+  %low = and i32 %point, 63
+  %byte = or i32 128, %low
+  %c = icmp ugt i32 %byte, 255
+  ret i1 %c
+}
+
+define internal i1 @lead(i32 %point) {
+entry:
+  %from = add i32 %point, -128
+  %past = icmp ule i32 %from, 1113983
+  br i1 %past, label %wide, label %out
+wide:
+  %short = icmp slt i32 %point, 2048
+  br i1 %short, label %two, label %out
+two:
+  %high = ashr i32 %point, 6
+  %byte = or i32 192, %high
+  %c = icmp ugt i32 %byte, 255
+  ret i1 %c
+out:
+  ret i1 false
+}
+
+define internal i1 @small_class(i64 %size) {
+entry:
+  %from = add i64 %size, -17
+  %inside = icmp ule i64 %from, 111
+  br i1 %inside, label %small, label %out
+small:
+  %pair = intrinsic llvm.uadd.with.overflow.i64(i64 %size, i64 7)
+  %up = extractvalue { i64, i1 } %pair, 0
+  %over = extractvalue { i64, i1 } %pair, 1
+  br i1 %over, label %out, label %sized
+sized:
+  %steps = lshr i64 %up, 3
+  %class = sub i64 %steps, 2
+  %narrow = trunc i64 %class to i32
+  %back = sext i32 %narrow to i64
+  %c = icmp ne i64 %class, %back
+  ret i1 %c
+out:
+  ret i1 false
+}

@@ -1,0 +1,49 @@
+; iyi-ir 1
+source_filename = "or_range_keep"
+target triple = "aarch64-apple-darwin"
+target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
+; An operand that is unknown or may be below zero bounds no `or`, a shift without the sign of such a value is not the
+; shift of its range, and an `or` can set more than the larger of its two.
+define internal i1 @unknown(i32 %point) {
+entry:
+  %byte = or i32 128, %point
+  %c = icmp ugt i32 %byte, 255
+  ret i1 %c
+}
+
+define internal i1 @negative(i8 %b) {
+entry:
+  %x = sext i8 %b to i32
+  %byte = or i32 1, %x
+  %c = icmp sge i32 %byte, 0
+  ret i1 %c
+}
+
+define internal i1 @shifted_below(i8 %b) {
+entry:
+  %x = sext i8 %b to i32
+  %high = lshr i32 %x, 4
+  %c = icmp slt i32 %high, 8
+  ret i1 %c
+}
+
+define internal i1 @below_the_test(i32 %point) {
+entry:
+  %short = icmp slt i32 %point, 2048
+  br i1 %short, label %two, label %out
+two:
+  %high = ashr i32 %point, 6
+  %byte = or i32 192, %high
+  %c = icmp ugt i32 %byte, 255
+  ret i1 %c
+out:
+  ret i1 false
+}
+
+define internal i1 @both_bits(i32 %a) {
+entry:
+  %low = and i32 %a, 255
+  %x = or i32 %low, 256
+  %c = icmp ugt i32 %x, 510
+  ret i1 %c
+}

@@ -95,6 +95,10 @@ repaired (see Fixed).
   places where a function fails the same check are one, and a long literal of
   numbers is copied from a constant. On Windows kilim's `bench/core` is 16%
   smaller and iyi-metric 22% smaller than without these.
+- **`--release` drops more checks:** an `or` of values not below zero, and a
+  shift down of a tested value, have ranges, so a `Char` written into a
+  `String::Builder` checks only its ASCII byte and a small allocation's size
+  class is not checked at all.
 - **Reversing and translating ASCII text is faster:** `String#reverse` copies an
   ASCII byte without looking back for the character it ends, and `tr` with two
   ASCII sets reads each byte through a table of bytes.

@@ -1,0 +1,45 @@
+; iyi-ir 1
+source_filename = "or_range"
+target triple = "aarch64-apple-darwin"
+target datalayout = "e-m:o-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-n32:64-S128-Fn32"
+define internal i1 @continuation(i32 %point) {
+entry:
+  %low = and i32 %point, 63
+  %byte = or i32 128, %low
+  ret i1 false
+}
+
+define internal i1 @lead(i32 %point) {
+entry:
+  %from = add i32 %point, -128
+  %past = icmp ule i32 %from, 1113983
+  br i1 %past, label %wide, label %out
+wide:
+  %short = icmp slt i32 %point, 2048
+  br i1 %short, label %two, label %out
+two:
+  %high = ashr i32 %point, 6
+  %byte = or i32 192, %high
+  ret i1 false
+out:
+  ret i1 false
+}
+
+define internal i1 @small_class(i64 %size) {
+entry:
+  %from = add i64 %size, -17
+  %inside = icmp ule i64 %from, 111
+  br i1 %inside, label %small, label %out
+small:
+  %pair = intrinsic llvm.uadd.with.overflow.i64(i64 %size, i64 7)
+  %0 = add nuw i64 %size, 7
+  br i1 false, label %out, label %sized
+sized:
+  %steps = lshr i64 %0, 3
+  %class = sub i64 %steps, 2
+  %narrow = trunc nsw i64 %class to i32
+  ret i1 false
+out:
+  ret i1 false
+}
+
