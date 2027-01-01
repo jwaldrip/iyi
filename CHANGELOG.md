@@ -133,6 +133,12 @@ repaired (see Fixed).
 - **An arm64 function with a small frame makes it in one step** (#477,
   @jwaldrip): the pair that saves the frame record moves the stack pointer down
   for the slots too.
+- **A Windows x86-64 function keeps no frame record** (@jwaldrip), as a System V
+  one has not, unless it has exception funclets, reads an argument from the
+  stack or asks for `"frame-pointer"="all"`: no `push rbp`, `lea rbp` or
+  `pop rbp`, and rbp holds values. Its unwind data describes it without them and
+  CodeView finds its variables from rsp. iyi-metric's Threadring takes about 6%
+  less time on Windows.
 - **Faster library**: `to_s` of integers, comparing, copying and trimming
   strings, `StaticArray`, `Hash#dup` (@jwaldrip), and a collector that asks for
   fewer helper threads.
