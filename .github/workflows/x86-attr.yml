@@ -55,7 +55,10 @@ jobs:
           }
           seed=$(release v0.23.0-rc1)
           if [ "$RUNNER_OS" = Windows ]; then seed=$(cygpath -m "$seed"); fi
-          mkdir -p out/bin src
+          mkdir -p out/bin out/metric src
+          git init -q metric
+          git -C metric fetch -q --depth 1 https://github.com/sdogruyol/iyi-metric 2ff5438b5d8d8debec25342c4e95bb15fce23eac
+          git -C metric checkout -q FETCH_HEAD
           : > out/arms.paths
           while read -r name ref rest; do
             case $name in ''|'#'*) continue ;; esac
@@ -63,6 +66,7 @@ jobs:
               release:*)
                 iyi=$(release ${ref#release:})
                 (cd probe/.github/x86-attr && "$iyi" build --release -o "../../../out/bin/$name$exe" bt.iyi)
+                (cd metric && "$iyi" build --release -o "../out/metric/$name$exe" metric.iyi)
                 ;;
               *)
                 git init -q src/$name
@@ -75,6 +79,7 @@ jobs:
                   (cd src/$name && make seed="$seed" < /dev/null)
                 fi
                 (cd probe/.github/x86-attr && "$GITHUB_WORKSPACE/src/$name/.build/iyi$exe" build --release -o "../../../out/bin/$name$exe" bt.iyi)
+                (cd metric && "$GITHUB_WORKSPACE/src/$name/.build/iyi$exe" build --release -o "../out/metric/$name$exe" metric.iyi)
                 ;;
             esac
             path="$PWD/out/bin/$name$exe"

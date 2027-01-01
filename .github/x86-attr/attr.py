@@ -11,9 +11,9 @@ ROUNDS = int(os.environ.get("ROUNDS", "7"))
 WINDOWS = os.name == "nt"
 
 
-def run(command):
+def run(command, cwd=None):
     """(stdout, user+sys CPU seconds, peak resident MB)."""
-    process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+    process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True, cwd=cwd)
     out = process.stdout.read()
     if WINDOWS:
         import ctypes
@@ -50,20 +50,31 @@ def run(command):
 
 def main():
     arms = dict(a.split("=", 1) for a in sys.argv[1:])
-    settings = [("full", []), ("nogc", []), ("collect", []), ("walk", [])]
+    settings = [("full", []), ("collect", [])]
     if not WINDOWS and shutil.which("taskset"):
         settings += [("full", ["taskset", "-c", "0"]), ("collect", ["taskset", "-c", "0"])]
+    # iyi-metric's Binarytrees, alone and in the whole suite, as x86-bench reads it.
+    settings += [("metric-alone", []), ("metric-suite", [])]
     names = list(arms)
     samples = {}
     for r in range(ROUNDS):
         for mode, pin in settings:
+            if mode == "metric-suite" and r >= 3:
+                continue
             label = mode + (" 1cpu" if pin else "")
             order = names if r % 2 == 0 else names[::-1]
             for arm in order:
-                out, cpu, peak = run(pin + [arms[arm], mode])
-                found = re.search(r"seconds=([\d.e+-]+) collections=(\d+) kept=(\d+) mapped=(\d+)", out)
-                samples.setdefault((label, arm), []).append(
-                    (float(found[1]), cpu, peak, int(found[2]), int(found[3]), int(found[4])))
+                if mode.startswith("metric"):
+                    metric = os.path.abspath(arms[arm].replace("out/bin/", "out/metric/"))
+                    args = ["Binarytrees"] if mode == "metric-alone" else []
+                    out, cpu, peak = run(pin + [metric, *args], cwd=os.path.dirname(metric))
+                    found = re.search(r"^Binarytrees: ok .*?in ([\d.]+)s", out, re.M)
+                    row = (float(found[1]), cpu, peak, 0, 0, 0)
+                else:
+                    out, cpu, peak = run(pin + [arms[arm], mode])
+                    found = re.search(r"seconds=([\d.e+-]+) collections=(\d+) kept=(\d+) mapped=(\d+)", out)
+                    row = (float(found[1]), cpu, peak, int(found[2]), int(found[3]), int(found[4]))
+                samples.setdefault((label, arm), []).append(row)
         print(f"round {r + 1} done", flush=True)
     print(f"cpus: {os.cpu_count()}")
     print()
