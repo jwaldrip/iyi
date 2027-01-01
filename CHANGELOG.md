@@ -150,6 +150,12 @@ repaired (see Fixed).
   and kilim's `bench/core` 61 KB smaller (5%). An address a fixed distance into a
   global, as a string literal's bytes are, is one instruction, for another 12 KB
   and 19 KB (2%).
+- **A `--release` loop that carries a borrow is shorter.** Where a branch picks
+  a number and the opposite of its test, as a subtraction of long numbers does
+  for the borrow, the test is compared again with the opposite predicate
+  instead of keeping its first answer in a register and flipping it: the
+  per-limb loops of `BigInt`'s subtraction and division wait 3 instructions for
+  the borrow of the limb before, where they waited 5.
 - **Reversing and translating ASCII text is faster:** `String#reverse` copies an
   ASCII byte without looking back for the character it ends, and `tr` with two
   ASCII sets reads each byte through a table of bytes.
