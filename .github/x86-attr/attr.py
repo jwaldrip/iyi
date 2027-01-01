@@ -11,8 +11,8 @@ ROUNDS = int(os.environ.get("ROUNDS", "7"))
 WINDOWS = os.name == "nt"
 
 
-def run(command, cwd=None):
-    """(stdout, user+sys CPU seconds, peak resident MB)."""
+def run(command, cwd=None, may_fail=False):
+    """(stdout, user+sys CPU seconds, peak resident MB). may_fail: the whole metric suite exits 1 for its four stale JSON expectations."""
     process = subprocess.Popen(command, stdout=subprocess.PIPE, text=True, cwd=cwd)
     out = process.stdout.read()
     if WINDOWS:
@@ -43,7 +43,7 @@ def run(command, cwd=None):
         process.returncode = code
         cpu = usage.ru_utime + usage.ru_stime
         peak = usage.ru_maxrss / 1024
-    if code != 0:
+    if code != 0 and not may_fail:
         sys.exit(f"{command}: exit {code}\n{out}")
     return out, cpu, peak
 
@@ -67,7 +67,7 @@ def main():
                 if mode.startswith("metric"):
                     metric = os.path.abspath(arms[arm].replace("out/bin/", "out/metric/"))
                     args = ["Binarytrees"] if mode == "metric-alone" else []
-                    out, cpu, peak = run(pin + [metric, *args], cwd=os.path.dirname(metric))
+                    out, cpu, peak = run(pin + [metric, *args], cwd=os.path.dirname(metric), may_fail=True)
                     found = re.search(r"^Binarytrees: ok .*?in ([\d.]+)s", out, re.M)
                     row = (float(found[1]), cpu, peak, 0, 0, 0)
                 else:
