@@ -6557,7 +6557,7 @@ require "./file"
       # report on the mark is put together - the collector writes no
       # line from its own heap (`say_mark`).
       W_ASSISTS = 96_u64
-      W_RING = 1024_u64
+      W_RING = 512_u64
       W_LINE = 2048_u64
       RING = 8_u64
       @@worker_pages : UInt64 = 0_u64
