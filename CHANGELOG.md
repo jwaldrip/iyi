@@ -140,6 +140,9 @@ repaired (see Fixed).
   On x86-64 a call that never returns is followed by a `ud2` only where its
   function has nothing after it: iyi-metric's and kilim `bench/core`'s code is
   each about 6 KB smaller.
+  A store of one pointer made while a mark runs is one call of the runtime
+  rather than three: iyi-metric's code is 10 KB smaller and `bench/core`'s
+  16 KB.
 - **A `--release` build runs the last part of the optimizer on the code
   generator's threads** (#476, @jwaldrip). The passes after escape analysis run
   on a copy of each function where its code is made, and a rebuild takes an
