@@ -1,0 +1,55 @@
+@[Unsafe("a measurement reads the collector's counters")]
+import std/time::{Time}
+
+class TreeNode
+  @item : Int32
+  @left : TreeNode?
+  @right : TreeNode?
+
+  def initialize(item : Int32, depth : Int32)
+    @item = item
+    @left = nil
+    @right = nil
+    if depth > 0
+      @left = TreeNode.new(2 * item - 1, depth - 1)
+      @right = TreeNode.new(2 * item, depth - 1)
+    end
+  end
+
+  def self.create(item : Int32, depth : Int32) : TreeNode
+    TreeNode.new(item, depth - 1)
+  end
+
+  def check : Int32
+    lft = @left
+    return @item if lft.nil?
+    rgt = @right
+    return @item if rgt.nil?
+    lft.check - rgt.check + @item
+  end
+end
+
+def run : Int32
+  res = 0
+  min_depth = 4
+  max_depth = 18
+  res = res + TreeNode.create(0, max_depth + 1).check
+  long_lived_tree = TreeNode.create(0, max_depth)
+  depth = min_depth
+  while depth <= max_depth
+    iterations = 1 << (max_depth - depth + min_depth)
+    i = 1
+    while i <= iterations
+      res = res + TreeNode.create(i, depth).check
+      res = res + TreeNode.create(-i, depth).check
+      i = i + 1
+    end
+    depth = depth + 2
+  end
+  res + long_lived_tree.check - long_lived_tree.check
+end
+
+started = Time.monotonic
+r = run
+ms = (Time.monotonic - started).total_milliseconds.to_i64
+puts "result=#{r} ms=#{ms} collections=#{IyiMark.collections.to_i64} paused_us=#{IyiMark.pause_total_ns.to_i64 // 1000_i64} max_us=#{IyiMark.pause_max_ns.to_i64 // 1000_i64}"

@@ -1,0 +1,94 @@
+# Probe, not for merging: Binarytrees' collector behaviour and perf samples,
+# arms of .github/x86-treesgc/arms.txt.
+name: x86-treesgc
+
+on:
+  push:
+    branches: ["probe/x86-treesgc*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-treesgc-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line ends
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+      - name: perf
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" time >/dev/null
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 kernel.perf_event_max_sample_rate=50000
+      - name: Compilers and programs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          release() {
+            if [ ! -d rel/$1 ]; then
+              if [ "$RUNNER_OS" = Windows ]; then asset=iyi-${1#v}-windows-x86_64.zip; else asset=iyi-${1#v}-linux-x86_64.tar.gz; fi
+              mkdir -p dl/$1 rel/$1
+              gh release download $1 -R iyilang/iyi -p "$asset" -D dl/$1
+              case $asset in
+                *.zip) python -m zipfile -e dl/$1/$asset rel/$1 ;;
+                *) tar -xzf dl/$1/$asset -C rel/$1 ;;
+              esac
+            fi
+            find "$PWD/rel/$1" -type f -path "*/bin/iyi$exe"
+          }
+          seed=$(release v0.23.0-rc1)
+          if [ "$RUNNER_OS" = Windows ]; then seed=$(cygpath -m "$seed"); fi
+          git init -q repos/m
+          git -C repos/m fetch -q --depth 1 https://github.com/sdogruyol/iyi-metric 2ff5438b5d8d8debec25342c4e95bb15fce23eac
+          git -C repos/m checkout -q FETCH_HEAD
+          mkdir -p out/bin
+          while read -r name ref rest; do
+            case $name in ''|'#'*) continue ;; esac
+            case $ref in
+              release:*) iyi=$(release ${ref#release:}) ;;
+              *)
+                git init -q src/$name
+                git -C src/$name fetch -q https://github.com/$GITHUB_REPOSITORY "$ref" ||
+                  git -C src/$name fetch -q https://github.com/iyilang/iyi "$ref"
+                git -C src/$name checkout -q FETCH_HEAD
+                if [ "$RUNNER_OS" = Windows ]; then
+                  (cd src/$name && make -f Makefile.win seed="$seed" < /dev/null)
+                else
+                  (cd src/$name && make seed="$seed" < /dev/null)
+                fi
+                iyi=$PWD/src/$name/.build/iyi$exe
+                ;;
+            esac
+            mkdir -p build/$name
+            cp repos/m/metric.iyi repos/m/iyi.mod probe/.github/x86-treesgc/mbt.iyi build/$name/
+            (cd build/$name && "$iyi" build --release -o "../../out/bin/$name$exe" metric.iyi &&
+              "$iyi" build --release -o "../../out/bin/mbt-$name$exe" mbt.iyi)
+          done < probe/.github/x86-treesgc/arms.txt
+      - name: Measure
+        run: |
+          bash probe/.github/x86-treesgc/measure.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: ${{ matrix.os }}
+          path: out
+          if-no-files-found: warn
