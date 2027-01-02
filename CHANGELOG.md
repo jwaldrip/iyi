@@ -37,6 +37,13 @@ test no longer waits for the limits that do not bind (metric's Fannkuchredux on
 x86-64). A float compared with two constants, as a conversion to an integer
 checks its range, reads each constant where it compares it (x86-64).
 
+**`std/yaml` and `std/zip` hold their limits on more inputs.** An empty value
+(`k:`, `-`, a bare tag) counts as a node toward the 1,000,000 an alias may add,
+and what `<<` copies is bounded too. `ZipReader#extract` refuses, before it
+writes anything, a name with a part over 255 bytes or a path longer than the
+system takes. `ZipReader#read` asks for memory as the content arrives, not for
+the declared size at once, and `open` takes a name's CRC-32 once.
+
 **What is slower than 0.22.0.** `iyi check` takes up to 1.4 times as long on
 what was measured: 1.05 to 1.15 times on a hello and on iyi-web's examples, 1.3
 times on a 618-line program and 1.25 to 1.4 on kilim's (`smoke_access`
