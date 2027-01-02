@@ -1884,6 +1884,13 @@ pub def allocate_block_vars(low : Lowerer, block : Block, vars : LowerVars, capt
         storage = low.analysed.program.type_merge(storage, written)
       end
     end
+    # Where a variable of the same name stands around the block (one another branch assigned), what the blocks inside
+    # write is noted in that one's table: `x = nil` two blocks down was missing from the place `x` is kept in here.
+    if owner && (routes = owner.var_owners) && (route = routes[name]?)
+      if written = route.unions[name]?
+        storage = low.analysed.program.type_merge(storage, written)
+      end
+    end
     next if storage.is_a?(NoReturnType)
     # A retained slot belongs to an outer variable the block writes, never to a name its parameters take a tuple apart
     # into (hosted binds those as it does the parameters).

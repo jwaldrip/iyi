@@ -1602,7 +1602,12 @@ closure_carried_port() {
 own_faults_port() {
   prelude_port own_faults "$REPO/bench/fixtures/compile_own_faults" main.iyi
 }
-# A box of one type pushed on a list of another, which the port built and which crashed.
+# Programs the shipped compiler builds that the port refused: nil stored in a place typed without it, a task read as the
+# union of the passes' tasks, a spawn a recursive pass left unclassified. And one it built that crashed: a box of one type
+# pushed on a list of another.
+refused_ported_port() {
+  prelude_port refused_ported "$REPO/bench/fixtures/compile_refused_ported" main.iyi
+}
 pushed_box_refused() {
   local rc=0
   rm -f "$WORK/pushed_box$EXE"
@@ -3382,6 +3387,15 @@ if prelude_shipped own_faults "$REPO/bench/fixtures/compile_own_faults" main.iyi
   echo "  compile_own_faults: identical stdout"
 else
   echo "  FAIL: compile_own_faults diverged: $(cat "$WORK/why" 2>/dev/null)"
+  status=1
+fi
+rm -f "$WORK/why"
+if prelude_shipped refused_ported "$REPO/bench/fixtures/compile_refused_ported" main.iyi \
+   && [ "$(tr -d '\r' < "$WORK/out_cr_refused_ported.txt")" = "$(printf '<>\n<>\nnil\nnil\nnil\n9\n'; for _ in 1 2 3; do echo 'NamedTuple(g: Int32, h: String)'; done)" ] \
+   && refused_ported_port; then
+  echo "  compile_refused_ported: identical stdout"
+else
+  echo "  FAIL: compile_refused_ported diverged: $(cat "$WORK/why" 2>/dev/null)"
   status=1
 fi
 rm -f "$WORK/why"
@@ -8381,7 +8395,7 @@ mutate_compiler_source "the passes of a list with closed-over variables keep no 
   -- check_port_fn typeof_rows_port
 mutate_compiler_source "a proc is not read as a union it is a member of" \
   "$REPO/src/compiler/lower/cast.iyi" \
-  '  if from_type.is_a?(ProcInstanceType) && to_type.is_a?(MixedUnionType) && from_type.implements?(to_type)' \
+  '  if to_type.is_a?(MixedUnionType) && !from_type.is_a?(MixedUnionType) && from_type.implements?(to_type)' \
   '  if false' \
   -- check_port_fn typeof_rows_port
 mutate_compiler_source "an instance nothing allocates has a test typed again" \
@@ -9660,8 +9674,8 @@ mutate_compiler_source "a closure in a yielded block is typed again only where a
 # A pass thrown away takes a closure's refusals along.
 mutate_compiler_source "a closure refused in a pass thrown away is taken as it was" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
-  $'    return false if made.refused\n' \
-  '' \
+  $'    return false if made.refused || made.lost\n' \
+  $'    return false if made.lost\n' \
   -- check_refusal_rebuilt "$REPO/bench/fixtures/compile_closure_refused_again.iyi" --prelude
 # A pass thrown away leaves its refusal behind: the next one may type the block.
 mutate_compiler_source "an untyped block in unreachable code is refused in the last pass only" \
@@ -9741,6 +9755,21 @@ mutate_compiler_source "a call through a module is looked up again over what its
   '            site = last' \
   '            nil' \
   -- check_port_fn own_faults_port
+mutate_compiler_source "a block's local has room for what the blocks inside it write where its name is another's too" \
+  "$REPO/src/compiler/lower/call.iyi" \
+  '    if owner && (routes = owner.var_owners) && (route = routes[name]?)' \
+  '    if owner && (routes = owner.var_owners) && (route = routes[""]?)' \
+  -- check_port_fn refused_ported_port
+mutate_compiler_source "a value is read as a union of references it is a member of" \
+  "$REPO/src/compiler/lower/cast.iyi" \
+  '  if (to_type.is_a?(ReferenceUnionType) || to_type.is_a?(NilableReferenceUnionType)) && TypeQueries.reference_like?(from_type) && from_type.implements?(to_type)' \
+  '  if to_type.is_a?(NilableReferenceUnionType) && TypeQueries.reference_like?(from_type) && from_type.implements?(to_type)' \
+  -- check_port_fn refused_ported_port
+mutate_compiler_source "a proc literal whose instances a recursive pass threw away is typed again" \
+  "$REPO/src/compiler/semantic/main_visitor.iyi" \
+  '        made.lost = true if made.made_to > first_gone && made.made_to > made.made_from' \
+  '        nil' \
+  -- check_port_fn refused_ported_port
 mutate_compiler_source "a pointer stores only what its element type holds" \
   "$REPO/src/compiler/lower/primitives.iyi" \
   '      raise_at(node.args[0], "type must be #{elem.to_s}, not #{stored.to_s}")' \

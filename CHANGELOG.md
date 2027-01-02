@@ -299,6 +299,11 @@ repaired (see Fixed).
   `Array(Box(Int32 | String) | Nil)` compiled, and reading the element ended the
   program with an illegal instruction. It is refused again: `type must be
   (Box(Int32 | String) | Nil), not Box(String)`.
+- **Programs 0.22.0 builds are no longer refused by a fault of the compiler's
+  own.** `nil` assigned two blocks below where a local of a class hierarchy is
+  first written, beside another branch that assigns the same name; a task whose
+  value got a wider type in a later round of a loop; and a `spawn` through a
+  helper, written in a `->` inside a block that is yielded values of two types.
 - **std's parsers no longer panic, end the process or stall on input someone
   else wrote** (all of these 0.22.0 has too). `YAML.parse?` on `"\U94775808"`
   and `Mail.parse_date` on a year such as `2399999900` panicked;
