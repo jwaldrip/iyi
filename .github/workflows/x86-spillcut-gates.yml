@@ -1,0 +1,63 @@
+# Probe, not for merging: the back end's gates on the spill slice's head.
+name: x86-spillcut-gates
+
+on:
+  push:
+    branches: ["probe/spillcut-gates"]
+
+concurrency:
+  group: x86-spillcut-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    name: ${{ matrix.gate }} ${{ matrix.host }}
+    strategy:
+      fail-fast: false
+      matrix:
+        host: [linux-x86_64, windows-x86_64]
+        gate: [native_regalloc_exercise, native_release_diff_exercise, native_alloc_check_exercise, native_backtrace_exercise, native_release_exercise, native_stack_root_exercise]
+        include:
+          - {host: linux-x86_64, gate: native_amd64_codegen_exercise}
+          - {host: linux-x86_64, gate: native_x86_64_exercise}
+          - {host: linux-x86_64, gate: native_debug_info_exercise}
+          - {host: windows-x86_64, gate: native_win64_codegen_exercise}
+          - {host: windows-x86_64, gate: native_win64_eh_exercise}
+    runs-on: ${{ matrix.host == 'linux-x86_64' && 'ubuntu-24.04' || 'windows-2025' }}
+    timeout-minutes: 170
+    env:
+      SELFHOST_HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: 1e7a5380ecc8e5e6aa6392b557060191d0c1e0b9
+          persist-credentials: false
+
+      - name: Compiler from the 0.23.0-rc1 seed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/rel"
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; asset=iyi-0.23.0-rc1-windows-x86_64.zip; else exe=; asset=iyi-0.23.0-rc1-linux-x86_64.tar.gz; fi
+          gh release download v0.23.0-rc1 -R iyilang/iyi -p "$asset" -p SHA256SUMS -D "$RUNNER_TEMP/dl"
+          (cd "$RUNNER_TEMP/dl" && sha256sum -c --ignore-missing SHA256SUMS)
+          case $asset in
+            *.zip) python -m zipfile -e "$RUNNER_TEMP/dl/$asset" "$RUNNER_TEMP/rel" ;;
+            *) tar -xzf "$RUNNER_TEMP/dl/$asset" -C "$RUNNER_TEMP/rel" ;;
+          esac
+          seed=$(find "$RUNNER_TEMP/rel" -type f -path "*/bin/iyi$exe")
+          if [ "$RUNNER_OS" = Windows ]; then
+            make -f Makefile.win seed="$(cygpath -m "$seed")" < /dev/null
+          else
+            make seed="$seed" < /dev/null
+          fi
+          echo "IYI_COMPILER=$PWD/.build/iyi$exe" >> "$GITHUB_ENV"
+
+      - name: gate
+        shell: bash
+        run: bash bench/${{ matrix.gate }}.sh
