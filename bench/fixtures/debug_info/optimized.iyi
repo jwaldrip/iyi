@@ -1,3 +1,4 @@
+@[Unsafe("it grows an array by hand, as Array#<< does")]
 # What bench/debug_info.py asks a debugger about in an optimized program: the arguments of functions that are not inlined, which
 # are read where they are or are said to be gone, and a class variable at a line whose own work is done ahead of the loop.
 class Tally
@@ -84,6 +85,21 @@ def summed(whole : Float64, part : Float64) : Float64
   more * whole
 end
 
+# An array's growth written into the loop that fills it, as `<<` had it before `grow` was kept out of line: a loop that fills
+# an array calls for it now, and holds its numbers in registers a call keeps, which a debugger is not told of.
+class Array(T)
+  def filled(value : T) : Nil
+    if @size == @capacity
+      capacity = @capacity == 0 ? 4 : @capacity * 2
+      buffer = Pointer(T).malloc(capacity.to_u64)
+      buffer.copy_from(@buffer, @size) # at-grown
+      @buffer = buffer
+      @capacity = capacity
+    end
+    self << value
+  end
+end
+
 # More is read on every turn than x86-64 has registers. The array seldom grows, and what it grows by reads none of the arguments: they
 # are set aside in the frame meanwhile.
 @[NoInline]
@@ -96,7 +112,7 @@ def gathered(list : Array(Int64), turns : Int64, a : Int64, b : Int64, c : Int64
   i = 0_i64
   while i < turns
     sum = ((((((((sum &+ a) ^ b) &+ c) ^ d) &+ e) ^ f) &+ g) ^ h) &+ i
-    list << sum
+    list.filled(sum)
     i = i &+ 1_i64
   end
   sum
