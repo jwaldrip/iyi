@@ -1,0 +1,22 @@
+# Probe, not for merging: the amd64 codegen gate on Linux x86-64.
+name: sched-gate
+on:
+  push:
+    branches: ["probe/x86-sched-gate*"]
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - name: build
+        env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          mkdir -p /tmp/seed && cd /tmp/seed
+          gh release download v0.23.0-rc1 -R iyilang/iyi -p 'iyi-*linux-x86_64.tar.gz'
+          tar -xzf *.tar.gz
+          seed=$(find /tmp/seed -path '*/bin/iyi' -type f | head -1)
+          cd "$GITHUB_WORKSPACE" && make seed="$seed" iyi
+      - name: gate
+        env: {SELFHOST_HOST: linux-x86_64}
+        run: bash bench/native_amd64_codegen_exercise.sh
