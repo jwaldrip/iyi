@@ -23,6 +23,7 @@ import std/file::{File}
 import std/dir::{Dir}
 import std/file_utils::{FileUtils}
 import std/random::{Random}
+import std/gc::{GC}
 
 def assert_true(cond : Bool, msg : String) : Nil
   raise "ASSERTION FAILED: #{msg}" unless cond
@@ -642,6 +643,61 @@ end
   end
   assert_true !File.exists?(slip_dir + "/first.txt"), "zip slip #{bad[0]}: nothing is written before the refusal"
 end
+# A name no file system takes is refused before anything is written: a
+# part of 256 bytes, or a path of 34,000, panicked in `Dir.mkdir_p` or
+# `File.open` after the entries before it were written.
+{
+  {"a" * 256, "longer than a file name may be"},
+  {("d" * 200 + "/") * 170 + "f", "longer than a path may be"},
+}.each do |long|
+  long_dir = work + "/long"
+  FileUtils.rm_rf(long_dir)
+  mem = Memory.new
+  w = ZipWriter.new(mem)
+  w.add("first.txt", "written first?", ZipMethod::Stored, t0)
+  w.add(long[0], "x", ZipMethod::Stored, t0)
+  w.finish
+  got = opened(mem.to_s, "a name too long").extract(long_dir)
+  assert_true got.is_a?(ZipError), "a name too long: refused"
+  if got.is_a?(ZipError)
+    assert_true got.message.includes?("cannot be extracted") && got.message.includes?(long[1]), "a name too long: #{got.message}"
+    puts "  a name #{long[0].bytesize} bytes long: #{long[1]}"
+  end
+  assert_true !File.exists?(long_dir + "/first.txt"), "a name too long: nothing is written before the refusal"
+end
+# The longest part there may be is written.
+longest_dir = work + "/longest"
+FileUtils.rm_rf(longest_dir)
+mem = Memory.new
+w = ZipWriter.new(mem)
+w.add("c" * 255, "long", ZipMethod::Stored, t0)
+w.finish
+got = opened(mem.to_s, "a name of 255 bytes").extract(longest_dir)
+raise "ASSERTION FAILED: a name of 255 bytes: #{got.message}" if got.is_a?(ZipError)
+assert_str "long", File.read(longest_dir + "/" + "c" * 255), "a name of 255 bytes is extracted"
+
+# A size the content does not bear out is not taken on trust: `read` asked
+# for the 2 GiB the directory declared before inflating a byte. With the
+# collector off, what is asked for stays mapped and is seen.
+mem = Memory.new
+w = ZipWriter.new(mem)
+w.add("lie.txt", "abc", ZipMethod::Deflated, t0)
+w.finish
+small = mem.to_s
+cd_at = 0
+while le32(small, cd_at) != 0x02014b50_i64
+  cd_at = cd_at + 1
+end
+lie = opened(patched(small, cd_at + 24, [0xfe, 0xff, 0xff, 0x7f]), "a lying size")
+GC.disable
+held = GC.stats.mapped_bytes
+got = lie.read(lie.entries[0])
+held = GC.stats.mapped_bytes - held
+GC.enable
+assert_true got.is_a?(ZipError), "a lying size: refused"
+assert_true held < 1073741824_u64, "a lying size: read mapped #{held} bytes for 3 of content"
+puts "  a declared size of 2,147,483,646 over 3 bytes: refused without asking for it"
+
 # A file whose content fails is not left behind.
 bad_dir = work + "/bad"
 FileUtils.rm_rf(bad_dir)
@@ -797,6 +853,54 @@ if !scratch && File.exists?(work + "/index.txt")
   end
   puts "  out-round, out-zip64, out-many, out-empty, out-bzip2 and out-zstd"
 end
+
+# A name's CRC-32 is taken once however many Unicode Path fields there are:
+# 16 records of 7,000 fields over a 65,000-byte name hashed 7 GB.
+def put(into : String::Builder, v : Int64, bytes : Int32) : Nil
+  bytes.times { |i| into.write_byte(((v >> (8 * i)) & 255_i64).to_u8) }
+end
+
+records = 16
+slot = 30 + 65000
+head = String::Builder.new
+head << "\0" * (records * slot)
+named = "n" * 65000
+records.times do |n|
+  put(head, 0x02014b50_i64, 4)
+  put(head, 20_i64, 2)
+  put(head, 20_i64, 2)
+  # Flags, method, time, date, CRC-32, both sizes.
+  put(head, 0_i64, 8)
+  put(head, 0_i64, 8)
+  put(head, 0_i64, 4)
+  put(head, 65000_i64, 2)
+  put(head, 63000_i64, 2)
+  put(head, 0_i64, 4)
+  put(head, 0_i64, 6)
+  put(head, (n * slot).to_i64, 4)
+  head << named
+  7000.times do
+    put(head, 0x7075_i64, 2)
+    put(head, 5_i64, 2)
+    put(head, 1_i64, 1)
+    put(head, 0_i64, 4)
+  end
+end
+cd_size = head.bytesize - records * slot
+put(head, 0x06054b50_i64, 4)
+put(head, 0_i64, 4)
+put(head, records.to_i64, 2)
+put(head, records.to_i64, 2)
+put(head, cd_size.to_i64, 4)
+put(head, (records * slot).to_i64, 4)
+put(head, 0_i64, 2)
+crowded = head.to_s
+began = Time.monotonic
+many_fields = opened(crowded, "many Unicode Path fields")
+took = (Time.monotonic - began).total_milliseconds
+assert_true many_fields.entries.size == records && many_fields.entries[0].name == named, "many Unicode Path fields: read"
+assert_true took < 3000.0, "many Unicode Path fields: #{took.to_i} ms to open #{crowded.bytesize} bytes"
+puts "  16 records of 7,000 stale Unicode Path fields: opened"
 
 FileUtils.rm_rf(work) if scratch
 puts "ALL CHECKS PASSED"

@@ -619,7 +619,14 @@ pub class ZipReader
       return ZipError.new("zip: #{entry.name.inspect} holds #{entry.size} bytes, more than a string holds; read it with open")
     end
     stream = open(entry)!
-    out = String::Builder.new(entry.size.to_i32 + 1)
+    # The size is the directory's word until the content has been read: at
+    # most a MiB is taken on it, halved down from it so that the doubling
+    # as the content arrives ends where the content does.
+    first = entry.size + 1_i64
+    while first > 1048576_i64
+      first = (first + 1_i64) // 2_i64
+    end
+    out = String::Builder.new(first.to_i32)
     while true
       piece = stream.read(65536)!
       break if piece.empty?
@@ -643,6 +650,9 @@ pub class ZipReader
     @entries.each do |e|
       reason = ZipReader.unsafe_name(e.name)
       return ZipError.new("zip: #{e.name.inspect} would be extracted outside the directory (zip slip): #{reason}") if reason
+      if long = overlong(dir, parts(e.name))
+        return ZipError.new("zip: #{e.name.inspect} cannot be extracted: #{long}")
+      end
     end
     @entries.each do |e|
       parts = parts(e.name)
@@ -696,6 +706,27 @@ pub class ZipReader
         return fault
       end
     end
+    nil
+  end
+
+  # Why no file system takes *dir*/*parts*, or nil: a part of more than 255
+  # bytes (UTF-16 units on Windows), or a path past the system's longest.
+  # `Dir.mkdir_p` and `File.open` panic over either, after the entries
+  # before it are written.
+  private def overlong(dir : String, parts : Array(String)) : String?
+    longest = {{ flag?(:win32) ? 32767 : flag?(:darwin) ? 1023 : 4095 }}
+    total = dir.bytesize
+    parts.each do |part|
+      units = part.bytesize
+      {% if flag?(:win32) %}
+        # One unit a character, two past U+FFFF.
+        units = 0
+        part.each_char { |c| units = units + (c.ord > 0xFFFF ? 2 : 1) }
+      {% end %}
+      return "a part of the name is longer than a file name may be, 255" if units > 255
+      total = total + 1 + units
+    end
+    return "its path is longer than a path may be, #{longest}" if total > longest
     nil
   end
 
@@ -868,6 +899,9 @@ pub class ZipReader
       # the four values whose fixed field is at its maximum (APPNOTE
       # 4.5.3); Info-ZIP's Unicode Path (0x7075) a UTF-8 name.
       unicode = nil.as(String | Nil)
+      # The name's CRC-32, taken once: a record holds thousands of 0x7075
+      # fields, and one of 128 KB hashed its name 450 MB over.
+      name_crc = nil.as(UInt32?)
       zip64 = false
       x = at + 46 + name_len
       x_end = x + extra_len
@@ -899,7 +933,8 @@ pub class ZipReader
             disk = ZipBytes.u32(p, f).to_u64
           end
         elsif tag == 0x7075 && len >= 5 && p[body] == 1_u8
-          if ZipBytes.u32(p, body + 1) == CRC32.checksum(raw)
+          name_crc ||= CRC32.checksum(raw)
+          if ZipBytes.u32(p, body + 1) == name_crc
             unicode = cd[body + 5, len - 5]
           end
         end
