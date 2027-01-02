@@ -29,30 +29,57 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: probe
-      - name: plain decode variants
+      - name: Base64 rows and the gate at the fix
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
-          mkdir -p dl rel
-          if [ "$RUNNER_OS" = Windows ]; then asset=iyi-0.23.0-rc1-windows-x86_64.zip; else asset=iyi-0.23.0-rc1-linux-x86_64.tar.gz; fi
-          gh release download v0.23.0-rc1 -R iyilang/iyi -p "$asset" -D dl
-          case $asset in
-            *.zip) python -m zipfile -e dl/$asset rel ;;
-            *) tar -xzf dl/$asset -C rel ;;
-          esac
-          seed=$(find "$PWD/rel" -type f -path "*/bin/iyi$exe")
+          release() {
+            mkdir -p dl/$1 rel/$1
+            if [ "$RUNNER_OS" = Windows ]; then asset=iyi-${1#v}-windows-x86_64.zip; else asset=iyi-${1#v}-linux-x86_64.tar.gz; fi
+            gh release download $1 -R iyilang/iyi -p "$asset" -D dl/$1
+            case $asset in
+              *.zip) python -m zipfile -e dl/$1/$asset rel/$1 ;;
+              *) tar -xzf dl/$1/$asset -C rel/$1 ;;
+            esac
+            find "$PWD/rel/$1" -type f -path "*/bin/iyi$exe"
+          }
+          old=$(release v0.22.0)
+          seed=$(release v0.23.0-rc1)
           [ "$RUNNER_OS" = Windows ] && seed=$(cygpath -m "$seed")
-          cd probe
-          if [ "$RUNNER_OS" = Windows ]; then make -f Makefile.win seed="$seed" < /dev/null; else make seed="$seed" < /dev/null; fi
-          iyi=$PWD/.build/iyi$exe
-          mkdir -p ../mb && cp .github/x86-mb/mb.iyi ../mb/ && cd ../mb
-          "$iyi" build -o mb$exe mb.iyi
-          for r in 1 2 3 4 5; do for v in p0 p1 p2 p3 p4; do ./mb$exe $v >> times.txt; done; done
-          python -c "
-          best={}
-          for l in open('times.txt'):
-              w,t,_,bad=l.split(); assert bad=='0'; best[w]=min(float(t),best.get(w,1e9))
-          [print(w, '%.3f'%best[w], '%.3f'%(best[w]/best['p0'])) for w in sorted(best)]
-          " | tee -a "$GITHUB_STEP_SUMMARY"
+          git init -q repos/iyi-metric
+          git -C repos/iyi-metric fetch -q --depth 1 https://github.com/sdogruyol/iyi-metric 2ff5438b5d8d8debec25342c4e95bb15fce23eac
+          git -C repos/iyi-metric checkout -q FETCH_HEAD
+          mkdir -p out
+          for arm in base:f12c06e2e490e6cebdde50ae931fae88679bb1ea fix:9a5f01bc22d445dadb87fc7aa27c697e6b3b4186; do
+            name=${arm%%:*}
+            git init -q src/$name
+            git -C src/$name fetch -q https://github.com/$GITHUB_REPOSITORY ${arm#*:} || git -C src/$name fetch -q https://github.com/iyilang/iyi ${arm#*:}
+            git -C src/$name checkout -q FETCH_HEAD
+            if [ "$RUNNER_OS" = Windows ]; then (cd src/$name && make -f Makefile.win seed="$seed" < /dev/null); else (cd src/$name && make seed="$seed" < /dev/null); fi
+          done
+          for name in v022 base fix; do
+            iyi=$old; [ $name != v022 ] && iyi=$PWD/src/$name/.build/iyi$exe
+            mkdir -p build/$name
+            cp repos/iyi-metric/metric.iyi repos/iyi-metric/iyi.mod build/$name/
+            (cd build/$name && "$iyi" build --release -o ../../out/$name-release$exe metric.iyi && "$iyi" build -o ../../out/$name-plain$exe metric.iyi)
+          done
+          for row in Base64Decode Base64Encode; do
+            for r in 1 2 3 4 5; do for name in v022 base fix; do echo "$row release $name $(./out/$name-release$exe $row | tr '\n' ' ')" >> out/times.txt; done; done
+            for r in 1 2 3; do for name in v022 base fix; do echo "$row plain $name $(./out/$name-plain$exe $row | tr '\n' ' ')" >> out/times.txt; done; done
+          done
+          python - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import re
+          best = {}
+          for l in open("out/times.txt"):
+              row, mode, name = l.split()[:3]
+              assert " ok in " in l, l
+              t = float(re.search(r"ok in ([\d.]+)s", l).group(1))
+              best[(row, mode, name)] = min(t, best.get((row, mode, name), 1e9))
+          for row in ["Base64Decode", "Base64Encode"]:
+              for mode in ["release", "plain"]:
+                  a, b, c = (best[(row, mode, n)] for n in ["v022", "base", "fix"])
+                  print(f"ROW {row} {mode}: v022 {a:.3f} base {b:.3f} fix {c:.3f} fix/v022 {c/a:.3f} fix/base {c/b:.3f}")
+          PY
+          IYI=$PWD/src/fix/.build/iyi$exe bash src/fix/bench/std_base64_exercise.sh
