@@ -7780,6 +7780,10 @@ require "./file"
         cores < 8_u64 ? 4194304_u64 : 8388608_u64
       end
 
+      def self.sampled_cores : UInt64
+        IyiThread.core_count
+      end
+
       # Helpers up to `count`, each handed the generation as it stands now,
       # which is the one it waits past: a helper that read it for itself
       # after a turn would sleep through the mark it was made for, and only
@@ -8088,11 +8092,15 @@ require "./file"
           0_u64
         end
 
-        def self.first_helpers : UInt64
+        def self.sampled_cores : UInt64
+          1_u64
+        end
+
+        def self.first_helpers(cores : UInt64) : UInt64
           0_u64
         end
 
-        def self.helper_step : UInt64
+        def self.helper_step(cores : UInt64) : UInt64
           8388608_u64
         end
 
@@ -9938,8 +9946,10 @@ require "./file"
         # The count before the word that says it is decided: the other way
         # round, a thread between the two found it decided and read 0.
         return if @@helpers_decided
-        @@first_helpers = first_helpers
-        @@helper_step = helper_step
+        # One reading for both: on Linux each maps a page and keeps it.
+        cores = sampled_cores
+        @@first_helpers = first_helpers(cores)
+        @@helper_step = helper_step(cores)
         @@helpers_wanted = default_helpers unless @@workers_set
         @@helpers_decided = true
       end

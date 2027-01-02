@@ -3181,19 +3181,36 @@ if [ "$code" -ne 1 ] || ! grep -Fxq "FAIL: first helpers: 8 cores, windows true:
 fi
 printf '  exits 1 at "%s"\n' "$(grep -m1 '^FAIL: first helpers:' first-mutant.txt)"
 
-step "failure proof: four cores left on eight's live step is caught"
-cp "$REPO"/src/iyi/*.iyi first/iyi/
-awk '/^        cores < 8_u64 \? 4194304_u64 : 8388608_u64$/ { found++; print "        8388608_u64"; next } { print } END { if (found != 1) exit 3 }' \
-  "$REPO/src/iyi/prelude.iyi" > first/iyi/prelude.iyi || { echo "the line this proof changes is not in the prelude any more"; exit 76; }
-if ! IYI_PATH="$WORK/first${PSEP}$REPO/src" "$IYI" build --release "$REPO/bench/fixtures/first_helpers.iyi" -o step-mutant > build-step-mutant.log 2>&1; then
-  fail_build build-step-mutant.log
+# What the collector asks for, not what a fixture computes: the runtime below
+# counts four cores on any machine, and marks beside a program keeping 6 MiB.
+step "on four cores, a mark beside one thread with 6 MiB live asks for three helpers"
+mkdir -p four/iyi
+cp "$REPO"/src/iyi/*.iyi four/iyi/
+awk '/^    (@\[Effect\([a-z_:]+\)\]; )?def self\.core_count : UInt64$/ { print; print "      return 4_u64"; found++; next }
+  { print } END { if (found != 1) exit 3 }' \
+  "$REPO/src/iyi/thread.iyi" > four/iyi/thread.iyi || { echo "the core count this proof fixes is not in thread.iyi any more"; exit 76; }
+if ! IYI_PATH="$WORK/four${PSEP}$REPO/src" "$IYI" build --release "$REPO/bench/fixtures/helpers_beside.iyi" -o four-run > build-four.log 2>&1; then
+  fail_build build-four.log
 fi
-timeout -k 5 60 ./step-mutant > step-mutant.txt 2>&1
+timeout -k 5 120 ./four-run > four.txt 2>&1
 code=$?
-if [ "$code" -ne 1 ] || ! grep -Fxq "FAIL: helpers with live: 4 cores, 6 MiB: 2 rather than 3" step-mutant.txt; then
-  echo "the live step check did not fire (exit $code):"; tail -3 step-mutant.txt; fail_for_status "$code" step-mutant.txt
+if [ "$code" -ne 0 ] || ! grep -Fxq "helpers beside: held" four.txt; then
+  echo "the helpers beside check failed (exit $code):"; tail -3 four.txt; fail_for_status "$code" four.txt
 fi
-printf '  exits 1 at "%s"\n' "$(grep -m1 '^FAIL: helpers with live:' step-mutant.txt)"
+
+step "failure proof: a collector left on the 8 MiB step under eight cores is caught"
+awk '/unsafe_div\(@@helper_step\)$/ { sub(/unsafe_div\(@@helper_step\)$/, "unsafe_div(8388608_u64)"); found++ }
+  { print } END { if (found != 1) exit 3 }' \
+  "$REPO/src/iyi/prelude.iyi" > four/iyi/prelude.iyi || { echo "the line this proof changes is not in the prelude any more"; exit 76; }
+if ! IYI_PATH="$WORK/four${PSEP}$REPO/src" "$IYI" build --release "$REPO/bench/fixtures/helpers_beside.iyi" -o four-mutant > build-four-mutant.log 2>&1; then
+  fail_build build-four-mutant.log
+fi
+timeout -k 5 120 ./four-mutant > four-mutant.txt 2>&1
+code=$?
+if [ "$code" -ne 1 ] || ! grep -Eq "^FAIL: helpers beside: 4 cores, [0-9]+ MiB live: 2 rather than 3$" four-mutant.txt; then
+  echo "the helpers beside check did not fire (exit $code):"; tail -3 four-mutant.txt; fail_for_status "$code" four-mutant.txt
+fi
+printf '  exits 1 at "%s"\n' "$(grep -m1 '^FAIL: helpers beside:' four-mutant.txt)"
 
 # Four proofs and the failed-query control follow. They exist only where the
 # wake boost in thread.iyi and the helper cap and thread counts in prelude.iyi
