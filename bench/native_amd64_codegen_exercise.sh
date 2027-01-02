@@ -823,10 +823,12 @@ check_asm_rt() { check_twin "$1" asm_rt "$WORK/asm_rt_twin"; }
 # check_asm_rt_pin DRV: check_asm_rt under the reference allocator, for a mutant only pin shows.
 check_asm_rt_pin() { IYI_NATIVE_REGALLOC=pin check_asm_rt "$1"; }
 check_fpint() { check_twin "$1" fpint "$WORK/fpint_twin" -lm; }
-# check_schedule DRV: schedule.ir prints what its C twin prints, and the scheduler moved something in it: the object is
-# not the one it writes with the pass off.
+# check_schedule DRV: schedule.ir prints what its C twin prints, and under the default allocator the scheduler moved
+# something in it: the object is not the one it writes with the pass off. Under pin every value lives in a frame slot,
+# and no run has two float operations to order.
 check_schedule() {
   check_twin "$1" schedule "$WORK/schedule_twin" || return $?
+  [ "${IYI_NATIVE_REGALLOC:-linear}" != pin ] || return 0
   IYI_NATIVE_SCHEDULE=0 "$1" obj "$(native_path "$XFIX/schedule.ir")" "$(native_path "$WORK/t.schedule.off.o")" >"$WORK/t.schedule.off.log" 2>&1 || return 124
   ! cmp -s "$WORK/t.schedule.o" "$WORK/t.schedule.off.o"
 }
@@ -1986,7 +1988,7 @@ prove_mutation "dead constants: what a written constant names is not, so a strin
   '      todo << at if r.symbol < 0' \
   check_dead_constants
 printf 'mutations: %s total, %s caught, %s host-limited\n' "$mutation_total" "$mutation_caught" "$mutation_limited"
-[ "$mutation_total" -eq 153 ] || fail "the mutation inventory is not 153"
+[ "$mutation_total" -eq 156 ] || fail "the mutation inventory is not 156"
 if [ "$runs" -eq 1 ]; then
   [ "$mutation_caught" -eq 153 ] || fail "not every mutation was caught"
 else
