@@ -1,0 +1,5 @@
+import gate::{signature_below}
+import people::{Animal}
+import pets
+
+signature_below(Animal)

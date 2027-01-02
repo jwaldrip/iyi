@@ -1,0 +1,9 @@
+import parts/tools
+
+def show : Nil
+  {% begin %}
+    puts {{ Tool.stringify }}
+  {% end %}
+end
+
+show

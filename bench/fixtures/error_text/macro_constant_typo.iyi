@@ -1,0 +1,8 @@
+class Widget
+end
+
+macro named
+  puts {{ Widgte.stringify }}
+end
+
+named

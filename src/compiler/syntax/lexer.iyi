@@ -668,17 +668,18 @@ pub class Lexer
     end
   end
 
-  # The bytes of the path the compiler named whose first name starts at byte *start* (LocMark::NAMED), or -1.
-  def named_path_length(start : Int32) : Int32
+  # What the mark says of the path the compiler named whose first name starts at byte *start* (LocMark::NAMED), or nil:
+  # its line is the bytes its names take, its column Path#iyi_below.
+  def named_path(start : Int32) : Location?
     marks = @location_marks
-    return -1 if marks.nil?
+    return nil if marks.nil?
     index = @mark_index - 1
     while index >= 0 && marks[index].pos >= start
       mark = marks[index]
-      return mark.location.line_number if mark.pos == start && mark.kind == LocMark::NAMED
+      return mark.location if mark.pos == start && mark.kind == LocMark::NAMED
       index = index - 1
     end
-    -1
+    nil
   end
 
   # The line the current one was written on, when it is a line of an inline macro's text (0 for a place in a file).

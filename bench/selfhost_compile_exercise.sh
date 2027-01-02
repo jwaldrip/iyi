@@ -11206,13 +11206,13 @@ mutate_compiler_source "a generic's named arguments keep the macro's meaning" \
   -- check_port_fn as_written_port
 mutate_compiler_source "a name appended to an answer passes the wall with it" \
   "$REPO/src/compiler/syntax/parser.iyi" \
-  'named = written == stop - start' \
-  'named = written >= 0 && stop > start' \
+  'named = !written.nil? && written.line_number == stop - start' \
+  'named = !written.nil? && stop > start' \
   -- check_port_fn as_written_port
 mutate_compiler_source "a listed type that may not be named is asked its names" \
   "$REPO/src/compiler/semantic/written_names.iyi" \
-  'if below != 0_u64 && (hidden = hidden_below(type, below))' \
-  'if below == 1_u64 && (hidden = hidden_below(type, below))' \
+  'if hidden = hidden_from(type, found)' \
+  'if below == 0_u64 && (hidden = hidden_from(type, found))' \
   -- check_port_fn as_written_port
 mutate_compiler_source "a node of any file is taken as written in the type" \
   "$REPO/src/compiler/semantic/written_names.iyi" \
@@ -11226,8 +11226,8 @@ mutate_compiler_source "a type the macro named is written out" \
   -- check_port_fn as_written_port
 mutate_compiler_source "a subclass is written out wherever it is declared" \
   "$REPO/src/compiler/semantic/written_names.iyi" \
-  'if node.below != 0_u64 && (hidden' \
-  'if node.below == 1_u64 && (hidden' \
+  'if hidden = hidden_from(relative, base)' \
+  'if node.below == 0_u64 && (hidden = hidden_from(relative, base))' \
   -- check_port_fn as_written_port
 mutate_compiler_source "a subclass its module does not export is written out" \
   "$REPO/src/compiler/semantic/written_names.iyi" \
@@ -11266,8 +11266,23 @@ mutate_compiler_source "the relatives of a type the macro names are given" \
   -- check_port_fn as_written_port
 mutate_compiler_source "the type an answer resolves to is none the program gave" \
   "$REPO/src/compiler/macros/interpreter.iyi" \
-  'if AnswerPaths.answer?(receiver)' \
-  'if false' \
+  'false) if paths.answer?' \
+  'false) if false' \
+  -- check_port_fn as_written_port
+mutate_compiler_source "what a listed type's signatures name is written wherever it is declared" \
+  "$REPO/src/compiler/semantic/written_names.iyi" \
+  '(base = @base) && (hidden' \
+  '(base = @base) && @below == 0_u64 && (hidden' \
+  -- check_port_fn as_written_port
+mutate_compiler_source "what a listed type's answer resolves to is listed below nothing" \
+  "$REPO/src/compiler/macros/interpreter.iyi" \
+  'mark_given(answer, paths.below, false)' \
+  'mark_given(answer, 0_u64, false)' \
+  -- check_port_fn as_written_port
+mutate_compiler_source "a macro given a listed type's answer reads it as listed below nothing" \
+  "$REPO/src/compiler/syntax/parser.iyi" \
+  'path.iyi_below = written.column_number.to_u64 if named && written' \
+  'path.iyi_below = 0_u64' \
   -- check_port_fn as_written_port
 mutate_compiler_source "a proc pointer on an instance variable is not expanded" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \

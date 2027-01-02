@@ -387,6 +387,14 @@ prove_mutation "a restriction's associated type is looked up outside its def" "$
   '      result = trait_def ? lookup_def_return(node, receiver, definition) : lookup_under(node, receiver)' \
   '      result = lookup_under(node, receiver)' \
   -- told_the_same assoc_argument || status=1
+prove_mutation "a name a macro's text reads is told without its hint" "$SEMANTIC/error_report.iyi" \
+  'if program && hint.is_a?(MacroTextHint)' \
+  'if program && message.empty? && hint.is_a?(MacroTextHint)' \
+  -- told_the_same macro_constant_unimported || status=1
+prove_mutation "a name a top level macro reads is told without its hint" "$REPO/src/compiler/compiler.iyi" \
+  '    ErrorReport.declaring_program = prog' \
+  '    ErrorReport.declaring_program = nil' \
+  -- told_the_same macro_constant_typo || status=1
 prove_mutation "a macro's raise in a def is told at the macro's call" "$SEMANTIC/error_report.iyi" \
   '      sites << met.site
       call = met.outer' \

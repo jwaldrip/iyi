@@ -1,0 +1,5 @@
+import gate::{resolved_below}
+import people::{Animal}
+import pets
+
+resolved_below(Animal)
