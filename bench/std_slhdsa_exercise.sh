@@ -7,7 +7,7 @@
 # runs only the self test (the full known-answer pass is too slow without
 # optimisation); the --release build runs the self test and, unless
 # SKIP_KAT=1, the 12-set known-answer table slhdsa_vectors.tsv (from KAT_DIR,
-# default the bench directory): per set keygen(seed) reproduces the public
+# default bench/std_slhdsa_fixture): per set keygen(seed) reproduces the public
 # key and deterministic signing reproduces the signature digest, then
 # verifies. The known-answer pass takes about a minute and a half (SLH-DSA
 # signing is not cheap). It also proves on a broken copy of the module that
@@ -75,7 +75,7 @@ if [ "${SKIP_KAT:-0}" = "1" ]; then
     echo "  release self test passed (known answers skipped)"
   fi
 else
-  KAT="$REPO/bench"
+  KAT="$REPO/bench/std_slhdsa_fixture"
   if [ "${1+set}" = set ]; then KAT="$1"; fi
   if [ ! -f "$KAT/slhdsa_vectors.tsv" ] || [ ! -f "$KAT/slhdsa_acvp_keygen.tsv" ]; then
     echo "no slhdsa_vectors.tsv or slhdsa_acvp_keygen.tsv in $KAT" >&2
