@@ -770,7 +770,7 @@ mutation 'rejoin: a field written since is taken to be what was read' src/compil
 # The values of a function that has more of them than registers are copied between slots and registers; a copy of a value that
 # lives on beside its source, or one changed while the other lives, keeps its own register.
 X86_PRESSURE=1 mutation 'regalloc: a copy whose destination is redefined while its source lives is merged' "$RA" \
-  'conflict[d_k] = true if d_k >= 0 && !own && bit?(live, cand_src[d_k])' \
+  'conflict[d_k] = true if !own && bit?(live, cand_src[d_k])' \
   'conflict[d_k] = true if false' default,release coalesce_spill
 X86_PRESSURE=1 mutation 'regalloc: a copy whose source is redefined while its destination lives is merged' "$RA" \
   's_k = src_head[op.reg]

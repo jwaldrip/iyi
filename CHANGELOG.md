@@ -266,6 +266,10 @@ repaired (see Fixed).
   `llvm.bitreverse` swaps the bytes first. `std/aead`'s GHASH reverses its words
   with it: `std/tls`'s ciphers (`bench/tls_speed`) take 1.12 times 0.22.0's
   instructions, where they took 1.23.
+- **`--release` keeps what a loop carries in one place.** A loop that mixes many
+  words a turn, as Salsa20 does, no longer moves each to another register or to
+  the stack at the end of the turn: `std/password`'s scrypt takes 17% fewer
+  instructions.
 - **128-bit `//` and `%` take a few instructions.** They took a loop of 128
   steps: `std/int`'s checks ran a twentieth of the instructions in them after.
 - **`"ab" * n` copies what it has written, doubling, instead of one piece a

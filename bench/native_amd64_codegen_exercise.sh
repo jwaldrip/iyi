@@ -712,6 +712,16 @@ check_quiet_asm() {
   return "$rc"
 }
 
+# check_carried DRV: the sum a loop carries on is written over what it comes from, and no turn copies it back into the
+# loop's register: the turn of carried.ir makes one copy, the shifted operand's.
+check_carried() {
+  local drv=$1 copies
+  "$drv" mir "$(native_path "$XFIX/carried.ir")" chain >"$WORK/s.carried.txt" 2>&1 && grep -q '^function chain' "$WORK/s.carried.txt" || { cat "$WORK/s.carried.txt"; return 124; }
+  copies=$(awk '/^block / { turn = $3 == "turn" } turn && /^  Mov\/64 / { n++ } END { print n + 0 }' "$WORK/s.carried.txt")
+  echo "$copies copies in a turn"
+  [ "$copies" -eq 1 ]
+}
+
 # check_float_places DRV: zero is made in its register, a field of a global is read by its name, what lies outside it through its address.
 check_float_places() {
   local drv=$1 fn want rc=0
@@ -1175,6 +1185,7 @@ if [ "$runs" -eq 1 ]; then
 
   check_float_places "$DRV" || fail "a float is taken from the wrong place"
   check_quiet_asm "$DRV" || fail "what lives over an asm statement is in the wrong place"
+  check_carried "$DRV" || fail "a turn copies the sum the loop carries"
 
   echo "== 9. differential run: generated programs print what the Python reference computed"
   SEEDS="1 2 3 5 8 13 21 34 55 89 144 233 377 610 987 1597 2584 4181 6765 10946 17711 28657 46368 75025"
@@ -1530,6 +1541,10 @@ prove_mutation "partial writes: a statement's register is cleared though it read
   ' && !inst.uses.any? { |u| u.reg == inst.defs[0].reg }' \
   '' \
   check_partial_write
+prove_mutation "two-address: a loop's sum is written over the operand that ends with it, not the one the loop carries" "$ISEL" \
+  ' && !carried_through?(i.args[0], i)' \
+  '' \
+  check_carried
 prove_mutation "float: zero is made in a general register" "$ISEL" \
   ' unless bits == 0_i64 # float-zero' \
   ' # float-zero' \
@@ -1933,11 +1948,11 @@ prove_mutation "dead constants: what a written constant names is not, so a strin
   '      todo << at if r.symbol < 0' \
   check_dead_constants
 printf 'mutations: %s total, %s caught, %s host-limited\n' "$mutation_total" "$mutation_caught" "$mutation_limited"
-[ "$mutation_total" -eq 149 ] || fail "the mutation inventory is not 149"
+[ "$mutation_total" -eq 150 ] || fail "the mutation inventory is not 150"
 if [ "$runs" -eq 1 ]; then
-  [ "$mutation_caught" -eq 149 ] || fail "not every mutation was caught"
+  [ "$mutation_caught" -eq 150 ] || fail "not every mutation was caught"
 else
-  [ "$mutation_limited" -eq 149 ] || fail "the host-limited mutation inventory is incomplete"
+  [ "$mutation_limited" -eq 150 ] || fail "the host-limited mutation inventory is incomplete"
 fi
 
 echo
