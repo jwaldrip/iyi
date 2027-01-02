@@ -1367,6 +1367,10 @@ prove_mutation "schedule: a select runs before the compare whose flags it reads"
   '      if (writes[i] & reads[j]) != 0_u64 || (sets[i] && takes[j])' \
   '      if (writes[i] & reads[j]) != 0_u64' \
   check_schedule
+prove_mutation "schedule: a compare with its constant in memory is taken to leave the flags alone" "$SCHEDULE" \
+  '  !inst.fp || inst.defs.size == 0 # memory-compare-flags' \
+  '  !inst.fp # memory-compare-flags' \
+  check_schedule
 prove_mutation "rip-relative: an address inside a global is the global's first byte" "$ISEL" \
   '    m.imm = off # near-addend' \
   '    m.imm = 0_i64 # near-addend' \
@@ -1988,11 +1992,11 @@ prove_mutation "dead constants: what a written constant names is not, so a strin
   '      todo << at if r.symbol < 0' \
   check_dead_constants
 printf 'mutations: %s total, %s caught, %s host-limited\n' "$mutation_total" "$mutation_caught" "$mutation_limited"
-[ "$mutation_total" -eq 156 ] || fail "the mutation inventory is not 156"
+[ "$mutation_total" -eq 157 ] || fail "the mutation inventory is not 157"
 if [ "$runs" -eq 1 ]; then
-  [ "$mutation_caught" -eq 156 ] || fail "not every mutation was caught"
+  [ "$mutation_caught" -eq 157 ] || fail "not every mutation was caught"
 else
-  [ "$mutation_limited" -eq 156 ] || fail "the host-limited mutation inventory is incomplete"
+  [ "$mutation_limited" -eq 157 ] || fail "the host-limited mutation inventory is incomplete"
 fi
 
 echo

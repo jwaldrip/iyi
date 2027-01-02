@@ -10,6 +10,8 @@ target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:
 declare external i32 @printf(ptr, ...)
 @fmt = private constant [5 x i8] c"%ld\0A\00"
 @cells = internal global [4 x double] zeroinitializer, align 8
+@"~float64:-4616189618054758400" = private constant double 0xbff0000000000000, align 8
+@"~float64:4621819117588971520" = private constant double 0x4024000000000000, align 8
 
 define internal i64 @orbit(double %cr, double %ci) {
 entry:
@@ -137,6 +139,26 @@ entry:
   ret i64 %bits
 }
 
+; A range check's compares read their constants in memory and set the branch's flags, so the integer subtraction
+; before them may not follow them.
+define internal i64 @bound(double %x, i64 %a, i64 %b) {
+entry:
+  %s = sub i64 %a, %b
+  %t = fmul double %x, %x
+  %u = fadd double %t, %x
+  %floor = load double, ptr @"~float64:-4616189618054758400", align 8
+  %above = fcmp ogt double %u, %floor
+  %limit = load double, ptr @"~float64:4621819117588971520", align 8
+  %below = fcmp olt double %u, %limit
+  %in = and i1 %above, %below
+  br i1 %in, label %yes, label %no
+yes:
+  %r = add i64 %s, 100000
+  ret i64 %r
+no:
+  ret i64 %s
+}
+
 define i32 @main() {
 entry:
   br label %head
@@ -160,6 +182,8 @@ body:
   %r2 = call i32 (ptr, ...) @printf(ptr @fmt, i64 %h)
   %p = call i64 (double, double) @places(double %y, double %ci)
   %r3 = call i32 (ptr, ...) @printf(ptr @fmt, i64 %p)
+  %e = call i64 (double, i64, i64) @bound(double %s, i64 %k, i64 7)
+  %r4 = call i32 (ptr, ...) @printf(ptr @fmt, i64 %e)
   %k1 = add i64 %k, 1
   br label %head
 done:
