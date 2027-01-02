@@ -1,0 +1,21 @@
+# Probe, not for merging: link prebuilt x86-64 objects and time iyi-metric rows.
+name: sched
+on:
+  push:
+    branches: ["probe/x86-sched-obj*"]
+concurrency:
+  group: sched-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  time:
+    strategy:
+      fail-fast: false
+      matrix: {rep: [1, 2, 3, 4, 5, 6, 7, 8]}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "out-${{ matrix.rep }}", path: out, if-no-files-found: warn}
