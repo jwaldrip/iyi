@@ -1,5 +1,6 @@
-# The constant SHOW holds a proc that calls what reads a `Held`, and is typed once, before Kept(T) has an instance: the program is
-# typed from source again, with the instances made first.
+# The constants below hold what calls a def that reads a `Held`, and are typed once, before Kept(T) has an instance: each is typed
+# again with that def, and the program is typed from source once. SHOW is a proc, FIRST keeps a block, THIRD yields to one, SECOND
+# reads FIRST, and ONLY is read by nothing typed again.
 abstract class Held
   abstract def fetch(type : V.class) : V? forall V
   abstract def kind : String
@@ -37,9 +38,32 @@ def shown(box : Box) : String
   held ? held.kind : "none"
 end
 
-SHOW = ->(box : Box) { shown(box) }
+class Dep(T)
+  def initialize(&@block : Box -> T)
+  end
+
+  def resolve(box : Box) : T
+    @block.call(box)
+  end
+end
+
+def built(& : Int32 -> String) : String
+  yield 4
+end
+
+BOX    = Box.new
+SHOW   = ->(box : Box) { shown(box) }
+FIRST  = Dep.new { |box| shown(box) }
+SECOND = Dep.new { |box| FIRST.resolve(box) + "!" }
+THIRD  = built { |n| "#{shown(BOX)} #{n}" }
+ONLY   = ->(box : Box) { "only #{shown(box)}" }
+
+def only(box : Box) : String
+  ONLY.call(box)
+end
 
 box = Box.new
-puts SHOW.call(box)
+puts SHOW.call(box), SECOND.resolve(box), THIRD, only(box)
 box.put(4)
-puts SHOW.call(box), shown(box)
+BOX.put("words")
+puts SHOW.call(box), SECOND.resolve(box), THIRD, only(box), shown(box), shown(BOX)

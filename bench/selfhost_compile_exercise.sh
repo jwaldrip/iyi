@@ -750,9 +750,13 @@ late_again_port() {
 late_values_port() {
   prelude_port late_values "$REPO/bench/fixtures/compile_late_values" main.iyi
 }
-# So is one where a constant's value reaches it.
+# A constant whose value reaches it is typed again with the def, and the program is typed from source once; where the constant's
+# type changes with that, what read it was typed with the old one, and the program is typed from source again.
 late_const_port() {
-  prelude_port late_const "$REPO/bench/fixtures/compile_late_const" main.iyi
+  prelude_port late_const "$REPO/bench/fixtures/compile_late_const" main.iyi && typed_once_port compile_late_const
+}
+late_const_type_port() {
+  prelude_port late_const_type "$REPO/bench/fixtures/compile_late_const_type" main.iyi
 }
 # A def that calls one still being typed, which meets the late call afterwards.
 late_ring_port() {
@@ -2800,6 +2804,13 @@ if prelude_shipped late_const "$REPO/bench/fixtures/compile_late_const" main.iyi
   echo "  compile_late_const: identical stdout ($(tr -d '\r' < "$WORK/out_cr_late_const.txt" | tr '\n' ' '))"
 else
   echo "  FAIL: compile_late_const diverged: $(cat "$WORK/why" 2>/dev/null)"
+  status=1
+fi
+rm -f "$WORK/why"
+if prelude_shipped late_const_type "$REPO/bench/fixtures/compile_late_const_type" main.iyi && late_const_type_port; then
+  echo "  compile_late_const_type: identical stdout ($(tr -d '\r' < "$WORK/out_cr_late_const_type.txt" | tr '\n' ' '))"
+else
+  echo "  FAIL: compile_late_const_type diverged: $(cat "$WORK/why" 2>/dev/null)"
   status=1
 fi
 rm -f "$WORK/why"
@@ -7671,14 +7682,24 @@ mutate_compiler_source "an instance is taken whatever block it was typed with" \
   -- check_port_fn late_again_port
 mutate_compiler_source "what a value typed once was typed with is forgotten" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
-  ' || instance.once' \
+  ' || (instance.once && !moved.includes?(id))' \
   '' \
   -- check_port_fn late_again_port
 mutate_compiler_source "a constant that holds a late call stands" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
-  '    return nil if @program.reach_consts.any? { |_, consts| consts.any? { |const| moved.includes?(const.object_id) } }' \
+  '    stale = @program.typed_const_initializers.select { |const| moved.includes?(const.object_id) }' \
+  '    stale = [] of Const' \
+  -- check_port_fn late_const_port
+mutate_compiler_source "a constant nothing typed again reads is left forgotten" \
+  "$REPO/src/compiler/semantic/main_visitor.iyi" \
+  '    retype_values(stale, had)' \
   '    nil' \
   -- check_port_fn late_const_port
+mutate_compiler_source "a constant typed again with another type is taken" \
+  "$REPO/src/compiler/semantic/main_visitor.iyi" \
+  '      next if (before = had[i]) && (now = type_of?(const.value)) && now.object_id == before.object_id' \
+  '      next' \
+  -- check_port_fn late_const_type_port
 mutate_compiler_source "a variable's own value that reaches a late call stands" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
   '    @speculation.once_calls.each do |call|' \
@@ -10146,7 +10167,7 @@ mutate_compiler_source "a macro's argument written {{ }} is handed over unread" 
   -- check_port_fn macro_type_facts_port
 mutate_compiler_source "a constant's written type is not read" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
-  $'        inner.check_const_type(c)\n' \
+  $'    inner.check_const_type(c)\n' \
   '' \
   -- check_port_fn typed_constants_port
 mutate_compiler_source "a def's forall is not written" \
@@ -10771,8 +10792,8 @@ mutate_compiler_source "an uninitialized class variable needs an initializer" \
   -- check_port_fn storage_places_port
 mutate_compiler_source "a read constant whose value never comes is lowered" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
-  $' if c_type.is_a?(NoReturnType)\n        end\n' \
-  $' if false\n        end\n' \
+  $' if c_type.is_a?(NoReturnType)\n    end\n' \
+  $' if false\n    end\n' \
   -- check_refusal_rebuilt "$REPO/bench/fixtures/compile_const_noreturn_refused.iyi" --prelude
 mutate_compiler_source "T.class of a T bound to a union" \
   "$REPO/src/compiler/semantic/restrictions.iyi" \

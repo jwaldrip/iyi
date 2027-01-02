@@ -314,8 +314,8 @@ const_owner_at_expected() {
 }
 const_owner_at_expected || status=1
 body_prove prove_mutation "a constant initializer uses its declaring scope" "$MAIN_VISITOR" \
-  "        inner.current_type = c.namespace || @program" \
-  "        inner.current_type = @current_type" -- const_owner_at_expected || status=1
+  "    inner.current_type = c.namespace || @program" \
+  "    inner.current_type = @current_type" -- const_owner_at_expected || status=1
 # visit(Assign) answers a constant's assignment before the value is typed (the value is typed where a read of the
 # constant first types it), so the later Path branch, which once typed it, is never reached. The mutant types the
 # assignment as its value instead of Nil; the value is not typed yet there, so the assignment loses its type.

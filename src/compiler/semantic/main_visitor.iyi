@@ -7080,75 +7080,7 @@ pub class MainVisitor < TypeNodeHost
         message += "\n\nA method its value calls reads it before its type is known: write what that method answers, `def name : Type`" unless @speculation.recursive_frames.empty?
         return refuse(node, ErrorSites.at_place((assigned || node).location, message))
       else
-        # Hosted main_visitor.cr:205-214 types the initializer in its owner's
-        # lexical scope with fresh locals, not in the scope of the reader.
-        saved_imports = @program.current_imports
-        saved_import_defs = @program.current_import_defs
-        inner = sub_visitor(LocalTable.new).as(MainVisitor)
-        inner.reach_owner = c.object_id
-        inner.current_type = c.namespace || @program
-        inner.scope = nil
-        enter_file_scope(c.value)
-        inner.typing_constant = true
-        c.typing = true
-        inner.splice_const_value(c)
-        late_notes = LateInstances.notes
-        was_unsure = @speculation.unsure
-        @speculation.unsure = false
-        outer_lean = @speculation.lean
-        @speculation.lean = SpeculationLedger::SETTLED
-        outer_typing = @speculation.const_typing
-        outer_frames = @speculation.const_frames
-        outer_met = @speculation.met_outputs
-        @speculation.const_typings = @speculation.const_typings + 1
-        @speculation.const_typing = @speculation.const_typings
-        @speculation.const_frames = @speculation.recursive_frames.size
-        @speculation.met_outputs = [] of BlockOutput
-        refused_before = @speculation.met
-        @speculation.met = nil
-        around_once = @speculation.once
-        @speculation.once = true
-        kept_entries = @speculation.entries.size
-        c.value.accept(inner)
-        @speculation.once = around_once
-        note_kept_typing(c.value, kept_entries)
-        changed = @speculation.met_outputs.find { |output| !output.same? }
-        @speculation.const_typing = outer_typing
-        @speculation.const_frames = outer_frames
-        @speculation.met_outputs = outer_met
-        if frame = @speculation.recursive_frames[@speculation.lean]?
-          @speculation.unsettled_consts[c.object_id] = UnsettledConst.new(frame)
-        end
-        @speculation.lean = outer_lean if outer_lean < @speculation.lean
-        keep_locals(c.value, inner)
-        ClosuredHints.unsure_consts = true if @speculation.unsure
-        @speculation.unsure = was_unsure
-        inner.check_const_type(c)
-        c.typing = false
-        close_value(c.object_id, refused_before)
-        LateInstances.keep_noted_const(c.object_id) if LateInstances.notes > late_notes
-        # Hosted main_visitor.cr:242: a constant joins the program's initializers when a read first types its value.
-        unless c.initializer_typed
-          c.initializer_typed = true
-          @program.typed_const_initializers << c
-        end
-        @program.current_imports = saved_imports
-        @program.current_import_defs = saved_import_defs
-        if c_type = child_type(c.value)
-          # Hosted binds a call's free variable to what its block answers there and then, a def being typed to what it is
-          # written to answer, and keeps that. Here the value has the types of its last typing.
-          if output = changed
-            first = output.first[0].to_s
-            message = "can't infer type of constant #{c.to_s} (maybe the constant refers to itself?)\n\nA block in its value answers #{first} while #{c.to_s} is being typed and #{output.later[0]} after: write its type there, `.as#{first.starts_with?("(") ? first : "(#{first})"}`"
-            return refuse(node, ErrorSites.at_place((@program.const_targets[c.initializer_id]? || c.value).location, message))
-          end
-          if (early = c.early_type) && early.object_id != c_type.object_id
-            return refuse(node, ErrorSites.at_place((@program.const_targets[c.initializer_id]? || node).location, "can't infer type of constant #{c.to_s} (maybe the constant refers to itself?)"))
-          end
-          set_type(node, c_type)
-          # Hosted cleanup_transformer.cr:502: a read constant whose value never comes.
-          cleanup_refuse(@program.const_targets[c.initializer_id]? || node, "constant #{c.to_s} has illegal type NoReturn") if c_type.is_a?(NoReturnType)
-        end
+        type_constant(c, node)
       end
       if read_type = type_of?(node)
         bind_const_target(c, read_type)
@@ -7179,6 +7111,82 @@ pub class MainVisitor < TypeNodeHost
       set_type(node, t)
     end
     false
+  end
+
+  # Types the value of *c* for *node*, which reads it.
+  private def type_constant(c : Const, node : ASTNode) : Nil
+    # Hosted main_visitor.cr:205-214 types the initializer in its owner's
+    # lexical scope with fresh locals, not in the scope of the reader.
+    saved_imports = @program.current_imports
+    saved_import_defs = @program.current_import_defs
+    inner = sub_visitor(LocalTable.new).as(MainVisitor)
+    inner.reach_owner = c.object_id
+    inner.current_type = c.namespace || @program
+    inner.scope = nil
+    enter_file_scope(c.value)
+    inner.typing_constant = true
+    c.typing = true
+    inner.splice_const_value(c)
+    late_notes = LateInstances.notes
+    was_unsure = @speculation.unsure
+    @speculation.unsure = false
+    outer_lean = @speculation.lean
+    @speculation.lean = SpeculationLedger::SETTLED
+    outer_typing = @speculation.const_typing
+    outer_frames = @speculation.const_frames
+    outer_met = @speculation.met_outputs
+    @speculation.const_typings = @speculation.const_typings + 1
+    @speculation.const_typing = @speculation.const_typings
+    @speculation.const_frames = @speculation.recursive_frames.size
+    @speculation.met_outputs = [] of BlockOutput
+    refused_before = @speculation.met
+    @speculation.met = nil
+    around_once = @speculation.once
+    @speculation.once = true
+    kept_entries = @speculation.entries.size
+    c.value.accept(inner)
+    @speculation.once = around_once
+    note_kept_typing(c.value, kept_entries)
+    changed = @speculation.met_outputs.find { |output| !output.same? }
+    @speculation.const_typing = outer_typing
+    @speculation.const_frames = outer_frames
+    @speculation.met_outputs = outer_met
+    if frame = @speculation.recursive_frames[@speculation.lean]?
+      @speculation.unsettled_consts[c.object_id] = UnsettledConst.new(frame)
+    end
+    @speculation.lean = outer_lean if outer_lean < @speculation.lean
+    keep_locals(c.value, inner)
+    ClosuredHints.unsure_consts = true if @speculation.unsure
+    @speculation.unsure = was_unsure
+    inner.check_const_type(c)
+    c.typing = false
+    close_value(c.object_id, refused_before)
+    LateInstances.keep_noted_const(c.object_id) if LateInstances.notes > late_notes
+    # Hosted main_visitor.cr:242: a constant joins the program's initializers when a read first types its value.
+    unless c.initializer_typed
+      c.initializer_typed = true
+      @program.typed_const_initializers << c
+    end
+    @program.current_imports = saved_imports
+    @program.current_import_defs = saved_import_defs
+    if c_type = child_type(c.value)
+      # Hosted binds a call's free variable to what its block answers there and then, a def being typed to what it is
+      # written to answer, and keeps that. Here the value has the types of its last typing.
+      if output = changed
+        first = output.first[0].to_s
+        message = "can't infer type of constant #{c.to_s} (maybe the constant refers to itself?)\n\nA block in its value answers #{first} while #{c.to_s} is being typed and #{output.later[0]} after: write its type there, `.as#{first.starts_with?("(") ? first : "(#{first})"}`"
+        refuse(node, ErrorSites.at_place((@program.const_targets[c.initializer_id]? || c.value).location, message))
+        return nil
+      end
+      if (early = c.early_type) && early.object_id != c_type.object_id
+        refuse(node, ErrorSites.at_place((@program.const_targets[c.initializer_id]? || node).location, "can't infer type of constant #{c.to_s} (maybe the constant refers to itself?)"))
+        return nil
+      end
+      set_type(node, c_type)
+      # Hosted cleanup_transformer.cr:502: a read constant whose value never comes.
+      cleanup_refuse(@program.const_targets[c.initializer_id]? || node, "constant #{c.to_s} has illegal type NoReturn") if c_type.is_a?(NoReturnType)
+    end
+    nil
   end
 
   # Whether *c* has to be typed again: its value read a type a recursion around it had not settled, and that recursion is in
@@ -8854,7 +8862,6 @@ pub class MainVisitor < TypeNodeHost
       moved.add(owner)
       (users[owner]? || next).each { |user| queue << user }
     end
-    return nil if @program.reach_consts.any? { |_, consts| consts.any? { |const| moved.includes?(const.object_id) } }
     @speculation.once_calls.each do |call|
       return nil if refused.includes?(call.object_id)
       return nil if (target = @call_target_defs[call]?) && moved.includes?(target.object_id)
@@ -8921,6 +8928,10 @@ pub class MainVisitor < TypeNodeHost
       return false unless collect.messages.empty? && collect.failed.empty?
     end
     return false if (moved = late_owners).nil?
+    # A constant whose value calls a def that moves is typed again with it, where the retyped code first reads it. One a
+    # recursion typed (early_type) is left to a run from source.
+    stale = @program.typed_const_initializers.select { |const| moved.includes?(const.object_id) }
+    return false if stale.any? { |const| !const.early_type.nil? }
     walk = LateNodes.new(self)
     root.accept(walk)
     # An instance with a block is of the call that gives it, whose block is typed again with it, but for a call in a value that
@@ -8943,7 +8954,7 @@ pub class MainVisitor < TypeNodeHost
     kept = 0
     @typed_instances.each do |instance|
       id = instance.definition.object_id
-      if stays.includes?(id) || stays.includes?(instance.within) || instance.once
+      if stays.includes?(id) || stays.includes?(instance.within) || (instance.once && !moved.includes?(id))
         stays.add(id)
         @typed_instances[kept] = instance
         kept += 1
@@ -8952,6 +8963,7 @@ pub class MainVisitor < TypeNodeHost
       end
     end
     @typed_instances.truncate(0, kept)
+    had = forget_values(stale, walk)
     @leaf_calls = @leaf_calls.reject { |leaf| walk.met?(leaf.call) }
     @subclass_call_sites = @subclass_call_sites.reject { |site| walk.met?(site.call) }
     @late_narrowings = @late_narrowings.reject { |site| walk.met?(site.node) }
@@ -8980,7 +8992,32 @@ pub class MainVisitor < TypeNodeHost
     LateInstances.begin_again
     ClosuredHints.note_in_place
     root.accept(self)
+    retype_values(stale, had)
     true
+  end
+
+  # Forgets what was typed at the values of *consts*, with what was noted of it, and answers the type each had.
+  private def forget_values(consts : Array(Const), walk : LateNodes) : Array(Type?)
+    consts.map do |const|
+      had = type_of?(const.value)
+      walk.forget(const.value)
+      @program.reach_calls.delete(const.object_id)
+      @program.reach_consts.delete(const.object_id)
+      @speculation.failed_values.delete(const.object_id)
+      @speculation.unsettled_consts.delete(const.object_id)
+      had
+    end
+  end
+
+  # Types the values of *consts* that no retyped code read. The code taken as it is reads each as the type it had (*had*),
+  # so one with another type now sends the program to a run from source.
+  private def retype_values(consts : Array(Const), had : Array(Type?)) : Nil
+    consts.each_with_index do |const, i|
+      type_constant(const, const.value) unless type_of?(const.value)
+      next if (before = had[i]) && (now = type_of?(const.value)) && now.object_id == before.object_id
+      refuse(const.value, "not ported: the constant #{const.to_s} is typed again with another type")
+    end
+    nil
   end
 
   # What was typed at *node* is forgotten: the program's own code is typed again at its nodes, and a block's parameter would
