@@ -743,8 +743,13 @@ pub class Parser
   # Nodes read so far, and per anchor how many nodes its value holds
   # (measured between opening and closing it); an alias adds that many
   # to `@nodes` and to `@expanded`, which is what ALIAS_NODE_LIMIT bounds.
+  # An empty value is a node as any other: a mapping of nothing but `k:`
+  # lines counted as one, so aliasing it was free.
   @nodes : Int64
   @expanded : Int64
+  # Pairs `<<` has copied: a `<<` inside a `<<` copies them again at every
+  # level, past what the alias was charged for.
+  @merged : Int64
   @anchor_sizes : Hash(String, Int64)
   @open_sizes : Array(Int64)
   # Collections open now, and per anchor how deep its value nests: the
@@ -783,6 +788,7 @@ pub class Parser
     @open_anchors = [] of String
     @nodes = 0_i64
     @expanded = 0_i64
+    @merged = 0_i64
     @anchor_sizes = Hash(String, Int64).new
     @open_sizes = [] of Int64
     @depth = 0
@@ -1142,7 +1148,7 @@ pub class Parser
   private def parse_block_node(parent : Int32, sequence_at_parent : Bool) : Any
     skip_blank_lines
     return Any.new(nil) if @error
-    return Any.new(nil) if @line >= @starts.size || document_marker?(@line)
+    return empty_node if @line >= @starts.size || document_marker?(@line)
     refuse_tab(@line)
     return Any.new(nil) if @error
     indent = indent_of(@line)
@@ -1150,7 +1156,7 @@ pub class Parser
       if sequence_at_parent && indent == parent && sequence_entry?(@line)
         return parse_block_sequence(indent)
       end
-      return Any.new(nil)
+      return empty_node
     end
     if sequence_entry?(@line)
       parse_block_sequence(indent)
@@ -1160,6 +1166,12 @@ pub class Parser
       value = parse_inline_node(@heads[@line], parent, sequence_at_parent)
       value
     end
+  end
+
+  # A value with nothing written for it.
+  private def empty_node : Any
+    @nodes = @nodes + 1
+    Any.new(nil)
   end
 
   # A node whose first token is at `pos` on the current line: properties,
@@ -1220,6 +1232,7 @@ pub class Parser
           empty = !(sequence_at_parent && indent_of(@line) == parent && sequence_entry?(@line))
         end
         if empty
+          @nodes = @nodes + 1
           value = apply_tag(tag, Any.new(""), anchor_pos)
         elsif sequence_entry?(@line) || key_colon(@line) >= 0
           value = apply_tag(tag, parse_block_node(parent, sequence_at_parent), anchor_pos)
@@ -1463,21 +1476,32 @@ pub class Parser
   private def merge_into(pairs : Hash(Any, Any), value : Any, pos : Int32) : Nil
     k = value.kind
     if k == Any::KIND_HASH
-      value.as_h.each do |key, item|
-        pairs[key] = item unless pairs.has_key?(key)
-      end
+      merge_pairs(pairs, value.as_h, pos)
     elsif k == Any::KIND_ARRAY
       value.as_a.each do |element|
         unless element.kind == Any::KIND_HASH
           fail("a merge value must be a mapping or a sequence of mappings", pos)
           return
         end
-        element.as_h.each do |key, item|
-          pairs[key] = item unless pairs.has_key?(key)
-        end
+        merge_pairs(pairs, element.as_h, pos)
+        return unless @error.nil?
       end
     else
       fail("a merge value must be a mapping or a sequence of mappings", pos)
+    end
+  end
+
+  # The copies are bounded as a whole: one for every byte of the stream,
+  # which no `<<` written once reaches, and ALIAS_NODE_LIMIT more, which
+  # covers every pair an alias brought.
+  private def merge_pairs(pairs : Hash(Any, Any), from : Hash(Any, Any), pos : Int32) : Nil
+    @merged = @merged + from.size
+    if @merged > ALIAS_NODE_LIMIT + @size
+      fail("merge expansion past 1,000,000 pairs more than the stream has bytes", pos)
+      return
+    end
+    from.each do |key, item|
+      pairs[key] = item unless pairs.has_key?(key)
     end
   end
 
