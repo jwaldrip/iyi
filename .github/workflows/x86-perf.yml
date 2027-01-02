@@ -1,0 +1,85 @@
+# Probe, not for merging: Linux perf samples of iyi-metric rows built --release
+# by several compilers on one x86-64 runner. Arms are the lines of
+# .github/x86-perf/arms.txt.
+name: x86-perf
+
+on:
+  push:
+    branches: ["probe/x86-perf-*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-perf-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  perf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+
+      - name: perf
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq linux-tools-common "linux-tools-$(uname -r)" time >/dev/null
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 kernel.perf_event_max_sample_rate=50000
+          perf --version
+
+      - name: Compilers and programs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release() { # TAG -> the path of that release's iyi
+            if [ ! -d rel/$1 ]; then
+              asset=iyi-${1#v}-linux-x86_64.tar.gz
+              mkdir -p dl/$1 rel/$1
+              gh release download $1 -R iyilang/iyi -p "$asset" -p SHA256SUMS -D dl/$1
+              (cd dl/$1 && sha256sum -c --ignore-missing SHA256SUMS) >&2
+              tar -xzf dl/$1/$asset -C rel/$1
+            fi
+            find "$PWD/rel/$1" -type f -path "*/bin/iyi"
+          }
+          seed=$(release v0.23.0-rc1)
+          git init -q repos/iyi-metric
+          git -C repos/iyi-metric fetch -q --depth 1 https://github.com/sdogruyol/iyi-metric 2ff5438b5d8d8debec25342c4e95bb15fce23eac
+          git -C repos/iyi-metric checkout -q FETCH_HEAD
+          mkdir -p out/bin
+          while read -r name ref rest; do
+            case $name in ''|'#'*) continue ;; esac
+            case $ref in
+              release:*) iyi=$(release ${ref#release:}) ;;
+              *)
+                git init -q src/$name
+                git -C src/$name fetch -q https://github.com/$GITHUB_REPOSITORY "$ref" ||
+                  git -C src/$name fetch -q https://github.com/iyilang/iyi "$ref"
+                git -C src/$name checkout -q FETCH_HEAD
+                (cd src/$name && make seed="$seed" < /dev/null)
+                iyi=$PWD/src/$name/.build/iyi
+                ;;
+            esac
+            mkdir -p build/$name
+            cp repos/iyi-metric/metric.iyi repos/iyi-metric/iyi.mod build/$name/
+            (cd build/$name && IYI_CACHE_DIR=$PWD/cache "$iyi" build --release -o "$OLDPWD/out/bin/$name" metric.iyi)
+            echo "$name $ref" >> out/arms.refs
+          done < probe/.github/x86-perf/arms.txt
+
+      - name: Measure
+        run: |
+          bash probe/.github/x86-perf/perf.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: perf
+          path: out
+          if-no-files-found: warn
