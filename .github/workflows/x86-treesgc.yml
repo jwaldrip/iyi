@@ -65,6 +65,13 @@ jobs:
             case $name in ''|'#'*) continue ;; esac
             case $ref in
               release:*) iyi=$(release ${ref#release:}) ;;
+              stats:*)
+                tag=${ref#stats:}
+                release $tag > /dev/null
+                cp -R rel/$tag rel/$tag-stats
+                iyi=$(find "$PWD/rel/$tag-stats" -type f -path "*/bin/iyi$exe")
+                python3 probe/.github/x86-treesgc/instrument.py "$(find rel/$tag-stats -type f -path '*/src/iyi/prelude.iyi')"
+                ;;
               *)
                 git init -q src/$name
                 git -C src/$name fetch -q https://github.com/$GITHUB_REPOSITORY "$ref" ||
