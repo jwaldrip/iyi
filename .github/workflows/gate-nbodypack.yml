@@ -1,0 +1,30 @@
+# Probe, not for merging: the release differential gate (pristine programs and
+# the lane broken copy) and the pack opt fixtures with their broken copies, on
+# Linux x86-64.
+name: gate-nbodypack
+
+on:
+  push:
+    branches: ["probe/x86-nbodypack"]
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compiler and gates
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/rel"
+          gh release download v0.23.0-rc1 -R iyilang/iyi -p iyi-0.23.0-rc1-linux-x86_64.tar.gz -D "$RUNNER_TEMP/dl"
+          tar -xzf "$RUNNER_TEMP"/dl/*.tar.gz -C "$RUNNER_TEMP/rel"
+          make seed="$(find "$RUNNER_TEMP/rel" -type f -path '*/bin/iyi')" < /dev/null
+          SELFHOST_HOST=linux-x86_64 MUTATION_MATCH='upper lane' bash bench/native_release_diff_exercise.sh
+          SELFHOST_HOST=linux-x86_64 MUTATION_MATCH='^PR[0-9]|^PK' bash bench/native_opt_exercise.sh
