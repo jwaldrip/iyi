@@ -1,0 +1,88 @@
+# Probe, not for merging: Windows --release sizes against 0.22.0.
+name: x86-size
+
+on:
+  push:
+    branches: ["probe/x86-sizewin*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-size-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  size:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line ends
+        run: git config --global core.autocrlf false
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+
+      - name: Benchmark repositories
+        run: |
+          set -euo pipefail
+          mkdir repos
+          while read -r name owner sha; do
+            git init -q repos/$name
+            git -C repos/$name fetch -q --depth 1 https://github.com/$owner/$name $sha
+            git -C repos/$name checkout -q FETCH_HEAD
+          done <<'REPOS'
+          iyi-metric sdogruyol 2ff5438b5d8d8debec25342c4e95bb15fce23eac
+          kilim tuntii c9ed521d44644c34280ddc95dfa71ef104146d08
+          iyimark sdogruyol 2c8e05b8b1a7297d2141355efdabc561f5f83f1f
+          iyl sdogruyol ddcb2d2af8dbb377b3264a3fbc38500014289dbf
+          wtop sdogruyol d87b465cafc1583606dca13adbced67acc74eb8f
+          REPOS
+
+      - name: Compilers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          release() { # TAG -> the path of that release's iyi
+            asset=iyi-${1#v}-windows-x86_64.zip
+            mkdir -p dl/$1 rel/$1
+            gh release download $1 -R iyilang/iyi -p "$asset" -p SHA256SUMS -D dl/$1
+            (cd dl/$1 && sha256sum -c --ignore-missing SHA256SUMS) >&2
+            python -m zipfile -e dl/$1/$asset rel/$1
+            find "$PWD/rel/$1" -type f -path "*/bin/iyi.exe"
+          }
+          v022=$(release v0.22.0)
+          seed=$(cygpath -m "$(release v0.23.0-rc1)")
+          echo "v022=$v022" > arms.paths
+          while read -r name ref rest; do
+            case $name in ''|'#'*) continue ;; esac
+            git init -q src/$name
+            git -C src/$name fetch -q https://github.com/$GITHUB_REPOSITORY "$ref" ||
+              git -C src/$name fetch -q https://github.com/iyilang/iyi "$ref"
+            git -C src/$name checkout -q FETCH_HEAD
+            (cd src/$name && make -f Makefile.win seed="$seed" < /dev/null)
+            echo "$name=$PWD/src/$name/.build/iyi.exe" >> arms.paths
+          done < probe/.github/x86-size/arms.txt
+          cat arms.paths
+
+      - name: Measure
+        run: |
+          set -euo pipefail
+          mkdir -p out
+          mapfile -t arms < arms.paths
+          python probe/.github/x86-size/size.py "${arms[@]}"
+          cat out/sizes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: sizes
+          path: |
+            out/sizes.json
+            out/sizes.md
+            out/bin
