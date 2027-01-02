@@ -294,6 +294,13 @@ repaired (see Fixed).
 
 ### Fixed
 
+- **`out` is an ordinary name unless an out argument follows it on the same
+  line** (#479, Onurcan Genç, @onurcangnc). `puts out`, `puts out if true`,
+  `puts out.size` and `foo(out, 2)` took what came next for the argument and
+  were refused, mostly with a missing `end`. `out x`, `out @x`, `out _` and
+  `f(z: out x)` are out arguments as before. A name on the line after `out`,
+  or a keyword no local can be read by (`out end`), is no longer taken as one.
+
 - **std's parsers no longer panic, end the process or stall on input someone
   else wrote** (all of these 0.22.0 has too). `YAML.parse?` on `"\U94775808"`
   and `Mail.parse_date` on a year such as `2399999900` panicked;
