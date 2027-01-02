@@ -6640,6 +6640,13 @@ class IyiWorkers
   def self.grow : Nil
     return if word(pointerof(@@launched)).value.get >= @@started.to_i64
     return unless word(pointerof(@@spinning)).value.compare_and_set(0_i64, 1_i64)[1]
+    # Asked again with the token held: a caller that read the count before
+    # another grew the pool to its size, and gave the token back, would start
+    # one worker past it, and `@@listed` has room for `@@started` states.
+    if word(pointerof(@@launched)).value.get >= @@started.to_i64
+      word(pointerof(@@spinning)).value.sub(1_i64)
+      return
+    end
     if IyiSchedLock.held_here? || IyiScheduler.state_id == 0_u64 || !runtime_lock_free?
       word(pointerof(@@spinning)).value.sub(1_i64)
       word(pointerof(@@owed)).value.set(1_i64)

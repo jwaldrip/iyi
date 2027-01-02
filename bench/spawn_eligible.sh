@@ -884,6 +884,30 @@ cat > "$WORK/forced_words.iyi" <<'IYI'
     Pointer(Atomic(UInt64)).new(pointerof(@@forced_seen).address).value.get
   end
 
+  # Copy-only words for the `overtake` pair: the one armed caller of `grow`
+  # lets the pool grow to its size between its look at the count and its
+  # token, as another caller can.
+  @[UnsafeReach("copy-only overtake arm, set and taken atomically")]
+  @@forced_overtake_armed : UInt64 = 0_u64
+
+  def self.forced_overtake_arm : Nil
+    Pointer(Atomic(UInt64)).new(pointerof(@@forced_overtake_armed).address).value.set(1_u64)
+  end
+
+  def self.forced_overtake : Nil
+    cell = Pointer(Atomic(UInt64)).new(pointerof(@@forced_overtake_armed).address)
+    return unless cell.value.compare_and_set(1_u64, 0_u64)[1]
+    until_ns = __iyi_monotonic_ns + 10_000_000_000_i64
+    while word(pointerof(@@launched)).value.get < @@started.to_i64 || word(pointerof(@@spinning)).value.get != 0_i64
+      grow
+      if __iyi_monotonic_ns >= until_ns
+        print "FAIL: overtake: the pool did not grow to its size within 10 seconds\n"
+        __iyi_exit(76)
+      end
+      IyiThread.yield_cpu
+    end
+  end
+
 IYI
 
 # Of the runtime: each a copy of src/iyi with concurrency.iyi changed, built
@@ -993,6 +1017,18 @@ if [ "$code" -ne 0 ] || ! grep -qxF 'growth: queued work started another worker'
   echo "the sound growth control failed (exit $code):"; tail -20 growth_control.txt; exit 1
 fi
 echo "  sound growth control: queued work started another worker"
+
+step "failure proof: a caller of grow overtaken between its look at the count and its token"
+hook='/^    return if word\(pointerof\(@@launched\)\)\.value\.get >= @@started\.to_i64$/ { print; print "    forced_overtake"; hooks++; next }'
+broken overtaken "$hook"' /^    if word\(pointerof\(@@launched\)\)\.value\.get >= @@started\.to_i64$/ { skip = 1; hits++; next } skip { if (/^    end$/) skip = 0; next } { print } END { if (hooks != 1 || hits != 1) exit 3 }' -Dovertake_force
+caught overtaken 'overtake: a pool of 4 workers started 5' overtake --workers=4
+broken overtake_control "$hook"' { print } END { if (hooks != 1) exit 3 }' -Dovertake_force
+timeout -k 5 120 ./overtake_control-run overtake --workers=4 > overtake_control.txt 2>&1
+code=$?
+if [ "$code" -ne 0 ] || ! grep -qxF 'overtake: a pool of 4 workers started 4' overtake_control.txt; then
+  echo "the sound overtake control failed (exit $code):"; tail -20 overtake_control.txt; exit 1
+fi
+echo "  sound overtake control: a pool of 4 workers started 4"
 
 step "failure proof: a spawn queued beside running ones starts no worker, and a pool that stops at two is caught at the third"
 broken beside_broken '/^  def self.grow : Nil$/ { print; print "    return"; hits++; next } { print } END { if (hits != 1) exit 3 }' -Dbeside_force

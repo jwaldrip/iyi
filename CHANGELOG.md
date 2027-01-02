@@ -413,6 +413,11 @@ repaired (see Fixed).
   first written, beside another branch that assigns the same name; a task whose
   value got a wider type in a later round of a loop; and a `spawn` through a
   helper, written in a `->` inside a block that is yielded values of two types.
+- **The worker pool no longer starts one worker more than its size.** A spawn
+  that read the count of workers just before another started the last one could
+  start a worker past it, which wrote past the pool's list of workers. The
+  program then ended with a segmentation fault or stopped for good with every
+  thread asleep. The compiler builds on a pool of eight, so its builds could.
 - **std's parsers no longer panic, end the process or stall on input someone
   else wrote** (all of these 0.22.0 has too). `YAML.parse?` on `"\U94775808"`
   and `Mail.parse_date` on a year such as `2399999900` panicked;
@@ -33413,7 +33418,7 @@ the same flags.
 
 - **`samples/iyi/calc`: a language, in the language.** Three modules — a
   scanner, a parser and an evaluator — reading a program from standard input,
-  written against iyi's own 39,173-line library and nothing else. Every other
+  written against iyi's own 39,180-line library and nothing else. Every other
   sample is a page long, and a language that has only been used for pages has
   not been used.
 
