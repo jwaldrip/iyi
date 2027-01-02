@@ -22,7 +22,10 @@ p = "kilim/bench/timing.iyi"
 s = open(p).read()
 s = s.replace("-> Nil) : Nil\n  2.times { work.call }\n", "-> Nil) : Nil\n  only = ENV[\"CASE\"]?\n  return if only && only != \"#{name}|#{rows}\"\n  budget = only ? 6000.0 : budget_ms\n  most = only ? 100000000 : 200\n  2.times { work.call }\n")
 s = s.replace("spent < budget_ms && samples.size < 200", "spent < budget && samples.size < most")
-assert "most = only" in s and "samples.size < most" in s
+# The collections the samples ran and what the heap stood at, for the bytes a run allocates.
+s = s.replace("  samples = [] of Float64\n  spent = 0.0\n", "  colls = IyiMark.collections\n  held = IyiHeap.allocated_bytes\n  samples = [] of Float64\n  spent = 0.0\n")
+s = s.replace("  samples.sort_in_place\n", "  puts \"ALLOC colls=#{IyiMark.collections - colls} budget=#{IyiHeap.budget} from=#{held} to=#{IyiHeap.allocated_bytes} runs=#{samples.size}\" if only\n  samples.sort_in_place\n")
+assert "most = only" in s and "samples.size < most" in s and "ALLOC" in s
 open(p, "w").write(s)
 EOF
 seed=$(release v0.23.0-rc1)

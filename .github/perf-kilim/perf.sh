@@ -35,14 +35,16 @@ for c in "${cases[@]}"; do
   for arm in "${arms[@]}"; do
     CASE="$c" perf record -e cpu-clock -F 20000 --call-graph=fp -o $id-$arm.data -- ./core-$arm > $id-$arm.out 2>&1
     grep -F "| ${c%|*} |" $id-$arm.out
+    grep ALLOC $id-$arm.out
     # The leaf of each sample: the first line of each block.
     perf script -i $id-$arm.data -F ip,sym 2>/dev/null | awk 'BEGIN { RS = ""; FS = "\n" } { sub(/^[ \t]+/, "", $1); print $1 }' | sort | uniq -c | sort -rn > $id-$arm.hist
     perf report -i $id-$arm.data --no-children -g none -s sym --percent-limit 0.4 --stdio 2>/dev/null > $id-$arm.report.txt
     perf report -i $id-$arm.data --no-children -g caller,flat -s sym --percent-limit 2 --stdio 2>/dev/null | head -400 > $id-$arm.callers.txt
     : > $id-$arm.annotate.txt
-    for s in $(awk '/^ +[0-9.]+%/ { print $NF }' $id-$arm.report.txt | head -15); do
-      perf annotate -i $id-$arm.data --stdio -s "$s" 2>/dev/null >> $id-$arm.annotate.txt
-    done
+    sed -n 's/^ *[0-9.]*% *\[\.\] \(.*[^ ]\) *$/\1/p' $id-$arm.report.txt | head -10 |
+      while read -r s; do
+        timeout 120 perf annotate -i $id-$arm.data --stdio -s "$s" 2>/dev/null >> $id-$arm.annotate.txt
+      done
     rm $id-$arm.data
     echo "== $c $arm"
     head -30 $id-$arm.report.txt
