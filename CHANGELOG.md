@@ -414,6 +414,16 @@ repaired (see Fixed).
 
 ### Fixed
 
+- **A generic's body names its parents' parameters.** `T` in a def of
+  `class Sub(V) < Gen(V)`, or the `K` of `include Mix(T)`, was refused
+  (`undefined method 'to_s' for V`, `undefined constant T` in a macro). Both
+  are what the instance binds them to, as in 0.22.0.
+- **A module's or a parent's def names what is written where it stands.** In a
+  build of the release candidates, `K` in a def of a module, or of a class
+  without parameters, was the parameter `K` of a `class Gen(K)` that included
+  or inherited it: the program printed `Int32` where 0.22.0 prints the class or
+  constant `K`, and `K.who` was refused. Where nothing else is named `K`, it is
+  `undefined constant K` again.
 - **A subclass's override that names nothing is refused again.** In a build of
   the release candidates, `def m(x : Nope)` in a subclass was left out of a
   call dispatched over the subclasses, and the parent's `m` answered for it. It
