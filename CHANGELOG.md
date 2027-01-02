@@ -447,7 +447,10 @@ repaired (see Fixed).
   channel, two `wait_for`s on one `Mutex`. With one worker, which is what a
   one-core machine has, the program hung; with two, four such tasks were
   enough (0.22.0 has it too). A worker now takes from those queues every 61st
-  look as well, what came from the main thread first.
+  look as well, beginning at its own unstarted tasks, the shared queue and the
+  main thread's tasks by turns: with more tasks waking one another than a ring
+  holds (256), the shared queue is never empty either, and a task spawned then
+  never started.
 - **On Windows a `defer` that raises or exits builds** (0.22.0 has it too):
   the build ended with "Terminator found in the middle of a basic block".
 - **`exit` in a task ends no other task's group early.** While the exiting
@@ -33425,7 +33428,7 @@ the same flags.
 
 - **`samples/iyi/calc`: a language, in the language.** Three modules — a
   scanner, a parser and an evaluator — reading a program from standard input,
-  written against iyi's own 39,180-line library and nothing else. Every other
+  written against iyi's own 39,184-line library and nothing else. Every other
   sample is a page long, and a language that has only been used for pages has
   not been used.
 
