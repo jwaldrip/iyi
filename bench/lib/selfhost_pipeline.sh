@@ -6628,7 +6628,7 @@ if [ "$decl_baseline" -eq 1 ]; then
   # without the parser's mark on such a def, `@type` expands for the base only (Kid's tag 1, Grandkid's width 4).
   # Without the copy's `self` restriction naming the base, Grandkid's `pick(Base)` finds no copy and expands for Base.
   prove_mutation "a macro def is not copied onto a subclass a virtual call reaches" "$REPO/src/compiler/semantic/main_visitor.iyi" \
-    '      if copies_macro_defs && found.empty?' '      if false' \
+    'first_pass) if copies_macro_defs && found.empty?' 'first_pass) if false' \
     -- decl_mutation lower_macro_type_subclass 118 || status=1
   prove_mutation "a def reading @type in a macro is not marked as a macro def" "$REPO/src/compiler/syntax/parser.iyi" \
     '      @is_macro_def = true if @in_macro_expression && @token.value == "@type"' '      nil' \
