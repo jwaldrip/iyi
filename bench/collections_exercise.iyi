@@ -244,6 +244,10 @@ assert_int(grown[499], 499, "array: the new last")
 assert_str(String.build { |b| b << 0_u64 << ',' << 10_u64 << ',' << 18446744073709551615_u64 },
   "0,10,18446744073709551615", "builder: a UInt64 is appended as its digits")
 
+# Base ten is written two digits at a time: odd and even lengths, and a zero inside a pair.
+assert_str(String.build { |b| b << 99_u64 << ',' << 100_u64 << ',' << 1234567_u64 << ',' << 1002003004_u64 },
+  "99,100,1234567,1002003004", "builder: a long number's digits are in order")
+
 assert_str(String.build { |b| b << -1 << ',' << -2147483648 << ',' << -9223372036854775808_i64 << ',' << 7_i64 },
   "-1,-2147483648,-9223372036854775808,7", "builder: an integer is appended as its digits")
 

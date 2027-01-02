@@ -41,16 +41,13 @@
 # A 32-bit signed integer, the literal `1`: `//` and `%` for integer
 # division and remainder, `times`, `to_s` in any base.
 struct Int32
-  # The zero is checked here rather than left to the processor. `1 // 0` used
-  # to reach `unsafe_div`, trap, and kill the program with "Process terminated
-  # because of a floating-point system exception" — an integer division
-  # reported by the operating system as a floating-point fault, which is a
-  # sentence nobody can act on.
+  # The zero is checked here rather than left to the processor: `1 // 0` used
+  # to reach `unsafe_div` and die with "Process terminated because of a
+  # floating-point system exception", a sentence nobody can act on.
   def //(other : Int32) : Int32
     raise "division by zero" if other == 0
-    # And the one division that overflows, for the same reason the zero is
-    # here: `MIN // -1` is 2147483648, which the type does not hold, and the
-    # processor reports it as the same unactionable floating-point fault.
+    # And the one that overflows: `MIN // -1` is 2147483648, which the type
+    # does not hold, and the processor reports it as the same fault.
     raise "arithmetic overflow" if self == -2147483648 && other == -1
     unsafe_div(other)
   end
@@ -134,10 +131,8 @@ struct Int32
 end
 
 # The unsigned pair, which the prelude did not declare: `UInt64`'s division
-# and modulo, and text for both. They arrived inside `format.iyi` because
-# `sprintf` needed them, so a program dividing two `UInt64`s had to have
-# loaded a formatter to do it - which `std/time` found the moment the
-# formatter stopped being everybody's.
+# and modulo, and text for both. They were in `format.iyi` for `sprintf`, so a
+# program dividing two `UInt64`s had to load a formatter, which `std/time` did.
 struct UInt8
   def to_s : String
     to_i32.to_s
@@ -153,9 +148,8 @@ struct UInt8
 end
 
 struct UInt64
-  # The high half multiplied into the low: a key that fits 32 bits hashes
-  # to itself, as an `Int32` does, and a plain XOR of the halves would put
-  # `(n << 32) | n` at zero for every `n`.
+  # The high half multiplied into the low: a key that fits 32 bits hashes to
+  # itself, and a plain XOR of the halves would put every `(n << 32) | n` at 0.
   def hash : Int32
     (self ^ (unsafe_shr(32_u64) &* 2654435761_u64)).unsafe_to_i32
   end
@@ -180,11 +174,8 @@ struct UInt64
   end
 
   # :nodoc:
-  # This magnitude's digits in *radix*, after a `-` when *negative*, for both
-  # 64-bit integers: counted, then written straight in. They went through an
-  # `Array(Int32)` of their own once, an allocation and a growth per number,
-  # and printing two million integers took twice Go's time. Base ten divides
-  # by a constant, a multiply; a radix in a register is a hardware division.
+  # This magnitude's digits in *radix*, after a `-` when *negative*, counted and
+  # then written straight in. Base ten divides by a constant, a multiply.
   def __iyi_digits(radix : UInt64, negative : Bool) : String
     return "0" if self == 0_u64
     bytesize = __iyi_length(radix, negative)
@@ -209,6 +200,15 @@ struct UInt64
     buffer[0] = 45_u8 if negative
     at = bytesize - 1
     rest = self
+    while radix == 10_u64 && rest >= 100_u64 # two digits for one wide multiply
+      quotient = rest.unsafe_div(100_u64)
+      two = (rest &- quotient &* 100_u64).unsafe_to_u8
+      tens = two.unsafe_div(10_u8)
+      buffer[at] = two &- tens &* 10_u8 &+ 48_u8
+      buffer[at &- 1] = tens &+ 48_u8
+      at = at &- 2
+      rest = quotient
+    end
     while true
       quotient = radix == 10_u64 ? rest.unsafe_div(10_u64) : rest.unsafe_div(radix)
       d = (rest &- quotient &* radix).unsafe_to_u8

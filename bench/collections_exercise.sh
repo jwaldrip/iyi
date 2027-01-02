@@ -328,6 +328,10 @@ prove_fails "a builder's integer loses its sign" lost_sign string.iyi \
   "builder: an integer is appended as its digits" \
   's/^    negative = number < 0$/    negative = false/'
 
+prove_fails "a digit pair is written in one place" one_digit number.iyi \
+  "builder: a UInt64 is appended as its digits" \
+  's/^      buffer\[at &- 1\] = tens &+ 48_u8$/      buffer[at] = tens \&+ 48_u8/'
+
 prove_fails "a character past ASCII is appended as one byte" wide_char string.iyi \
   "builder: a character is appended as its UTF-8 bytes" \
   's/^    char\.ord < 0x80 ?/    char.ord < 0x100 ?/'
