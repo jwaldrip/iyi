@@ -220,9 +220,6 @@ pub class ClosureFrame
   getter depth : Int32
   # For a `defer` cleanup: the names its conditions mention (NarrowScan), which it may narrow.
   property narrowed : Array(String) = [] of String
-  # Those a condition in a block of the cleanup mentions: a block is typed inside the method it is given to, which does not
-  # narrow from the MetaVar (MainVisitor#cleanup_narrowed_from).
-  property narrowed_in_block : Array(String) = [] of String
   @bindings : Array(ClosureBinding)
   @first_index : Hash(String, Int32)
   getter errors : Array(String)
@@ -472,7 +469,6 @@ pub class ClosureFrame
     binding.cleanup_reads.each do |entry|
       frame = entry[0]
       next unless frame.narrowed.includes?(name)
-      return nil if frame.narrowed_in_block.includes?(name)
       if key = ClosuredHints.key(frame.node, name)
         found.narrows[key] = group.as(String)
       end
@@ -1157,7 +1153,6 @@ pub class ClosureWalk < Visitor
       scan = NarrowScan.new
       proc_def.body.accept(scan)
       frame.narrowed = scan.found
-      frame.narrowed_in_block = scan.in_block
     end
     proc_def.args.each do |arg|
       if type = @visitor.type_of?(arg)
@@ -1310,16 +1305,7 @@ end
 # `case`): a `defer` cleanup narrows one from every value the scope assigns it (hosted filter_vars).
 class NarrowScan < Visitor
   getter found : Array(String) = [] of String
-  getter in_block : Array(String) = [] of String
   @depth : Int32 = 0
-  @blocks : Int32 = 0
-
-  def visit(node : Block) : Bool
-    @blocks += 1
-    node.body.accept(self)
-    @blocks -= 1
-    false
-  end
 
   def visit(node : If) : Bool
     within_condition(node.cond)
@@ -1344,7 +1330,6 @@ class NarrowScan < Visitor
     if @depth > 0 && node.is_a?(Var)
       name = node.as(Var).name
       @found << name unless @found.includes?(name)
-      @in_block << name if @blocks > 0 && !@in_block.includes?(name)
     end
     true
   end

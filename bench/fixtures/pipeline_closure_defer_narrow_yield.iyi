@@ -1,0 +1,88 @@
+# A `defer` cleanup tests a variable of the scope inside a block it hands to a method that yields: the block is in the
+# cleanup too, so the test narrows from every value the scope assigns (hosted filter_vars), not from what the flow holds at
+# the `defer`. The port typed the block apart from the cleanup and refused these as narrowed from `Nil` or `Int32`.
+def one(&)
+  y = yield 1
+end
+
+def twice(&)
+  yield 1
+  yield 2
+end
+
+def told(x) : String
+  "#{typeof(x)} #{x.inspect}"
+end
+
+def lone(k : Int32) : Nil
+  o : Int32? = k
+  o = nil
+  defer begin
+    one do |i|
+      next 16 if o
+      2
+    end
+    one do |i|
+      o || 2
+    end
+    one do |i|
+      if o
+        puts told(o)
+      else
+        puts "none"
+      end
+    end
+  end
+  puts "lone"
+end
+
+def nested(k : Int32) : Nil
+  x = 5
+  x = nil if k > 0
+  defer begin
+    twice do |i|
+      one do |j|
+        puts x && x > 4 ? told(x) : "no " + told(x)
+      end
+    end
+    puts told(x)
+  end
+  x = k if k > 1
+end
+
+def union(k : Int32) : Nil
+  x : Int32 | String = k
+  x = 2
+  defer begin
+    one do |i|
+      case x
+      when Int32 then puts "int #{told(x)}"
+      else            puts "text #{told(x)}"
+      end
+    end
+  end
+  x = "sq" if k > 0
+end
+
+# Nil where the `defer` is, and a value by the time the cleanup runs.
+def late(k : Int32) : Nil
+  o : Int32? = k
+  o = nil
+  defer begin
+    one do |i|
+      if o
+        puts "some #{told(o)}"
+      else
+        puts "none"
+      end
+    end
+  end
+  o = k if k > 0
+end
+
+3.times do |k|
+  late(k)
+  lone(k)
+  nested(k)
+  union(k)
+end

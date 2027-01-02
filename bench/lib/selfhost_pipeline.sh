@@ -3687,6 +3687,30 @@ else
   host_limited "selfhost_pipeline: the run check of pipeline_closure_defer_narrow_held needs a host that runs the programs it builds"
 fi
 
+# A cleanup's test of a scope's variable inside a block given to a method that yields: it narrows from every value assigned,
+# as a test in the cleanup's own lines does. The port gave such a variable no hint and refused
+# pipeline_closure_defer_narrow_yield as narrowed from what the flow held at the `defer`.
+if port_builds_fixture "$WORK/tool$EXE" pipeline_closure_defer_narrow_yield "not ported: variable"; then
+  echo "  pipeline_closure_defer_narrow_yield built by native"
+else
+  echo "  FAIL: the port did not build pipeline_closure_defer_narrow_yield"
+  status=1
+fi
+prove_mutation "a variable a defer cleanup narrows is given no hint for the next typing" \
+  "$REPO/src/compiler/semantic/closures.iyi" \
+  '        found.narrows[key] = group.as(String)' '        nil' -- \
+  builds_mutation_check pipeline_closure_defer_narrow_yield "not ported: variable" || status=1
+if [ "$CAN_RUN_MACHO" -eq 1 ] || [ "$CAN_RUN_ELF" -eq 1 ]; then
+  if closure_run_check "$WORK/tool$EXE" pipeline_closure_defer_narrow_yield; then
+    echo "  pipeline_closure_defer_narrow_yield runs as hosted's"
+  else
+    echo "  FAIL: pipeline_closure_defer_narrow_yield does not run as hosted's"
+    status=1
+  fi
+else
+  host_limited "selfhost_pipeline: the run check of pipeline_closure_defer_narrow_yield needs a host that runs the programs it builds"
+fi
+
 # A def typed for two argument lists has one hinted union per instance, as hosted has a MetaVar per instance: in
 # pipeline_closure_defer_shared the instances assign a variable different types, in pipeline_closure_defer_shared_same the same
 # ones (the instances of std_websocket_exercise's `upgrade` are such). One union for all of them gives the second the first's Nil.
