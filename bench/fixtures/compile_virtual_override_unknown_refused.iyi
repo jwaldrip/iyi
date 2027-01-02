@@ -1,0 +1,18 @@
+# A subclass's override whose parameter names nothing, reached by a call dispatched over the subclasses: refused. Left
+# out of the dispatch, the base's def answered for the override.
+module main
+
+class Base
+  def m(x : Int32) : Int32
+    x
+  end
+end
+
+class Kid < Base
+  def m(x : Nope) : Int32
+    0
+  end
+end
+
+value = Kid.new.as(Base)
+puts value.m(1)
