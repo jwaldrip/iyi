@@ -4615,7 +4615,7 @@ class X64Isel
     # The entry is the block's distance from the table: read with its sign, and added to the table's address.
     entry = gpr
     load = xop(XOp::LoadIdx)
-    load.size = 32 # table-entry-scale
+    load.size = 32     # table-entry-scale
     load.signed = true # table-entry-signed
     load.defs << vop(entry)
     load.uses << vop(base)

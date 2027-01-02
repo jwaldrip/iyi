@@ -1708,8 +1708,8 @@ prove_mutation "jump table: the index is the value, not the value less the lowes
   '    index = v # table-index-from-low' \
   check_jump_widths
 prove_mutation "jump table: the entries are read eight bytes apart" "$ISEL" \
-  '    load.size = 32 # table-entry-scale' \
-  '    load.size = 64 # table-entry-scale' \
+  '    load.size = 32     # table-entry-scale' \
+  '    load.size = 64     # table-entry-scale' \
   check_jump_dense
 prove_mutation "jump table: an entry is read without its sign, so a block below the table is missed" "$ISEL" \
   '    load.signed = true # table-entry-signed' \

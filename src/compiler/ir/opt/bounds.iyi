@@ -1084,7 +1084,7 @@ class LoopCopy
     never = number(@loop.step > 0_i64 ? -9223372036854775807_i64 - 1_i64 : 9223372036854775807_i64)
     made = LimitChoices.new(limits.map { |asked| limit_of(asked) })
     begins.each { |asked| made.only << {below_zero(asked), true, never} } # bounds-none
-    @loop.asked.each { |pair| made.only << {pair[0], pair[1], never} }     # bounds-asked
+    @loop.asked.each { |pair| made.only << {pair[0], pair[1], never} }    # bounds-asked
     made
   end
 
