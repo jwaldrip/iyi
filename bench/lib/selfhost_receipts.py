@@ -223,9 +223,13 @@ def main():
         checks.check(name, holds, [one.stdout.decode() + one.stderr.decode() for one in told])
 
     # A cache that cannot be written leaves a plain run plain: it says and ends as a --no-cached one, whether the build
-    # there works or not, and makes no directory.
+    # there works or not, and makes no directory. A container's root writes what may not be written, so it is asked
+    # without the two capabilities that let it, as bench/selfhost_tools_exercise.sh asks of read-only files.
     name = "a plain run does without a cache it cannot write"
     if checks.wanted(name) and not WINDOWS:
+        person = []
+        if sys.platform.startswith("linux") and os.geteuid() == 0:
+            person = ["setpriv", "--inh-caps=-dac_override,-dac_read_search", "--bounding-set=-dac_override,-dac_read_search"]
         checks.write("uncached_test.iyi", "puts 1\n")
         with open(os.path.join(checks.project, "a_file"), "w"):
             pass
@@ -248,12 +252,12 @@ def main():
                  ("under a read-only one", dict(unset, IYI_CACHE_DIR=os.path.join(sealed, "cc")), checks.project),
                  ("a read-only one", dict(unset, IYI_CACHE_DIR=os.path.join(sealed, "there")), checks.project),
                  ("no candidate", dict(unset, HOME=sealed), sealed)]
-        # Root writes a read-only directory all the same, as a container's job runs: nothing is sealed to ask of.
-        if os.geteuid() == 0:
+        # Root writes a read-only directory all the same: where it cannot be asked without that, nothing is sealed to ask of.
+        if os.geteuid() == 0 and not person:
             asked = [one for one in asked if one[0] not in ("under a read-only one", "a read-only one", "no candidate")]
         try:
             for label, env, cwd in asked:
-                plain, off = [subprocess.run([checks.iyi, "test", *flags, os.path.join(checks.project, "uncached_test.iyi")], cwd=cwd, env=env, capture_output=True, timeout=600)
+                plain, off = [subprocess.run([*person, checks.iyi, "test", *flags, os.path.join(checks.project, "uncached_test.iyi")], cwd=cwd, env=env, capture_output=True, timeout=600)
                               for flags in ((), ("--no-cached",))]
                 made = [path for path in (os.path.join(cwd, "  "), os.path.join(sealed, "cc"), os.path.join(sealed, ".cache")) if os.path.exists(path)]
                 same = (plain.returncode, plain.stdout, plain.stderr) == (off.returncode, off.stdout, off.stderr)

@@ -169,6 +169,11 @@ repaired (see Fixed).
   marking 0.22.0 did on its own thread. On x86-64 runners iyi-metric's
   Binarytrees went from 1.04 (Windows) and 0.99 (Linux) of 0.22.0's time to
   0.99 and 0.97, in the same memory. From eight cores the step is 8 MiB still.
+- **`Base64.encode` and `Base64.decode` in `--release` are faster than 0.22.0's
+  on x86-64.** Their loops were written for LLVM; the native back end made them
+  1.10 and 1.08 times 0.22.0's time on Linux. `decode` reads each character's
+  value already shifted into its place, and `encode` stores its character pairs
+  as it reads them (#495, @jwaldrip).
 - **A shift by a variable count is copied into its caller.** `<<` and `>>` did a
   negative count by calling each other, so neither was; each does both itself
   now. The answers are the same for every width and count.
@@ -226,7 +231,7 @@ repaired (see Fixed).
   Windows the code those sites take is 73% smaller in kilim's `bench/core` and
   63% smaller in iyi-metric.
   A program carries the class names a failed `.as` can print, those its source
-  types allow, and no longer every type's (#486, @jwaldrip).
+  types allow, and no longer every type's (#486 and #484, @jwaldrip).
 - **A `--release` build after an edit that changes no code takes a third to
   two thirds less.** An unused constant, or any edit that leaves the lowered
   program as it was, writes the last build's executable again instead of
@@ -268,14 +273,16 @@ repaired (see Fixed).
   one has not, unless it has exception funclets, reads an argument from the
   stack or asks for `"frame-pointer"="all"`: no `push rbp`, `lea rbp` or
   `pop rbp`, and rbp holds values. Its unwind data describes it without them and
-  CodeView finds its variables from rsp. iyi-metric's Threadring takes about 6%
-  less time on Windows.
+  CodeView finds its variables from rsp, a fifth argument left on the stack
+  among them (#484, @jwaldrip). iyi-metric's Threadring takes about 6% less time
+  on Windows.
 - **Smaller code on x86-64.** A register is zeroed with `xor` wherever nothing
   reads the flags afterwards (#486, @jwaldrip), and only a register that may have held an address is
   emptied when its value dies. On Windows iyi-metric's code is 31 KB smaller (5%)
   and kilim's `bench/core` 61 KB smaller (5%). An address a fixed distance into a
   global, as a string literal's bytes are, is one instruction, for another 12 KB
-  and 19 KB (2%).
+  and 19 KB (2%); an address outside the global is added in a register, which
+  every distance reaches (#484, @jwaldrip).
 - **Faster library**: `to_s` of integers, comparing, copying and trimming
   strings, `StaticArray`, `Hash#dup` (@jwaldrip), and a collector that asks for
   fewer helper threads.
@@ -332,6 +339,17 @@ repaired (see Fixed).
   `llvm.bitreverse` swaps the bytes first. `std/aead`'s GHASH reverses its words
   with it: `std/tls`'s ciphers (`bench/tls_speed`) take 1.12 times 0.22.0's
   instructions, where they took 1.23.
+- **`--release` keeps what a loop carries in one place.** A loop that mixes many
+  words a turn, as Salsa20 does, no longer moves each to another register or to
+  the stack at the end of the turn: `std/password`'s scrypt takes 17% fewer
+  instructions. Loops of a few turns are written out up to 500 instructions, so
+  Blowfish's sixteen rounds are: `std/password`'s checks take a further 8%
+  fewer.
+- **128-bit `//` and `%` take a few instructions.** They took a loop of 128
+  steps: `std/int`'s checks ran a twentieth of the instructions in them after.
+- **`"ab" * n` copies what it has written, doubling, instead of one piece a
+  turn.** `std/hpack`'s checks take 1.09 G instructions with `--release` where
+  they took 2.74 G.
 - **JSON numbers of 16 to 18 digits are read without a copy of their text.** A
   double written in full has seventeen: reading such a document with
   `PullParser` or `from_json` takes a fifth fewer instructions, and nothing is
@@ -392,6 +410,11 @@ repaired (see Fixed).
   prerelease identifiers took seconds. A `Regex` now refuses a pattern past
   1,048,576 states, 16,777,216 states times capture positions or 4,194,304
   class ranges, and an `XPath` one nested more than 64 deep.
+- **`--release` keeps a recursion that no return ends.** A method that adds to,
+  or xors with, what its own call answers, and returns by no way without that
+  call, was made a loop, as 0.22.0's `--release` makes it: it ran on until its
+  argument overflowed, or for ever, instead of stopping with "stack overflow"
+  as a build without a flag does (#488, @jwaldrip).
 - **A task that had not started could wait for ever on a busy worker.** A
   worker looked at the queues of unstarted tasks and of tasks woken from the
   main thread only once its own run queue was empty, and it is never empty

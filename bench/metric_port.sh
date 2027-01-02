@@ -113,7 +113,9 @@ PY
 broken "a BigInt sum that drops its carry" big Pidigits \
   'sum = x[i] &+ y[i] &+ carry' 'sum = x[i] &+ y[i]'
 broken "a base64 pair written backwards" base64 Base64Encode \
-  'chars[k.unsafe_shr(6)].to_i32 | chars[k & 63].to_i32.unsafe_shl(8)' 'chars[k & 63].to_i32 | chars[k.unsafe_shr(6)].to_i32.unsafe_shl(8)'
+  'bytes[k + k] = chars[k.unsafe_shr(6)]
+      bytes[k + k + 1] = chars[k & 63]' 'bytes[k + k] = chars[k & 63]
+      bytes[k + k + 1] = chars[k.unsafe_shr(6)]'
 broken "a regex automaton that keeps every bit" regex RegexDna \
   '& (first_mask.unsafe_shl(1_u64) & second_mask)) |' ') |'
 broken "a derive that reads no field's key" json JsonParseSerializable \
