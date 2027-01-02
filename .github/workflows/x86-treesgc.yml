@@ -86,9 +86,10 @@ jobs:
                 ;;
             esac
             mkdir -p build/$name
-            cp repos/m/metric.iyi repos/m/iyi.mod probe/.github/x86-treesgc/mbt.iyi build/$name/
+            cp repos/m/metric.iyi repos/m/iyi.mod build/$name/
+            cat probe/.github/x86-treesgc/stats.iyi >> build/$name/metric.iyi
             (cd build/$name && "$iyi" build --release -o "../../out/bin/$name$exe" metric.iyi &&
-              "$iyi" build --release -o "../../out/bin/mbt-$name$exe" mbt.iyi)
+              "$iyi" build -o "../../out/bin/d-$name$exe" metric.iyi)
           done < probe/.github/x86-treesgc/arms.txt
       - name: Measure
         run: |
