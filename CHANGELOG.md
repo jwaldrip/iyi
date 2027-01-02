@@ -125,6 +125,12 @@ repaired (see Fixed).
 
 ### Changed
 
+- **`--release` on x86-64 divides once for a quotient and a remainder** of the
+  same two numbers, where it divided twice. Writing a `Float64` as text takes
+  one such pair for each digit before its point.
+- **`--release` copies the collector's arena lookup into what marks with it.**
+  The one mapping of its directory is a function of its own, which leaves the
+  lookup short enough to copy.
 - **`--release` on x86-64 Linux and macOS keeps a `Float32` or `Float64` that a loop
   updates in a register** across the loop's calls. A sum or a position carried
   through a loop with calls on some of its ways waited at every turn for memory:

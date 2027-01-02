@@ -4523,23 +4523,28 @@ require "./file"
       @@arena_dir : UInt64 = 0_u64
 
       @[Effect(:collector)]; def self.arena_dir : UInt64
-        if @@arena_dir == 0
-          {% if flag?(:win32) %}
-            # MEM_RESERVE, then the table of held pages committed.
-            raw = LibC.VirtualAlloc(nil, DIR_SLOTS + PAGE, 0x2000_i32, 4_i32).address
-            IyiRoots.out_of_memory("a reservation", DIR_SLOTS + PAGE) if raw == 0_u64
-            commit(raw + DIR_SLOTS, raw + DIR_SLOTS + PAGE)
-            @@arena_dir = raw
-          {% else %}
-            @@arena_dir = __iyi_mmap(DIR_SLOTS).address
-          {% end %}
-          {% if flag?(:linux) %}
-            # A byte touched in it is a page committed, not a huge page:
-            # the directory was 2 MB resident of every program's set.
-            __iyi_madvise_nohuge(@@arena_dir, DIR_SLOTS)
-          {% end %}
-        end
+        map_arena_dir if @@arena_dir == 0
         @@arena_dir
+      end
+
+      # The directory's one mapping, out of line: with it inside, `arena_of`
+      # was too long to be copied into the mark that asks it of every word.
+      @[NoInline]
+      @[Effect(:collector)]; def self.map_arena_dir : Nil
+        {% if flag?(:win32) %}
+          # MEM_RESERVE, then the table of held pages committed.
+          raw = LibC.VirtualAlloc(nil, DIR_SLOTS + PAGE, 0x2000_i32, 4_i32).address
+          IyiRoots.out_of_memory("a reservation", DIR_SLOTS + PAGE) if raw == 0_u64
+          commit(raw + DIR_SLOTS, raw + DIR_SLOTS + PAGE)
+          @@arena_dir = raw
+        {% else %}
+          @@arena_dir = __iyi_mmap(DIR_SLOTS).address
+        {% end %}
+        {% if flag?(:linux) %}
+          # A byte touched in it is a page committed, not a huge page:
+          # the directory was 2 MB resident of every program's set.
+          __iyi_madvise_nohuge(@@arena_dir, DIR_SLOTS)
+        {% end %}
       end
 
       {% if flag?(:win32) %}
