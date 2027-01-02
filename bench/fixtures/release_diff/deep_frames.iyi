@@ -1,3 +1,4 @@
+@[Unsafe("the values held across the call are read from raw memory")]
 module main
 
 # A recursion as deep as its own small frames allow. `heavy` keeps forty values across a call and has two callers' worth of
