@@ -39,7 +39,7 @@ checks its range, reads each constant where it compares it (x86-64).
 
 **`std/yaml` and `std/zip` hold their limits on more inputs.** An empty value
 (`k:`, `-`, a bare tag) counts as a node toward the 1,000,000 an alias may add,
-and what `<<` copies is bounded too. `ZipReader#extract` refuses, before it
+and so does each 64 bytes of a scalar's text; what `<<` copies is bounded too. `ZipReader#extract` refuses, before it
 writes anything, a name with a part over 255 bytes or a path longer than the
 system takes. `ZipReader#read` asks for memory as the content arrives, not for
 the declared size at once, and `open` takes a name's CRC-32 once.
