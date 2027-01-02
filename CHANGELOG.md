@@ -210,6 +210,10 @@ repaired (see Fixed).
   instead of keeping its first answer in a register and flipping it: the
   per-limb loops of `BigInt`'s subtraction and division wait 3 instructions for
   the borrow of the limb before, where they waited 5.
+- **`BigInt` adds, subtracts, multiplies and shifts four limbs a turn**
+  (@jwaldrip), a product with a factor of one limb is one pass over the other,
+  and a subtraction takes its borrow from the difference's top bit with no
+  compare a limb.
 - **Reversing and translating ASCII text is faster** (#485, @jwaldrip): `String#reverse` copies an
   ASCII byte without looking back for the character it ends, and `tr` with two
   ASCII sets reads each byte through a table of bytes.
