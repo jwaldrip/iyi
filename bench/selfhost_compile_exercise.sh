@@ -1602,6 +1602,13 @@ closure_carried_port() {
 own_faults_port() {
   prelude_port own_faults "$REPO/bench/fixtures/compile_own_faults" main.iyi
 }
+# A box of one type pushed on a list of another, which the port built and which crashed.
+pushed_box_refused() {
+  local rc=0
+  rm -f "$WORK/pushed_box$EXE"
+  port_compile "$WORK_NATIVE/pushed_box$EXE" "$REPO_NATIVE/bench/fixtures/compile_pushed_box_refused.iyi" --prelude > "$WORK/pushed_box.log" 2>&1 || rc=$?
+  [ "$rc" -ne 0 ] && [ ! -e "$WORK/pushed_box$EXE" ] && grep -q 'type must be (Box(Int32 | String) | Nil), not Box(String)' "$WORK/pushed_box.log"
+}
 # A closure's read of a variable takes what is assigned after the closure is made. The shipped compiler reads the memory as the
 # type the variable had before.
 late_closure_reads_port() {
@@ -3378,6 +3385,12 @@ else
   status=1
 fi
 rm -f "$WORK/why"
+if pushed_box_refused; then
+  echo "  properly refused: a box of one type pushed on a list of another"
+else
+  echo "  FAIL: a box of one type pushed on a list of another was not refused: $(tail -n 3 "$WORK/pushed_box.log")"
+  status=1
+fi
 if late_closure_reads_port; then
   echo "  compile_late_closure_reads: the port's own stdout ($(tr -d '\r' < "$WORK/out_iyi_late_closure_reads.txt" | tr '\n' ' '))"
 else
@@ -9728,6 +9741,11 @@ mutate_compiler_source "a call through a module is looked up again over what its
   '            site = last' \
   '            nil' \
   -- check_port_fn own_faults_port
+mutate_compiler_source "a pointer stores only what its element type holds" \
+  "$REPO/src/compiler/lower/primitives.iyi" \
+  '      raise_at(node.args[0], "type must be #{elem.to_s}, not #{stored.to_s}")' \
+  '      nil' \
+  -- check_port_fn pushed_box_refused
 mutate_compiler_source "a closure reads what its variable held when it was made" \
   "$REPO/src/compiler/semantic/closures.iyi" \
   '        record_late(binding, reads, writes, program) if home.node.node_id == @node.node_id' \

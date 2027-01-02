@@ -294,6 +294,11 @@ repaired (see Fixed).
 
 ### Fixed
 
+- **A pointer stores only what its element type holds, as in 0.22.0.** In a
+  build of the release candidates, `a << Box(String).new("x")` on an
+  `Array(Box(Int32 | String) | Nil)` compiled, and reading the element ended the
+  program with an illegal instruction. It is refused again: `type must be
+  (Box(Int32 | String) | Nil), not Box(String)`.
 - **std's parsers no longer panic, end the process or stall on input someone
   else wrote** (all of these 0.22.0 has too). `YAML.parse?` on `"\U94775808"`
   and `Mail.parse_date` on a year such as `2399999900` panicked;
