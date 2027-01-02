@@ -138,6 +138,7 @@ def outside_base64(c : Int32) : Bool
   return false if c == 32 || (c >= 9 && c <= 13) || c == 61
   true
 end
+
 8.times do |at|
   256.times do |c|
     text = String.new(8) do |p|
