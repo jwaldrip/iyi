@@ -1,0 +1,33 @@
+import re, sys
+
+p = sys.argv[1]
+s = open(p).read()
+
+
+def sub(old, new, count=1):
+    global s
+    n = s.count(old)
+    assert n >= 1, old
+    s = s.replace(old, new, count)
+
+
+# assists: calls, objects, time
+sub("""        scanned = 0_u64
+        while scanned < ASSIST_OBJECTS
+""", """        scanned = 0_u64
+        t0 = now_ns
+        while scanned < ASSIST_OBJECTS
+""")
+sub("""        flush_mutator(w)
+        flush_live(w)
+        count_out(w)
+        # The mark's age""", """        flush_mutator(w)
+        flush_live(w)
+        count_out(w)
+        IyiStat.bump(96_u64, 1_u64)
+        IyiStat.bump(97_u64, scanned)
+        IyiStat.bump(98_u64, now_ns &- t0)
+        # The mark's age""")
+sub("          LibIyiGCTable.__iyi_marking = 1_u8\n", "          IyiStat.set(99_u64, now_ns)\n          IyiStat.bump(101_u64, helpers)\n          LibIyiGCTable.__iyi_marking = 1_u8\n")
+sub("            LibIyiGCTable.__iyi_marking = 0_u8\n", "            LibIyiGCTable.__iyi_marking = 0_u8\n            IyiStat.bump(100_u64, now_ns &- IyiStat.get(99_u64))\n")
+open(p, "w").write(s)
