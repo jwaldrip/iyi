@@ -120,10 +120,9 @@ pub class MacroBindings
     # `get_instance_var_initializer` answers the first one it finds. With every value written by one type among those *owner*
     # reaches, the first of them is the one to find, whatever the shape of the types between.
     reach = reaching_owners(owner)
+    named = program.initializers_named(name)
     written = [] of InstanceVarInitializer
-    program.instance_var_initializers.each do |entry|
-      written << entry if entry.name.bytesize == name.bytesize && entry.name == name && reach.includes?(entry.owner.object_id)
-    end
+    named.each { |entry| written << entry if reach.includes?(entry.owner.object_id) } if named
     return IvarInitial.new(written.empty? ? nil : written[0].value, true) if written.size <= 1
     # Several values written by one type are copied in the order written, so the first is the one hosted finds.
     return IvarInitial.new(written[0].value, true) if written.all? { |entry| entry.owner.object_id == written[0].owner.object_id }
@@ -143,12 +142,13 @@ pub class MacroBindings
     if declared.is_a?(GenericClassInstanceType) || declared.is_a?(GenericClassType)
       certain = false
     end
-    entries = program.instance_var_initializers
+    # Two of them were written, so the name has some.
+    entries = named.as(Array(InstanceVarInitializer))
     chain.each do |link|
       certain = false if link.is_a?(GenericClassInstanceType) || link.is_a?(GenericClassType)
       if found.nil?
         entries.each do |entry|
-          found = entry.value if found.nil? && entry.name == name && entry.owner.object_id == link.object_id
+          found = entry.value if found.nil? && entry.owner.object_id == link.object_id
         end
       end
       # A module the class includes that also writes a value: hosted's order among them is not ported.
@@ -156,7 +156,7 @@ pub class MacroBindings
         link.as(ModuleType).parents.each do |parent|
           next if chain.any? { |other| other.object_id == parent.object_id }
           entries.each do |entry|
-            certain = false if entry.name == name && entry.owner.object_id == parent.object_id
+            certain = false if entry.owner.object_id == parent.object_id
           end
         end
       end

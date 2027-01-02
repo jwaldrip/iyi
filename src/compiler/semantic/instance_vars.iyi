@@ -1830,7 +1830,7 @@ pub def declare_guessed_instance_vars(program : SemanticProgram) : Nil
   # Hosted expands the `finished` hooks once every file is declared, and the declarations they write are read with the
   # rest (type_declaration_processor.cr visit_with_finished_hooks).
   declare_finished_hooks(program)
-  program.instance_var_initializers.clear
+  program.forget_instance_var_initializers
   program.type_bodies.each do |body|
     next if body.type.is_a?(MetaclassType)
     body.body.accept(InstanceInitializerCollector.new(program, body.type))
