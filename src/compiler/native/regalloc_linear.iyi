@@ -2516,14 +2516,14 @@ class LinearScan
     return if list.size < 2
     fp = @fn.vreg_classes[v] == RegClass::Fpr
     calls = [] of Int32
-    asm = false
+    has_asm = false
     b = head
     while b <= last
       insts = @fn.blocks[b].insts
       i = 0
       while i < insts.size
         inst = insts[i]
-        asm = true unless inst.asm.nil?
+        has_asm = true unless inst.asm.nil?
         # An asm statement is taken for a call: nothing is said to keep a register calls clobber across one.
         calls << @block_first[b] + 2 * i if inst.call || inst.clobbers.size > 0 || !inst.asm.nil? # block-call-cuts
         i = i + 1
@@ -2531,7 +2531,7 @@ class LinearScan
       b = b + 1
     end
     # Beside an asm statement a float stays in its slot: the statement's operands are staged from there (fixed-vector-reload).
-    return if fp && asm # block-asm-float
+    return if fp && has_asm # block-asm-float
     kept = fp ? [] of Int32 : @callee_pool.select { |r| @callee_used[r] }
     pool = (fp ? fp_allocatable_pool(regs_of(@fn)) : @caller_pool) + kept
     s = 0
