@@ -6252,6 +6252,9 @@ check_refusal() {
     compile_free_union_local_refused.iyi)
       expected="can't use Float in unions yet, use a more specific type"
       ;;
+    compile_virtual_override_unknown_refused.iyi)
+      expected="undefined constant Nope"
+      ;;
     *) echo "INVALID PROOF: unknown refusal fixture" >&2; return 2 ;;
   esac
   message=$(port_message "$WORK/mut_refusal.log")
@@ -6475,8 +6478,15 @@ clean_must_pass "a call on a constant gives no guess" check_refusal "$REPO/bench
 clean_must_pass "an assignment's value is its target's guess" check_refusal "$REPO/bench/fixtures/compile_cvar_opassign_refused.iyi"
 clean_must_pass "a typed class variable's value is read for nothing" check_refusal "$REPO/bench/fixtures/compile_cvar_typed_value_refused.iyi"
 clean_must_pass "an instance variable read in a class method is refused" check_refusal "$REPO/bench/fixtures/compile_class_method_ivar_read_refused.iyi"
+clean_must_pass "a subclass's override that names nothing is refused in a dispatched call" check_refusal "$REPO/bench/fixtures/compile_virtual_override_unknown_refused.iyi" --prelude
 
 if [ "$baseline_ok" -eq 1 ]; then
+
+mutate_compiler_source "a subclass whose def cannot be asked is left out of the dispatch" \
+  "$REPO/src/compiler/semantic/main_visitor.iyi" \
+  $'      if message = found.error\n        refuse_call(node, message) unless first_pass\n        return nil\n      end\n      if !subtype.abstract?' \
+  '      if !subtype.abstract?' \
+  -- check_refusal_rebuilt "$REPO/bench/fixtures/compile_virtual_override_unknown_refused.iyi" --prelude
 
 prove_mutation "corrupt arithmetic operation in test fixture" \
   "$REPO/bench/fixtures/compile_arith.iyi" \

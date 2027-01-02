@@ -18034,12 +18034,12 @@ pub class MainVisitor < TypeNodeHost
         refuse_call(node, virtual_new_message(node, receiver, subtypes)) unless first_pass
         return nil
       end
-      if copies_macro_defs && found.empty?
-        found = copy_macro_def_arms(node, lookup_subtype, owner, infer_class_vars, copies, base, base_matches, first_pass)
-        if message = found.error
-          refuse_call(node, message) unless first_pass
-          return nil
-        end
+      found = copy_macro_def_arms(node, lookup_subtype, owner, infer_class_vars, copies, base, base_matches, first_pass) if copies_macro_defs && found.empty?
+      # A subtype's def that cannot be asked (`x : Nope`) fails the call, as hosted raises in its lookup: left out, the
+      # base's def answered for the override.
+      if message = found.error
+        refuse_call(node, message) unless first_pass
+        return nil
       end
       if !subtype.abstract? && !base_matches.cover_all? && !found.cover_all?
         unless virtual_superclass_covered?(subtype, base, covered)

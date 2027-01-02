@@ -414,6 +414,10 @@ repaired (see Fixed).
 
 ### Fixed
 
+- **A subclass's override that names nothing is refused again.** In a build of
+  the release candidates, `def m(x : Nope)` in a subclass was left out of a
+  call dispatched over the subclasses, and the parent's `m` answered for it. It
+  is `undefined constant Nope` again, as in 0.22.0.
 - **A `Mutex` wait is no longer called a deadlock because the other thread
   ended.** A thread that released the lock, or changed the value, and ended
   just as the waiter asked whether it was alone made the program panic with
