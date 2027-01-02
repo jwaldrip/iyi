@@ -170,6 +170,12 @@ repaired (see Fixed).
   words at a time, and a warm run taken off an arena is walked no further than
   it is cut. The compiler, built with this runtime, runs 9% fewer instructions
   building a small program.
+- **Under eight cores a mark beside one program thread takes a third helper
+  from 4 MiB live** (`IyiMark.helper_step`), where it took 8 MiB. Binary trees
+  keeps 6 MiB live: on four cores it marked with two helpers and did twice the
+  marking 0.22.0 did on its own thread. On x86-64 runners iyi-metric's
+  Binarytrees went from 1.04 (Windows) and 0.99 (Linux) of 0.22.0's time to
+  0.99 and 0.97, in the same memory. From eight cores the step is 8 MiB still.
 - **`Base64.encode` and `Base64.decode` in `--release` are faster than 0.22.0's
   on x86-64.** Their loops were written for LLVM; the native back end made them
   1.10 and 1.08 times 0.22.0's time on Linux. `decode` reads each character's
@@ -259,6 +265,14 @@ repaired (see Fixed).
   instead of keeping its first answer in a register and flipping it: the
   per-limb loops of `BigInt`'s subtraction and division wait 3 instructions for
   the borrow of the limb before, where they waited 5 (#490, @jwaldrip).
+- **`BigInt` adds, subtracts, multiplies and shifts four limbs a turn**
+  (@jwaldrip), a product with a factor of one limb is one pass over the other,
+  and a subtraction takes its borrow from the difference's top bit with no
+  compare a limb.
+- **A regex of fixed-width alternatives scans two bytes a turn** (@jwaldrip):
+  `/agggtaaa|tttaccct/` and its like carry their state over two bytes at once,
+  three instructions waiting on the turn before where six did, and read their
+  256 masks with no bounds check.
 - **Reversing and translating ASCII text is faster** (#485, @jwaldrip): `String#reverse` copies an
   ASCII byte without looking back for the character it ends, and `tr` with two
   ASCII sets reads each byte through a table of bytes.
@@ -1404,6 +1418,17 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
   a proc that called another read what that one had left. The same went for the
   locals of the value a class or an instance variable begins with, and for one
   set in a `typeof`.
+
+- **A `defer` with a variable of its own that a block or a proc in it assigns
+  again builds, in the self-hosted compiler.** With a line in front of it,
+  `defer begin; x = "a" if k > 0; once { x = 7 }; puts x; end` was refused
+  (`variable 'x' is captured by a proc literal or captured block and assigned
+  again`, or an error that only said reads are typed again); 0.22.0 builds it.
+
+- **A declared local that a macro's write widens no longer stops the
+  self-hosted compiler** (`local 'v' is read as Int32 before a write the port
+  met only while typing widens it`) in a def that also has a variable a proc
+  assigns again.
 
 - **A `next` or a `break` out of the scope of a `defer` takes along what its
   cleanup writes, in the self-hosted compiler.** `[1, 2, 3].each { |i| if i ==
@@ -33391,7 +33416,7 @@ the same flags.
 
 - **`samples/iyi/calc`: a language, in the language.** Three modules — a
   scanner, a parser and an evaluator — reading a program from standard input,
-  written against iyi's own 39,148-line library and nothing else. Every other
+  written against iyi's own 39,173-line library and nothing else. Every other
   sample is a page long, and a language that has only been used for pages has
   not been used.
 

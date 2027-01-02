@@ -1,0 +1,44 @@
+# What the collector itself asks for beside one program thread that keeps
+# about 6 MiB live (bench/concurrent_mark.sh, which builds this against a
+# runtime that counts four cores): two helpers for four cores and one more
+# for 4 MiB live.
+class Chain
+  def initialize(@next : Chain?, @a : Int64, @b : Int64)
+  end
+
+  def value : Int64
+    @a &+ @b
+  end
+end
+
+def list(size : Int32) : Chain
+  head = Chain.new(nil, 1_i64, 0_i64)
+  i = 1
+  while i < size
+    head = Chain.new(head, 1_i64, 0_i64)
+    i = i + 1
+  end
+  head
+end
+
+# 24 bytes a link: 6 MiB.
+kept = list(262144)
+before = IyiMark.collections
+sum = 0_i64
+rounds = 0
+while IyiMark.collections < before + 8_u64
+  sum = sum &+ list(1000).value
+  rounds = rounds + 1
+end
+live = IyiStat.get(IyiStat::LAST_MARKED)
+asked = IyiMark.beside_helpers
+
+if live < 4194304_u64 || live >= 8388608_u64 || asked == 0_u64 || kept.value != 1_i64 || sum != rounds.to_i64
+  puts "FAIL: gate setup: #{live.to_i64} bytes marked, #{asked.to_i64} helpers asked beside"
+  __iyi_exit(76)
+end
+if asked != 3_u64
+  puts "FAIL: helpers beside: 4 cores, #{live.unsafe_div(1048576_u64).to_i64} MiB live: #{asked.to_i64} rather than 3"
+  __iyi_exit(1)
+end
+puts "helpers beside: held"

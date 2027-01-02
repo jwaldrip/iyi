@@ -1,0 +1,92 @@
+# A `defer` cleanup declares a variable of its own, which a captured block or a proc in it writes and reads. The cleanup's
+# text is typed twice, as the proc a panic runs and as the scope's inline copy, each with a variable of its own at one
+# position. The hints of one took the place of the other's (ClosuredHints.local_key), so the port refused these, or typed
+# them again without an end and said only that it does so.
+
+def kept(&b : ->) : Nil
+  b.call
+end
+
+def once(&)
+  yield 1
+end
+
+def in_def(k : Int32) : Nil
+  puts "in"
+  defer begin
+    x = "sq" if k > 0
+    kept { x = 7 if k > 1; nil }
+    puts x.class
+  end
+  puts "out"
+end
+
+def nested(k : Int32) : Nil
+  puts "in"
+  defer begin
+    y = "sq" if k > 0
+    kept do
+      y = 7 if k > 1
+      show = -> { puts y.class; nil }
+      show.call
+    end
+  end
+  puts "out"
+end
+
+# A cleanup in a cleanup reads the outer cleanup's own variable, and the scope's inline copy of the outer one has a cleanup
+# that reads the variable of the scope, which takes another type after the `defer`.
+def deeper(k : Int32) : Nil
+  defer begin
+    z = 1
+    defer puts [z].class
+    kept do
+      z = "b" if k > 1
+    end
+  end
+  z = 2.5
+  puts z
+end
+
+# The cleanup's own variable is no closure's, and the scope's of the name takes a class below it and is read by a proc:
+# the cleanup's reads took the scope's union, and its slot is of its own class.
+class Base
+  def u : String
+    "base"
+  end
+end
+
+class Below < Base
+  def u : String
+    "below"
+  end
+end
+
+def own_class(k : Int32) : Nil
+  defer once do
+    b = Base.new
+    puts b.u
+  end
+  b = Below.new
+  -> { puts b.u; nil }.call
+end
+
+class Held
+  k = 1
+  defer begin
+    x = "sq" if k > 0
+    kept { x = 7 if k > 1; nil }
+    puts x.class
+  end
+end
+
+# The scope's variable of the name takes another type outside the cleanup.
+-> { x = 1.5; puts x.class; nil }.call
+
+in_def(1)
+in_def(2)
+nested(1)
+nested(2)
+deeper(1)
+deeper(2)
+own_class(0)

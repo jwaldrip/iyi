@@ -557,6 +557,23 @@ pub class ClosuredHints
     own ? "#{key}~own" : "#{key}~cleanup"
   end
 
+  # The key of a variable a `defer` cleanup's proc has of its own, declared in it or in a block or proc in it. The cleanup's
+  # text is typed twice (cleanup_key), and each copy declares a variable of its own at the same positions: a key of both
+  # gives one the other's group, and each typing hints the one the typing before it did not, without an end.
+  def self.local_key(key : String) : String
+    "#{key}~local"
+  end
+
+  # Whether anything is hinted at *key*.
+  def hinted?(key : String) : Bool
+    @reads.has_key?(key) || @assigns.has_key?(key) || @open_reads.has_key?(key) || @late_assigns.has_key?(key)
+  end
+
+  # This run met a declaration that the next typing has to settle from (MainVisitor visit(Expressions)).
+  def self.declared_noted? : Bool
+    !@@found.declared.empty?
+  end
+
   # *name* as every typing of the program calls it: a `%x` is numbered by the order of the run that expands it, so it is
   # told by the first expansion that writes it and which of that text's temporaries it is.
   def self.told(name : String) : String

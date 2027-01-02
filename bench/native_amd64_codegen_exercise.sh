@@ -1651,10 +1651,6 @@ prove_mutation "partial writes: a statement's register is cleared though it read
   ' && !inst.uses.any? { |u| u.reg == inst.defs[0].reg }' \
   '' \
   check_partial_write
-prove_mutation "two-address: a loop's sum is written over the operand that ends with it, not the one the loop carries" "$ISEL" \
-  ' && !carried_through?(i.args[0], i)' \
-  '' \
-  check_carried
 prove_mutation "traps: every failure call keeps its ud2" "$ENCODE" \
   'if called && eh.nil? && inst.opcode == ud2_code && inst.imm == 1_i64 # trap-after-call' \
   'if false # trap-after-call' \
@@ -1671,6 +1667,10 @@ prove_mutation "traps: a function that ends in a failure call loses its ud2" "$E
   '  enc.emit(trap) if trap && trap_at == enc.here # trap-ends-function' \
   '' \
   check_trap_after_call
+prove_mutation "two-address: a loop's sum is written over the operand that ends with it, not the one the loop carries" "$ISEL" \
+  ' && !carried_through?(i.args[0], i)' \
+  '' \
+  check_carried
 prove_mutation "float: zero is made in a general register" "$ISEL" \
   ' unless bits == 0_i64 # float-zero' \
   ' # float-zero' \

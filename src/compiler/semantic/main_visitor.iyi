@@ -1841,6 +1841,8 @@ pub class MainVisitor < TypeNodeHost
   property leaf_calls : Array(LeafCall)
   # The variables of the scope a `defer` cleanup's proc is written in, nil in any other code.
   property cleanup_scope : LocalTable? = nil
+  # The names of @cleanup_scope that an enclosing cleanup declared (cleanup_local?).
+  property cleanup_locals : Array(String)? = nil
   # Those the cleanup has narrowed or assigned itself where it is being typed (hosted iyi_defer_entries): they are typed from
   # the flow, where every other read is one of any value the scope assigns.
   @cleanup_entries : Array(String) = [] of String
@@ -6156,10 +6158,7 @@ pub class MainVisitor < TypeNodeHost
   def closured_read(node : Var, flow : Type?, cleanup : Bool) : Type?
     hints = ClosuredHints.active
     return nil if hints.empty? || !hints.named?(node.name)
-    if key = ClosuredHints.key(node, node.name)
-      # A read inside a `defer` cleanup's proc is hinted by its own key, the scope's inline copy of the cleanup by the
-      # plain one (ClosuredHints.cleanup_key).
-      key = ClosuredHints.cleanup_key(key, @cleanup_entries.includes?(node.name)) if cleanup
+    if key = hint_key(node, node.name, cleanup)
       return hints.read_type(key, flow, @program, typing_def, param_type?(node.name))
     end
     nil
@@ -6169,10 +6168,38 @@ pub class MainVisitor < TypeNodeHost
   def closured_assign(target : Var, value : Type) : Type?
     hints = ClosuredHints.active
     return nil if hints.empty? || value.is_a?(NoReturnType) || !hints.named?(target.name)
-    if key = ClosuredHints.key(target, target.name)
+    if key = hint_key(target, target.name, false)
       return hints.assign_type(key, value, @program, typing_def, param_type?(target.name))
     end
     nil
+  end
+
+  # The key *node* is hinted by. A read in a `defer` cleanup's proc of a variable from outside it (*cleanup*) has a key
+  # of its own, and so has the proc's own variable (ClosuredHints.cleanup_key, local_key); the scope's inline copy of the
+  # cleanup has the plain one.
+  private def hint_key(node : ASTNode, name : String, cleanup : Bool) : String?
+    key = ClosuredHints.key(node, name)
+    return key if key.nil?
+    # Never the scope's key, where nothing is hinted at the cleanup's: the scope's union is none of this variable's.
+    key = ClosuredHints.local_key(key) if cleanup_local?(name)
+    cleanup ? ClosuredHints.cleanup_key(key, @cleanup_entries.includes?(name)) : key
+  end
+
+  # Whether *name* is a variable a `defer` cleanup's proc, or one inside it, has of its own (ClosuredHints.local_key).
+  private def cleanup_local?(name : String) : Bool
+    scope = @cleanup_scope
+    return false if scope.nil?
+    return true unless scope.has_key?(name)
+    locals = @cleanup_locals
+    !locals.nil? && locals.includes?(name)
+  end
+
+  # Those of *vars*, the ones a cleanup written here sees, that are a cleanup's own.
+  private def cleanup_locals_of(vars : LocalTable) : Array(String)?
+    return nil if @cleanup_scope.nil?
+    found = [] of String
+    vars.each_key { |name| found << name if cleanup_local?(name) }
+    found
   end
 
   # The parameters of the block, captured block or proc literal *owner*, whose body is typed next: the type of each is the
@@ -19801,7 +19828,14 @@ pub class MainVisitor < TypeNodeHost
     inner.scope = @scope
     inner.typedef_self = @typedef_self
     inner.literal_def = def_node
-    inner.cleanup_scope = fun_vars.dup if def_node.iyi_defer?
+    # A proc in a cleanup is in the cleanup too (cleanup_local?).
+    if def_node.iyi_defer?
+      inner.cleanup_scope = fun_vars.dup
+      inner.cleanup_locals = cleanup_locals_of(fun_vars)
+    else
+      inner.cleanup_scope = @cleanup_scope
+      inner.cleanup_locals = @cleanup_locals
+    end
     inner.literal_enclosing = @literal_enclosing || @current_def
     inner.literal_walks_out = @literal_walks_out || !@current_def.nil? || !@jump_block.nil?
     inner.generic_initializer = @generic_initializer
@@ -21330,7 +21364,7 @@ class ClosuredHintScan < Visitor
     if node.is_a?(Var) && @hints.named?(node.as(Var).name)
       name = node.as(Var).name
       if key = ClosuredHints.key(node, name)
-        @found = true if @hints.reads.has_key?(key) || @hints.reads.has_key?(ClosuredHints.cleanup_key(key, false)) || @hints.reads.has_key?(ClosuredHints.cleanup_key(key, true)) || @hints.assigns.has_key?(key) || @hints.pointers.has_key?(key)
+        @found = true if @hints.hinted?(key) || @hints.hinted?(ClosuredHints.local_key(key)) || @hints.reads.has_key?(ClosuredHints.cleanup_key(key, false)) || @hints.reads.has_key?(ClosuredHints.cleanup_key(key, true)) || @hints.pointers.has_key?(key)
       end
     end
     true

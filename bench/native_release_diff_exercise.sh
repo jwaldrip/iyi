@@ -801,13 +801,13 @@ mutation 'isel: the halves of a splat that counts change places' "$ISEL" \
 mutation 'isel: a remainder taken from a divide before it is its quotient' "$ISEL" \
   'result = op == Op::SDiv || op == Op::UDiv ? parts[0] : parts[1] # quotient-or-remainder' \
   'result = !first.nil? || op == Op::SDiv || op == Op::UDiv ? parts[0] : parts[1] # quotient-or-remainder' release paired_divides
+[ "$HOST_ARCH" = arm64 ] || mutation 'isel: the upper lane of a register of two is not brought down' src/compiler/native/amd64/isel.iyi \
+  'if i.aux_int == 1_i64 # lane-upper' 'if i.aux_int == 2_i64 # lane-upper' release pairs
 DIVIDER=src/compiler/native/rt/builtins_text.iyi
 mutation 'runtime: a digit of a 128-bit quotient is not corrected' "$DIVIDER" \
   '%over1 = icmp ugt i64 %l1, %t1' '%over1 = icmp ugt i64 0, %t1' release wide_divide
 mutation 'runtime: the quotient of a two-word divisor is left one short' "$DIVIDER" \
   '%q = add i128 %underw, %inc' '%q = add i128 %underw, 0' release wide_divide
-[ "$HOST_ARCH" = arm64 ] || mutation 'isel: the upper lane of a register of two is not brought down' src/compiler/native/amd64/isel.iyi \
-  'if i.aux_int == 1_i64 # lane-upper' 'if i.aux_int == 2_i64 # lane-upper' release pairs
 
 mutation 'peephole: a loop test whose other way does not follow is left to fall through' "$PEEP" \
   'return if follows && other == after # loop-test-falls' 'return if follows # loop-test-falls' release loop_shapes
