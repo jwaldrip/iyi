@@ -6852,7 +6852,7 @@ require "./file"
       # scan work bought per byte allocated. The mutator counts itself
       # active on the pool while it holds a batch, so the helpers' end of
       # mark waits for it, and what it has not scanned it publishes back.
-      ASSIST_OBJECTS = 1024_u64
+      ASSIST_OBJECTS = 2048_u64
 
       @[Effect(:collector)]; def self.assist : Nil
         return if LibIyiGCTable.__iyi_marking == 0_u8
