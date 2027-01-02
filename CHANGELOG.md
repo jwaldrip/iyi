@@ -125,6 +125,10 @@ repaired (see Fixed).
 
 ### Changed
 
+- **`--release` on x86-64 divides once for a quotient and a remainder** of the
+  same two numbers, where it divided twice. Writing a `Float64` as text takes
+  one such pair for each digit before its point (#490,
+  @jwaldrip).
 - **The collector does less for the same program.** A mark that runs alone asks
   for an object's memory eight objects before it scans it (a binary-trees run on
   one core pauses about 8% less), an object's layout is read from an index by
@@ -198,6 +202,15 @@ repaired (see Fixed).
 - **An arm64 function with a small frame makes it in one step** (#477,
   @jwaldrip): the pair that saves the frame record moves the stack pointer down
   for the slots too.
+- **An element of an array that is read and written is named by each access on
+  x86-64**, base, index and size, where a `lea` made its address first: a swap's
+  loop reads each element one instruction sooner (#490, @jwaldrip).
+- **A `--release` loop that carries a borrow is shorter.** Where a branch picks
+  a number and the opposite of its test, as a subtraction of long numbers does
+  for the borrow, the test is compared again with the opposite predicate
+  instead of keeping its first answer in a register and flipping it: the
+  per-limb loops of `BigInt`'s subtraction and division wait 3 instructions for
+  the borrow of the limb before, where they waited 5 (#490, @jwaldrip).
 - **Reversing and translating ASCII text is faster** (#485, @jwaldrip): `String#reverse` copies an
   ASCII byte without looking back for the character it ends, and `tr` with two
   ASCII sets reads each byte through a table of bytes.
@@ -279,6 +292,15 @@ repaired (see Fixed).
   allocation entry of its own, its size class worked out while the program is
   compiled, and a chunk taken back off a list is cleared two words at a time
   (#485, @jwaldrip).
+- **A `String::Builder` writes a `UInt64` in place**, as it does an `Int32`: a
+  key made of `object_id`s allocated a string for every id in it (#489, @jwaldrip).
+- **`--release` copies `Math.fma` into its callers on x86-64**, and the small
+  steps of `sin` and `cos`: the question whether the processor fuses and the
+  software arm are out of line, so what is left is a test and one instruction
+  (#489, @jwaldrip).
+- **Appending a character or a few bytes to a `String::Builder` is copied into
+  its caller**: the path with room in the buffer and an ASCII character is a few
+  instructions, and growing and encoding are out of line (#489, @jwaldrip).
 - **The compiler takes less time and memory**: `iyi check` of an application does
   a twentieth less work, a quarter less on kilim's `smoke_access`, and a build
   without a flag of a 618-line program peaks at two thirds of the memory.
@@ -33266,7 +33288,7 @@ the same flags.
 
 - **`samples/iyi/calc`: a language, in the language.** Three modules — a
   scanner, a parser and an evaluator — reading a program from standard input,
-  written against iyi's own 39,096-line library and nothing else. Every other
+  written against iyi's own 39,101-line library and nothing else. Every other
   sample is a page long, and a language that has only been used for pages has
   not been used.
 
