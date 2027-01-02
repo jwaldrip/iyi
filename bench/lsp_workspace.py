@@ -246,6 +246,28 @@ def rest(session):
         session.close(server)
 
 
+# References where the file's own program has no def and no call (an empty line, an `end`) are `null` off that program
+# alone: no process reads the workspace for them, which took half a minute of a large one.
+def nothing(session):
+    server = session.server()
+    try:
+        server.open("zoo/animal.iyi")
+        uri = (server.root / "zoo" / "animal.iyi").as_uri()
+        lines = (server.root / "zoo" / "animal.iyi").read_text().split("\n")
+        blank = {"line": lines.index(""), "character": 0}
+        end = next({"line": number, "character": text.index("end")} for number, text in enumerate(lines) if text.strip() == "end")
+        for place in (blank, end):
+            asked = server.post("textDocument/references", {"textDocument": {"uri": uri}, "position": place, "context": {"includeDeclaration": True}})
+            seen = []
+            while not seen and asked not in server.answers:
+                seen = server.workers()
+                threading.Event().wait(0.002)
+            expect(f"processes started for line {place['line'] + 1}", seen, [])
+            expect(f"references of line {place['line'] + 1}", server.wait(asked).get("result", "refused"), None)
+    finally:
+        session.close(server)
+
+
 # What is renamed, and the words of the refusal where that would leave a call behind.
 RENAMES = [
     ("zoo/animal.iyi", "def weight=", "weight", "mass", "is called by the same name"),
@@ -288,7 +310,7 @@ def renames(session):
             session.close(server)
 
 
-CHECKS = {"everywhere": everywhere, "held": held, "stale": stale, "rest": rest, "renames": renames}
+CHECKS = {"everywhere": everywhere, "held": held, "stale": stale, "rest": rest, "renames": renames, "nothing": nothing}
 
 
 def main():
