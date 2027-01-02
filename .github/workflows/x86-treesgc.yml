@@ -87,6 +87,7 @@ jobs:
             esac
             mkdir -p build/$name
             cp repos/m/metric.iyi repos/m/iyi.mod build/$name/
+            python3 probe/.github/x86-treesgc/noexit.py build/$name/metric.iyi
             cat probe/.github/x86-treesgc/stats.iyi >> build/$name/metric.iyi
             (cd build/$name && "$iyi" build --release -o "../../out/bin/$name$exe" metric.iyi &&
               "$iyi" build -o "../../out/bin/d-$name$exe" metric.iyi)
