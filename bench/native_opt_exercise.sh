@@ -2988,7 +2988,7 @@ prove_mutation 'CH11: a complement is the compare itself' src/compiler/ir/opt/if
   -- mutation_check CH11 ifconv choice || fail 'CH11 was not caught'
 mutation_result CH11
 prove_mutation "CH12: a thread-local's address is asked again" src/compiler/ir/opt/ifconv.iyi \
-  'if other >= 0_i64 && !test.args.any? { |arg| thread_local_operand?(arg) } # complement-thread-local' \
+  'if other >= 0_i64 && !test.args.any? { |arg| thread_local_operand?(arg) }             # complement-thread-local' \
   'if other >= 0_i64 # complement-thread-local' \
   -- mutation_check CH12 ifconv choice || fail 'CH12 was not caught'
 mutation_result CH12
