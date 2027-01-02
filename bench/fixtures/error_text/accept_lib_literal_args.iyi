@@ -1,0 +1,9 @@
+# A number literal given to a C parameter of another kind is converted, as 0.22.0 converts it: a float to an integer
+# parameter, and a 128-bit literal to a narrower one.
+@[Unsafe("calls a C function the compiler does not check")]
+lib LibC
+  fun abs(x : Int32) : Int32
+end
+
+LibC.abs(2.5)
+LibC.abs(-170141183460469231731687303715884105727_i128)

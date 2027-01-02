@@ -729,6 +729,23 @@ def decimal_side(text : String, bits : Int64) : Int32
   digits.compare(held)
 end
 
+# *number* as the bits of an integer of *width* bits, at most 64: toward zero, and the nearest end of the range past it.
+pub def saturated_bits(number : Float64, width : Int32, unsigned : Bool) : Int64
+  if unsigned
+    value = number.unsafe_to_u64
+    if width < 64
+      top = 1_u64.unsafe_shl(width.to_u64) - 1_u64
+      value = top if value > top
+    end
+    return u64_as_i64(value)
+  end
+  value = number.unsafe_to_i64
+  return value if width >= 64
+  top = 1_i64.unsafe_shl((width - 1).to_i64) - 1_i64
+  return top if value > top
+  value < -top - 1_i64 ? -top - 1_i64 : value
+end
+
 # A number literal passed to a lib fun: a constant of the type the record gives it (the C parameter's type),
 # as the hosted pass rewrites the literal's type.
 pub def lib_number_value(low : Lowerer, node : NumberLiteral, t : Type) : Value
@@ -740,6 +757,11 @@ pub def lib_number_value(low : Lowerer, node : NumberLiteral, t : Type) : Value
     end
     return float_constant(low, ir, node.value).as(Value)
   end
+  # A float literal given to an integer parameter is rounded toward zero and held to the parameter's range, as 0.22.0's
+  # build saturates it. (0.22.0 reads only the digits before the point, so `1.5e2` is 1 there and 150 here.)
+  if (node.kind == NumberKind::F32 || node.kind == NumberKind::F64) && ir.bits <= 64
+    return low.builder.const_int(ir, saturated_bits(node.value.to_f, ir.bits, t.full_name.starts_with?("U"))).as(Value)
+  end
   if ir.bits == 128 && (target_kind = NumericAutocast.integer_kind(t.full_name))
     # A 128-bit target holds every digit the literal writes, past a 64-bit word (`UInt64`'s maximum, an `Int128` bound).
     parsed = MathInterpreter.parse_literal(node.value, target_kind.as(NumberKind))
@@ -748,6 +770,13 @@ pub def lib_number_value(low : Lowerer, node : NumberLiteral, t : Type) : Value
       lo = u64_as_i64((bits & 18446744073709551615_u128).to_u64)
       hi = u64_as_i64((bits >> 64).to_u64)
       return low.builder.const_wide(ir, hi, lo).as(Value)
+    end
+  end
+  # A 128-bit literal given to a narrower parameter keeps its low bits.
+  if node.kind == NumberKind::I128 || node.kind == NumberKind::U128
+    parsed = MathInterpreter.parse_literal(node.value, node.kind)
+    if parsed.is_a?(MathValue)
+      return low.builder.const_int(ir, u64_as_i64((parsed.as(MathValue).bits & 18446744073709551615_u128).to_u64)).as(Value)
     end
   end
   if node.kind == NumberKind::U64
