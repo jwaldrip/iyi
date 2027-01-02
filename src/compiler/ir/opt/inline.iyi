@@ -20,6 +20,8 @@ pub class InlineBudget
   # The copies of callees over the usual size, made for calls inside loops: they have a share of their own, so that they do
   # not take the room of the small ones.
   property large_used : Int32
+  # The copies of callees of a few call sites that the size rules refused: they stand outside the module's budget.
+  property few_used : Int32
   # The instructions of the functions whose every call has a copy in its place: nothing calls them any more, and deadfn takes them out.
   getter gone : Int32
   # The round of run_inline in progress. A recursive callee is copied only in round 0.
@@ -32,6 +34,7 @@ pub class InlineBudget
     end
     @used = total
     @large_used = 0
+    @few_used = 0
     @limit = total + total // 2
     @round = 0
     @gone = 0
@@ -453,6 +456,12 @@ def call_allowed?(fn : Function, block : Block, home : Int32, loops : SiteLoops,
   cost = budget.callee_cost(callee) - budget.settled_by(callee, call)
   match_helper = callee.name.includes?("~match<")
   return false if !match_helper && cost > 10 && dispatch_over_four?(block)
+  worth_its_size?(fn, block, home, loops, call, callee, graph, budget, cost, match_helper) || few_site_copy?(fn, callee, graph, budget, cost)
+end
+
+# Whether the call's copy is worth its size: by the callee's cost, where the call is and what the budget has left.
+def worth_its_size?(fn : Function, block : Block, home : Int32, loops : SiteLoops, call : Inst, callee : Function, graph : CallGraph, budget : InlineBudget, cost : Int32, match_helper : Bool) : Bool
+  only_site = callee.linkage == Linkage::Internal && graph.call_sites(callee) == 1
   # A call inside a loop runs more often than the function around it, so a callee a little over the usual size is
   # still worth its copy there. A struct handed by value is read and placed a field at a time at each such call, and
   # the copy reads where the struct lies, the fields it asks for alone: `was[i] == now[j]` mostly reads one of each.
@@ -484,7 +493,21 @@ def call_allowed?(fn : Function, block : Block, home : Int32, loops : SiteLoops,
     budget.large_used = budget.large_used + growth
     return true
   end
-  return false if budget.used - budget.large_used - budget.gone + growth > budget.limit
+  return false if budget.used - budget.large_used - budget.gone - budget.few_used + growth > budget.limit
+  true
+end
+
+# A callee of four call sites at most and little over the usual size is copied where the rules above refused it: kilim's
+# `longest_transition`, `mark_style_stale` and `collect` stayed calls on every mouse move, some for a budget other
+# functions had spent. The caller is one that cannot be on the stack twice, and no recursive caller takes it afterwards,
+# so a recursion's frames are no larger for it.
+def few_site_copy?(fn : Function, callee : Function, graph : CallGraph, budget : InlineBudget, cost : Int32) : Bool
+  return false unless cost <= 160 && callee.linkage == Linkage::Internal && graph.call_sites(callee) <= 4 # few-site-size
+  return false if may_recurse?(fn, graph) || graph.recursive?(callee)                                     # few-site-stack
+  growth = instruction_count(callee) + 1
+  return false if instruction_count(fn) + growth > 3000
+  budget.grew(fn) # few-site-grown
+  budget.few_used = budget.few_used + growth
   true
 end
 
