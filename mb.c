@@ -122,6 +122,102 @@ __attribute__((noinline)) int nocopy(double cr, double ci) {
   return n;
 }
 
+__attribute__((noinline)) int bottom(double cr, double ci) {
+  int n;
+  __asm__ volatile(
+    "movapd %[cr], %%xmm5\n" "movapd %[ci], %%xmm6\n" "movsd %[four], %%xmm7\n"
+    "xorps %%xmm1,%%xmm1\n" "xorps %%xmm4,%%xmm4\n" "xorps %%xmm2,%%xmm2\n" "xorps %%xmm3,%%xmm3\n" "xor %%eax,%%eax\n"
+    ".p2align 5\n"
+    "1:\n"
+    "addsd %%xmm1,%%xmm1\n"
+    "mulsd %%xmm4,%%xmm1\n"
+    "addsd %%xmm6,%%xmm1\n"
+    "subsd %%xmm3,%%xmm2\n"
+    "addsd %%xmm5,%%xmm2\n"
+    "movaps %%xmm2,%%xmm0\n"
+    "mulsd %%xmm2,%%xmm0\n"
+    "movaps %%xmm1,%%xmm3\n"
+    "mulsd %%xmm1,%%xmm3\n"
+    "add $1,%%rax\n"
+    "movaps %%xmm1,%%xmm4\n"
+    "movaps %%xmm2,%%xmm1\n"
+    "movaps %%xmm0,%%xmm2\n"
+    "cmp $50,%%eax\n"
+    "jge 2f\n"
+    "movapd %%xmm2,%%xmm0\n"
+    "addsd %%xmm3,%%xmm0\n"
+    "ucomisd %%xmm0,%%xmm7\n"
+    "jae 1b\n"
+    "2:\n"
+    "mov %%eax,%0\n"
+    : "=r"(n) : [cr] "x"(cr), [ci] "x"(ci), [four] "m"((double){4.0}) : "rax","xmm0","xmm1","xmm2","xmm3","xmm4","xmm5","xmm6","xmm7","cc");
+  return n;
+}
+
+__attribute__((noinline)) int subfirst(double cr, double ci) {
+  int n;
+  __asm__ volatile(
+    "movapd %[cr], %%xmm5\n" "movapd %[ci], %%xmm6\n" "movsd %[four], %%xmm7\n"
+    "xorps %%xmm1,%%xmm1\n" "xorps %%xmm4,%%xmm4\n" "xorps %%xmm2,%%xmm2\n" "xorps %%xmm3,%%xmm3\n" "xor %%eax,%%eax\n"
+    ".p2align 5\n"
+    "1:\n"
+    "movapd %%xmm2,%%xmm0\n"
+    "addsd %%xmm3,%%xmm0\n"
+    "ucomisd %%xmm0,%%xmm7\n"
+    "jb 2f\n"
+    "subsd %%xmm3,%%xmm2\n"
+    "addsd %%xmm5,%%xmm2\n"
+    "addsd %%xmm1,%%xmm1\n"
+    "mulsd %%xmm4,%%xmm1\n"
+    "addsd %%xmm6,%%xmm1\n"
+    "movaps %%xmm2,%%xmm0\n"
+    "mulsd %%xmm2,%%xmm0\n"
+    "movaps %%xmm1,%%xmm3\n"
+    "mulsd %%xmm1,%%xmm3\n"
+    "add $1,%%rax\n"
+    "movaps %%xmm1,%%xmm4\n"
+    "movaps %%xmm2,%%xmm1\n"
+    "movaps %%xmm0,%%xmm2\n"
+    "cmp $50,%%eax\n"
+    "jl 1b\n"
+    "2:\n"
+    "mov %%eax,%0\n"
+    : "=r"(n) : [cr] "x"(cr), [ci] "x"(ci), [four] "m"((double){4.0}) : "rax","xmm0","xmm1","xmm2","xmm3","xmm4","xmm5","xmm6","xmm7","cc");
+  return n;
+}
+
+__attribute__((noinline)) int checkend(double cr, double ci) {
+  int n;
+  __asm__ volatile(
+    "movapd %[cr], %%xmm5\n" "movapd %[ci], %%xmm6\n" "movsd %[four], %%xmm7\n"
+    "xorps %%xmm1,%%xmm1\n" "xorps %%xmm4,%%xmm4\n" "xorps %%xmm2,%%xmm2\n" "xorps %%xmm3,%%xmm3\n" "xor %%eax,%%eax\n"
+    ".p2align 5\n"
+    "1:\n"
+    "subsd %%xmm3,%%xmm2\n"
+    "addsd %%xmm5,%%xmm2\n"
+    "addsd %%xmm1,%%xmm1\n"
+    "mulsd %%xmm4,%%xmm1\n"
+    "addsd %%xmm6,%%xmm1\n"
+    "movaps %%xmm2,%%xmm0\n"
+    "mulsd %%xmm2,%%xmm0\n"
+    "movaps %%xmm1,%%xmm3\n"
+    "mulsd %%xmm1,%%xmm3\n"
+    "add $1,%%rax\n"
+    "movaps %%xmm1,%%xmm4\n"
+    "movaps %%xmm2,%%xmm1\n"
+    "movaps %%xmm0,%%xmm2\n"
+    "movapd %%xmm2,%%xmm0\n"
+    "addsd %%xmm3,%%xmm0\n"
+    "cmp $50,%%eax\n"
+    "jge 2f\n"
+    "ucomisd %%xmm0,%%xmm7\n"
+    "jae 1b\n"
+    "2:\n"
+    "mov %%eax,%0\n"
+    : "=r"(n) : [cr] "x"(cr), [ci] "x"(ci), [four] "m"((double){4.0}) : "rax","xmm0","xmm1","xmm2","xmm3","xmm4","xmm5","xmm6","xmm7","cc");
+  return n;
+}
+
 static double now(void) {
   struct timespec t;
   clock_gettime(CLOCK_MONOTONIC, &t);
@@ -129,10 +225,10 @@ static double now(void) {
 }
 
 int main(void) {
-  int (*f[])(double, double) = {ours, llvm, nocopy};
-  const char *name[] = {"ours", "llvm", "nocopy"};
+  int (*f[])(double, double) = {ours, llvm, bottom, subfirst, checkend};
+  const char *name[] = {"ours", "llvm", "bottom", "subfirst", "checkend"};
   for (int round = 0; round < 7; round++)
-    for (int k = 0; k < 3; k++) {
+    for (int k = 0; k < 5; k++) {
       double t = now();
       long sum = 0;
       for (int y = 0; y < 1000; y++)
