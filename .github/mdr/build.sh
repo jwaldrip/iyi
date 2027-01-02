@@ -51,6 +51,10 @@ while read -r name ref rest; do
     grep -q -A1 'AlwaysInline' kilim-inl/kilim/markdown_view.iyi
     (cd kilim-inl && IYI_CACHE_DIR=$(mktemp -d) "$iyi" build --release -o "$OLDPWD/out/core-rowinl$exe" bench/core.iyi)
     echo rowinl >> out/arms
+    # wrap too, into its caller.
+    sed -i 's/^  def wrap(c : Canvas) : Nil$/  @[AlwaysInline]\n  def wrap(c : Canvas) : Nil/' kilim-inl/kilim/markdown_view.iyi
+    (cd kilim-inl && IYI_CACHE_DIR=$(mktemp -d) "$iyi" build --release -o "$OLDPWD/out/core-bothinl$exe" bench/core.iyi)
+    echo bothinl >> out/arms
   fi
 done < probe/.github/mdr/arms.txt
 ls -l out
