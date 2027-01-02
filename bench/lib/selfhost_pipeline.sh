@@ -2246,6 +2246,23 @@ if [ "$CAN_RUN_MACHO" -eq 1 ] || [ "$CAN_RUN_ELF" -eq 1 ]; then
     echo "  FAIL: pipeline_closure_declared does not run as hosted's"
     status=1
   fi
+  # A `defer` cleanup's own variable, which a captured block or a proc in it writes, is another one than the scope's inline
+  # copy of the cleanup declares at the same positions: hinted by one key, each typing hinted the one the typing before it
+  # did not, and the program was refused.
+  if closure_run_check "$WORK/tool$EXE" pipeline_closure_defer_own; then
+    echo "  pipeline_closure_defer_own runs as hosted's: $(tr '\n' ' ' < "$WORK/pipeline_closure_defer_own.runcheck.typed.out")"
+  else
+    echo "  FAIL: pipeline_closure_defer_own does not run as hosted's"
+    status=1
+  fi
+  prove_mutation "a cleanup's own variable is hinted by the key of the scope's" \
+    "$REPO/src/compiler/semantic/closures.iyi" \
+    '      return ClosuredHints.local_key(key) if cleanup?(current)' '      return key if cleanup?(current)' -- \
+    closure_run_refusal_check pipeline_closure_defer_own || status=1
+  prove_mutation "a proc in a cleanup takes the cleanup's own variable for the scope's" \
+    "$REPO/src/compiler/semantic/main_visitor.iyi" \
+    '    !locals.nil? && locals.includes?(name)' '    false' -- \
+    closure_run_refusal_check pipeline_closure_defer_own || status=1
   # A read hosted leaves unbound: a proc closes over `x`, `[x].class` is read, and a block (not a closure) then assigns it
   # again, so hosted marks the variable mutably closured without binding that read, and prints Int32 for it, not the
   # union its slot holds. The walk tells the reads hosted binds from the ones it leaves unbound; the program was refused by
@@ -3518,11 +3535,11 @@ else
 fi
 prove_mutation "a defer cleanup proc's reads are hinted by the key of the scope's inline copy" \
   "$REPO/src/compiler/semantic/closures.iyi" \
-  '    cleanup_read?(binding) ? ClosuredHints.cleanup_key(key.as(String), own) : key' '    key' -- \
+  '    key && cleanup_read?(binding) ? ClosuredHints.cleanup_key(key, own) : key' '    key' -- \
   closure_run_refusal_check pipeline_closure_defer_union || status=1
 prove_mutation "a read in a defer cleanup's proc is typed with the key of the scope's inline copy" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
-  '      key = ClosuredHints.cleanup_key(key, @cleanup_entries.includes?(node.name)) if cleanup' '      nil' -- \
+  '    cleanup ? ClosuredHints.cleanup_key(key, @cleanup_entries.includes?(name)) : key' '    key' -- \
   builds_mutation_check pipeline_closure_defer_union "$CLOSURE_ANY" || status=1
 prove_mutation "a cleanup's reads of a variable it narrows are all bound to the union" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \

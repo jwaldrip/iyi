@@ -1369,6 +1369,12 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
   locals of the value a class or an instance variable begins with, and for one
   set in a `typeof`.
 
+- **A `defer` with a variable of its own that a block or a proc in it assigns
+  again builds, in the self-hosted compiler.** With a line in front of it,
+  `defer begin; x = "a" if k > 0; once { x = 7 }; puts x; end` was refused
+  (`variable 'x' is captured by a proc literal or captured block and assigned
+  again`, or an error that only said reads are typed again); 0.22.0 builds it.
+
 - **A `next` or a `break` out of the scope of a `defer` takes along what its
   cleanup writes, in the self-hosted compiler.** `[1, 2, 3].each { |i| if i ==
   3; defer err = "late"; next; end; err = nil }; puts err.inspect` printed nil,

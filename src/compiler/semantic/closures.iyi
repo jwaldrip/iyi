@@ -716,7 +716,7 @@ pub class ClosureWalk < Visitor
     # In no loop and before any closure: it has run when one is made.
     return if @facts.region.nil? && !@facts.closure_made
     writes = binding.writes || [] of ClosureMoment
-    writes << ClosureMoment.new(ClosuredHints.key(target, target.name), value.as(Type), @facts.order, @facts.region, !home_context?(binding))
+    writes << ClosureMoment.new(hint_key(target, binding), value.as(Type), @facts.order, @facts.region, !home_context?(binding))
     binding.writes = writes
     nil
   end
@@ -748,7 +748,7 @@ pub class ClosureWalk < Visitor
     return if made.nil?
     closure = ClosuredHints.key(made.node, node.name)
     reads = binding.closure_reads || [] of ClosureMoment
-    reads << ClosureMoment.new(ClosuredHints.key(node, node.name), type, made.made_order, made.made_region, !@in_typeof, closure, !passing.nil? && made.node.node_id == passing.node.node_id)
+    reads << ClosureMoment.new(hint_key(node, binding), type, made.made_order, made.made_region, !@in_typeof, closure, !passing.nil? && made.node.node_id == passing.node.node_id)
     binding.closure_reads = reads
     nil
   end
@@ -757,7 +757,7 @@ pub class ClosureWalk < Visitor
   # check_mutably_closured of the assignment's entry (main_visitor.cr type_assign 958-1017). A declaration with a value
   # makes its MetaVar first, so it existed.
   def hosted_assign(binding : ClosureBinding, target : Var, existed : Bool) : Nil
-    key = ClosuredHints.key(target, binding.variable.name)
+    key = hint_key(target, binding)
     if key.nil?
       binding.unsure = true
       return
@@ -871,9 +871,21 @@ pub class ClosureWalk < Visitor
   # The position key of a read of `binding`'s variable: a cleanup proc's reads have keys of their own
   # (ClosuredHints.cleanup_key).
   def read_key(node : Var, binding : ClosureBinding, own : Bool) : String?
+    key = hint_key(node, binding)
+    key && cleanup_read?(binding) ? ClosuredHints.cleanup_key(key, own) : key
+  end
+
+  # The position key of *node*, a read or an assignment of `binding`'s variable; the variable of a `defer` cleanup's proc
+  # has keys of its own (ClosuredHints.local_key).
+  def hint_key(node : ASTNode, binding : ClosureBinding) : String?
     key = ClosuredHints.key(node, binding.variable.name)
     return nil if key.nil?
-    cleanup_read?(binding) ? ClosuredHints.cleanup_key(key.as(String), own) : key
+    frame = binding.home
+    while current = frame
+      return ClosuredHints.local_key(key) if cleanup?(current)
+      frame = current.parent
+    end
+    key
   end
 
   # The variable belongs to this closure context.
