@@ -39,18 +39,30 @@ s = open(p).read()
 assert "[100, 1000, 10000].each do |n|" in s
 open(p, "w").write(s.replace("[100, 1000, 10000].each do |n|", "[100].each do |n|"))
 PY
+# Callgrind cannot follow the startup's clearing of 64 KiB under the stack
+# pointer (it faults there); this build skips it. Startup only, subtracted out.
+nozero() { # PRELUDE
+  if grep -q 'low = high - 65536_u64' "$1"; then
+    sed -i 's/low = high - 65536_u64/low = high/' "$1"
+    echo "nozero: $1"
+  fi
+}
 seed=$(release v0.23.0-rc1)
 : > out/arms
 while read -r name ref rest; do
   case $name in ''|'#'*) continue ;; esac
   case $ref in
-    release:*) iyi=$(release ${ref#release:}) ;;
+    release:*)
+      iyi=$(release ${ref#release:})
+      for p in $(find rel/${ref#release:} -name prelude.iyi); do nozero $p; done
+      ;;
     *)
       [ "$ref" != HEAD ] || ref=$GITHUB_SHA
       git init -q src/$name
       git -C src/$name fetch -q https://github.com/$GITHUB_REPOSITORY "$ref" ||
         git -C src/$name fetch -q https://github.com/iyilang/iyi "$ref"
       git -C src/$name checkout -q FETCH_HEAD
+      nozero src/$name/src/iyi/prelude.iyi
       (cd src/$name && make seed="$seed" < /dev/null)
       iyi=$PWD/src/$name/.build/iyi
       ;;
