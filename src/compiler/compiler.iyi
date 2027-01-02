@@ -505,6 +505,7 @@ pub class Compiler
     OwnerTables.reset
     ClosuredHints.forget_typed
     ErrorSites.reset
+    ErrorReport.declaring_program = nil
     Deprecated.reset
     MacroMethods.reset
     InlineMacroLedger.reset
@@ -1287,6 +1288,7 @@ pub class Compiler
     TopLevelVisitor.forget_expanded_sources
     prog = SemanticProgram.new
     SemanticProgram.declaring = nil
+    ErrorReport.declaring_program = prog
     prog.iyi_prelude = prelude
     if watch
       prog.operand_watch = watch
