@@ -24,7 +24,7 @@ new = """-> Nil) : Nil
   if only = ENV["CASE"]?
     return if only != "#{name}|#{rows}"
     2.times { work.call }
-    n = ENV["ITERS"]?.try(&.to_i) || 0
+    n = (ENV["ITERS"]? || "0").to_i
     t0 = Time.monotonic
     n.times { work.call }
     puts "ITERS #{n} ms #{(Time.monotonic - t0).total_milliseconds}"
