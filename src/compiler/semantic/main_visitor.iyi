@@ -20346,6 +20346,13 @@ pub class MainVisitor < TypeNodeHost
     false
   end
 
+  def accept_fun_body(body : ASTNode) : Type?
+    returned = [] of Type?
+    @return_types = returned
+    body.accept(self)
+    merge_jump_values(child_type(body), @return_types)
+  end
+
   # Keeps what the locals of *body*, an initializer or a fun's body, are stored as, which *inner* typed apart from any def.
   def keep_locals(body : ASTNode, inner : TypeNodeHost) : Nil
     typed = inner.as(MainVisitor)
