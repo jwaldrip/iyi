@@ -10166,7 +10166,7 @@ require "./file"
           # with allocation and barrier work.
           helpers = @@helpers
           if IyiThread.program_threads <= 1_u64
-            helpers = @@first_helpers &+ IyiStat.get(IyiStat::LAST_MARKED).unsafe_div(8388608_u64)
+            helpers = @@first_helpers &+ IyiStat.get(IyiStat::LAST_MARKED).unsafe_div(IyiThread.core_count < 8_u64 ? 4194304_u64 : 8388608_u64)
             helpers = @@helpers if helpers > @@helpers
           end
           {% if flag?(:win32) %}
