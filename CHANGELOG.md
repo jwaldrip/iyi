@@ -163,6 +163,12 @@ repaired (see Fixed).
   words at a time, and a warm run taken off an arena is walked no further than
   it is cut. The compiler, built with this runtime, runs 9% fewer instructions
   building a small program.
+- **Under eight cores a mark beside one program thread takes a third helper
+  from 4 MiB live** (`IyiMark.helper_step`), where it took 8 MiB. Binary trees
+  keeps 6 MiB live: on four cores it marked with two helpers and did twice the
+  marking 0.22.0 did on its own thread. On x86-64 runners iyi-metric's
+  Binarytrees went from 1.04 (Windows) and 0.99 (Linux) of 0.22.0's time to
+  0.99 and 0.97, in the same memory. From eight cores the step is 8 MiB still.
 - **A shift by a variable count is copied into its caller.** `<<` and `>>` did a
   negative count by calling each other, so neither was; each does both itself
   now. The answers are the same for every width and count.
@@ -33360,7 +33366,7 @@ the same flags.
 
 - **`samples/iyi/calc`: a language, in the language.** Three modules — a
   scanner, a parser and an evaluator — reading a program from standard input,
-  written against iyi's own 39,148-line library and nothing else. Every other
+  written against iyi's own 39,173-line library and nothing else. Every other
   sample is a page long, and a language that has only been used for pages has
   not been used.
 
