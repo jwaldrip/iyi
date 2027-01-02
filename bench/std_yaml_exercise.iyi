@@ -392,6 +392,7 @@ refused("a: &a\n" + "  - !!str\n" * 1000 + aliased, "alias expansion past 1,000,
 assert_true YAML.parse("a: &a\n" + "  -\n" * 1000 + "b:\n" + "  - *a\n" * 999)["b"].size == 999, "empty values aliased up to the limit are read"
 emptied = YAML.parse("d: &d\n  x:\n  y: 1\ne:\n  <<: *d\n  z:\n")["e"]
 assert_true emptied.size == 3 && emptied["x"].null? && emptied["y"].as_i == 1_i64, "empty values are merged"
+
 # A `<<` inside a `<<` copies the pairs again at every level, which the
 # alias was charged for once: 97 levels over 2,000 pairs, eight times over.
 def merged_deep(pairs : Int32, chains : Int32) : String
