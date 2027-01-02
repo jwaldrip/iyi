@@ -1,0 +1,74 @@
+# Probe, not for merging: the gates of perf/x86-sizewin beside the same on its base, so a gate that fails on both is
+# told from one the slice broke.
+name: x86-sizewin-gates
+
+on:
+  push:
+    branches: ["probe/sizewin-gates"] # not probe/x86-*: x86-bench would start
+
+concurrency:
+  group: x86-sizewin-gates-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    name: ${{ matrix.arm }} ${{ matrix.host }} ${{ matrix.gate }}
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: [base, slice]
+        host: [linux-x86_64, windows-x86_64]
+        gate: [native_amd64_codegen_exercise, native_opt_exercise, native_regalloc_exercise, native_win64_codegen_exercise, native_win64_eh_exercise, native_release_diff_exercise, native_flow_exercise, native_backtrace_exercise, concurrent_mark, collections_exercise, std_slice_exercise, doc_numbers]
+        exclude:
+          - {host: linux-x86_64, gate: native_win64_codegen_exercise}
+          - {host: linux-x86_64, gate: native_win64_eh_exercise}
+          - {host: windows-x86_64, gate: native_amd64_codegen_exercise}
+          - {host: windows-x86_64, gate: native_opt_exercise}
+          - {host: windows-x86_64, gate: doc_numbers}
+        include:
+          - {arm: base, ref: 0b830faf796ef2a4c0caf5e2b7fd92d4e1a011b3}
+          - {arm: slice, ref: d811465e97e632885589b18a8e7d718694657841}
+          - {host: linux-x86_64, os: ubuntu-24.04}
+          - {host: windows-x86_64, os: windows-2025}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 170
+    env:
+      SELFHOST_HOST: ${{ matrix.host }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+
+      - name: Compiler from the 0.23.0-rc1 seed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/rel"
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; asset=iyi-0.23.0-rc1-windows-x86_64.zip; else exe=; asset=iyi-0.23.0-rc1-linux-x86_64.tar.gz; fi
+          gh release download v0.23.0-rc1 -R iyilang/iyi -p "$asset" -p SHA256SUMS -D "$RUNNER_TEMP/dl"
+          (cd "$RUNNER_TEMP/dl" && sha256sum -c --ignore-missing SHA256SUMS)
+          case $asset in
+            *.zip) python -m zipfile -e "$RUNNER_TEMP/dl/$asset" "$RUNNER_TEMP/rel" ;;
+            *) tar -xzf "$RUNNER_TEMP/dl/$asset" -C "$RUNNER_TEMP/rel" ;;
+          esac
+          seed=$(find "$RUNNER_TEMP/rel" -type f -path "*/bin/iyi$exe")
+          if [ "$RUNNER_OS" = Windows ]; then
+            make -f Makefile.win seed="$(cygpath -m "$seed")" < /dev/null
+          else
+            make seed="$seed" < /dev/null
+          fi
+          echo "IYI_COMPILER=$PWD/.build/iyi$exe" >> "$GITHUB_ENV"
+
+      - name: Gate
+        shell: bash
+        run: |
+          case "${{ matrix.gate }}" in
+            doc_numbers) sh scripts/crystal-upstream.sh ensure && python3 bench/doc_numbers.py ;;
+            *) bash "bench/${{ matrix.gate }}.sh" ;;
+          esac
