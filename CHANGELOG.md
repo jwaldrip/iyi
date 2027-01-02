@@ -101,6 +101,11 @@ repaired (see Fixed).
 - **`std/mtc`** (#305, @jwaldrip): Merkle Tree Certificates
   (draft-ietf-plants-merkle-tree-certs-09), verified by `std/x509` and
   negotiated by `std/tls`.
+- **`std/slhdsa`** (#465, @onurcangnc): SLH-DSA (FIPS 205), the hash-based
+  signature, in its twelve parameter sets (SHA2 and SHAKE; 128, 192 and 256;
+  `s` and `f`), the pure mode with a context, hedged or deterministic. It is
+  not in `std/x509` or `std/tls` and has not been audited. Signing with an `s`
+  set takes 5 to 30 seconds.
 - **Property tests and allocation budgets**, `std/property` and `std/budget`.
 - **`std/icmp`, ping a host** (#468, @ahmtozdmr): `Icmp.ping(host,
   timeout_ms:, size:)` sends one ICMP echo request over IPv4 or IPv6 and
