@@ -1,0 +1,110 @@
+module main
+
+# A recursion as deep as its own small frames allow. `heavy` keeps forty values across a call and has two callers' worth of
+# sites in `descend`: copied into it, every level would hold those values, and the stack would end long before the last one.
+
+@[NoInline]
+def poke(x : Int32) : Int32
+  x &+ 1
+end
+
+def heavy(p : Pointer(Int32)) : Int32
+  a0 = p[0]
+  a1 = p[1]
+  a2 = p[2]
+  a3 = p[3]
+  a4 = p[4]
+  a5 = p[5]
+  a6 = p[6]
+  a7 = p[7]
+  a8 = p[8]
+  a9 = p[9]
+  a10 = p[10]
+  a11 = p[11]
+  a12 = p[12]
+  a13 = p[13]
+  a14 = p[14]
+  a15 = p[15]
+  a16 = p[16]
+  a17 = p[17]
+  a18 = p[18]
+  a19 = p[19]
+  a20 = p[20]
+  a21 = p[21]
+  a22 = p[22]
+  a23 = p[23]
+  a24 = p[24]
+  a25 = p[25]
+  a26 = p[26]
+  a27 = p[27]
+  a28 = p[28]
+  a29 = p[29]
+  a30 = p[30]
+  a31 = p[31]
+  a32 = p[32]
+  a33 = p[33]
+  a34 = p[34]
+  a35 = p[35]
+  a36 = p[36]
+  a37 = p[37]
+  a38 = p[38]
+  a39 = p[39]
+  t = poke(a0)
+  t = t &* 3 &+ a0
+  t = t &* 3 &+ a1
+  t = t &* 3 &+ a2
+  t = t &* 3 &+ a3
+  t = t &* 3 &+ a4
+  t = t &* 3 &+ a5
+  t = t &* 3 &+ a6
+  t = t &* 3 &+ a7
+  t = t &* 3 &+ a8
+  t = t &* 3 &+ a9
+  t = t &* 3 &+ a10
+  t = t &* 3 &+ a11
+  t = t &* 3 &+ a12
+  t = t &* 3 &+ a13
+  t = t &* 3 &+ a14
+  t = t &* 3 &+ a15
+  t = t &* 3 &+ a16
+  t = t &* 3 &+ a17
+  t = t &* 3 &+ a18
+  t = t &* 3 &+ a19
+  t = t &* 3 &+ a20
+  t = t &* 3 &+ a21
+  t = t &* 3 &+ a22
+  t = t &* 3 &+ a23
+  t = t &* 3 &+ a24
+  t = t &* 3 &+ a25
+  t = t &* 3 &+ a26
+  t = t &* 3 &+ a27
+  t = t &* 3 &+ a28
+  t = t &* 3 &+ a29
+  t = t &* 3 &+ a30
+  t = t &* 3 &+ a31
+  t = t &* 3 &+ a32
+  t = t &* 3 &+ a33
+  t = t &* 3 &+ a34
+  t = t &* 3 &+ a35
+  t = t &* 3 &+ a36
+  t = t &* 3 &+ a37
+  t = t &* 3 &+ a38
+  t &* 3 &+ a39
+end
+
+def descend(p : Pointer(Int32), n : Int32) : Int32
+  return 0 if n == 0
+  s = heavy(p) &+ heavy(p + 1)
+  r = descend(p, n - 1)
+  p[n.unsafe_mod(40)] = r
+  r &+ s
+end
+
+def main : Int32
+  p = Pointer(Int32).malloc(41_u64)
+  41.times { |i| p[i] = i &+ 1 }
+  puts descend(p, 40000)
+  0
+end
+
+exit main

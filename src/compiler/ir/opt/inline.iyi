@@ -20,8 +20,10 @@ pub class InlineBudget
   # The copies of callees over the usual size, made for calls inside loops: they have a share of their own, so that they do
   # not take the room of the small ones.
   property large_used : Int32
-  # The copies of callees of a few call sites that the size rules refused: they stand outside the module's budget.
+  # The copies of callees of a few call sites that the size rules refused: they stand outside the module's budget, and
+  # a callee they leave uncalled makes no room in it, so what the size rules take is what they took before.
   property few_used : Int32
+  getter few : Hash(Function, Bool)
   # The instructions of the functions whose every call has a copy in its place: nothing calls them any more, and deadfn takes them out.
   getter gone : Int32
   # The round of run_inline in progress. A recursive callee is copied only in round 0.
@@ -35,6 +37,7 @@ pub class InlineBudget
     @used = total
     @large_used = 0
     @few_used = 0
+    @few = Hash(Function, Bool).new
     @limit = total + total // 2
     @round = 0
     @gone = 0
@@ -96,6 +99,7 @@ pub class InlineBudget
     @calls[callee] = left
     last = left == 0 && callee.linkage == Linkage::Internal
     @gone = @gone + instruction_count(callee) if last # budget-gone
+    @few_used = @few_used - instruction_count(callee) if last && @few.has_key?(callee) # few-site-freed
     return if last
     callee.blocks.each do |block|
       block.insts.each do |inst|
@@ -507,6 +511,7 @@ def few_site_copy?(fn : Function, callee : Function, graph : CallGraph, budget :
   growth = instruction_count(callee) + 1
   return false if instruction_count(fn) + growth > 3000
   budget.grew(fn) # few-site-grown
+  budget.few[callee] = true
   budget.few_used = budget.few_used + growth
   true
 end
