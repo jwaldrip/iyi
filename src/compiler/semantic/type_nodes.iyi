@@ -687,9 +687,8 @@ pub def visit_fun_def(visitor : TypeNodeHost, node : FunDef) : Bool
   end
 
   inner = visitor.sub_visitor(vars)
-  body.accept(inner)
+  body_type = inner.accept_fun_body(body)
   visitor.keep_locals(body, inner)
-  body_type = inner.child_type(body)
   if rt_type = declared
     if bt = body_type
       merged = visitor.program.type_merge(bt, rt_type)

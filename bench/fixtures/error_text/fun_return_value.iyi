@@ -1,0 +1,8 @@
+# What a fun's `return` gives is part of what the fun answers, as its last expression is.
+@[Unsafe("a fun is a C function the compiler does not check")]
+fun pick(x : Int32) : Int32
+  return if x == 0
+  x
+end
+
+pick(1)

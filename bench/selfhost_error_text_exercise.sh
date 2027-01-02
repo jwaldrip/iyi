@@ -263,6 +263,10 @@ prove_mutation "a refusal an earlier method was told of is told again" "$SEMANTI
 ' \
   '' \
   -- told_only told_once lost_pass_once lost_pass_before || status=1
+prove_mutation "a fun is not asked what its returns give" "$SEMANTIC/main_visitor.iyi" \
+  'merge_jump_values(child_type(body), @return_types)' \
+  'child_type(body)' \
+  -- told_only fun_returns fun_return_value || status=1
 prove_mutation "a cast of a local a block assigns is told as a fault of the compiler" "$REPO/src/compiler/lower/lower.iyi" \
   '(message = low.analysed.impossible_cast_message(node, false))' \
   '(message = nil)' \

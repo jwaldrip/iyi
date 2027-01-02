@@ -96,6 +96,12 @@ pub class TypeNodeHost < Visitor
     raise("TypeNodeHost#sub_visitor is implemented by MainVisitor")
   end
 
+  # Types the body of a fun and answers what the fun answers: the body's type with what each `return` gives, as hosted
+  # binds both to the external def (main_visitor.cr 2355).
+  def accept_fun_body(body : ASTNode) : Type?
+    raise("TypeNodeHost#accept_fun_body is implemented by MainVisitor")
+  end
+
   def keep_locals(body : ASTNode, inner : TypeNodeHost) : Nil
     raise("TypeNodeHost#keep_locals is implemented by MainVisitor")
   end
