@@ -1,0 +1,38 @@
+# Probe, not for merging: Linux perf samples of kilim bench/core.iyi cases,
+# 0.22.0 against the compilers of .github/perf-kilim/arms.txt.
+name: perf-kilim
+
+on:
+  push:
+    branches: ["probe/perf-kilim*"]
+
+permissions:
+  contents: read
+
+jobs:
+  perf:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+      - name: Tools
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y "linux-tools-$(uname -r)" linux-tools-common || sudo apt-get install -y linux-tools-azure linux-tools-common
+          sudo sysctl kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 kernel.perf_event_max_sample_rate=100000
+          perf --version
+          lscpu | head -30
+      - name: Compilers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash probe/.github/perf-kilim/build.sh
+      - name: Sample
+        run: bash probe/.github/perf-kilim/perf.sh
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        if: always()
+        with:
+          name: perf-kilim
+          path: out
