@@ -1,0 +1,245 @@
+module compiler/native/amd64/schedule
+
+import compiler/native/mir::{MFunction, MBlock, MInst, OperandKind}
+import std/env::{ENV}
+import compiler/native/amd64/opcodes::{XOp, amd64_op}
+
+# The order of the arithmetic inside a straight run of a block, after the allocator and the peephole.
+#
+# The selector emits a block in the order of the source, and the processor's queue serves the oldest ready operation
+# first: in a loop whose two chains feed each other (Mandelbrot's `zi = 2*zr*zi + ci` before `zr = tr - ti + cr`) the
+# order the code is laid in decides which chain waits. metric's Mandelbrot ran 5% faster on a Zen 4 runner in the
+# order below than in the source's.
+#
+# A run is a sequence of instructions that touch nothing but registers, the flags and, reading only, memory: a store, a
+# call, a branch, an asm block, an instruction with a register of its own and any other opcode ends it and is not moved.
+# Inside a run an instruction stays behind every one it reads from, every reader stays before the next writer of its
+# register or of the flags, and loads keep their order among themselves (the selector's atomic loads are plain ones).
+# So each instruction reads what it read, and the values, the faults and the flags are those of the order before; only
+# a run with two or more floating-point operations is reordered.
+
+def schedule_enabled? : Bool
+  choice = ENV["IYI_NATIVE_SCHEDULE"]?
+  choice.nil? || choice != "0"
+end
+
+# What an instruction may do in a run: 0 it ends the run, 1 it reads and writes registers, 2 it reads memory too.
+def run_kind(op : XOp, inst : MInst) : Int32
+  return 0 if !inst.asm.nil? || inst.call || inst.terminator || inst.clobbers.size > 0
+  case op
+  when XOp::Mov, XOp::MovF, XOp::MovToF, XOp::MovFromF, XOp::MovImm, XOp::Lea, XOp::LeaIdx, XOp::Add, XOp::Sub, XOp::And, XOp::Or, XOp::Xor,
+       XOp::Imul, XOp::AddImm, XOp::SubImm, XOp::AndImm, XOp::OrImm, XOp::XorImm, XOp::ImulImm, XOp::ShlImm, XOp::ShrImm, XOp::SarImm, XOp::RolImm,
+       XOp::Neg, XOp::Not, XOp::Movsx, XOp::Movzx, XOp::Cmp, XOp::CmpImm, XOp::Test, XOp::TestImm, XOp::Setcc, XOp::Cmov, XOp::FAdd, XOp::FSub,
+       XOp::FMul, XOp::FDiv, XOp::FSqrt, XOp::Ucomi, XOp::CvtI2F, XOp::CvtF2I, XOp::CvtF2F, XOp::Packed, XOp::PackedShift, XOp::PackedShuffle,
+       XOp::ClearF
+    1
+  when XOp::Load, XOp::LoadIdx, XOp::LoadSym, XOp::LoadFrame, XOp::OpMem, XOp::OpMemIdx, XOp::OpMemSym
+    2
+  else
+    0
+  end
+end
+
+def sets_flags?(op : XOp) : Bool
+  case op
+  when XOp::Add, XOp::Sub, XOp::And, XOp::Or, XOp::Xor, XOp::Imul, XOp::AddImm, XOp::SubImm, XOp::AndImm, XOp::OrImm, XOp::XorImm, XOp::ImulImm,
+       XOp::ShlImm, XOp::ShrImm, XOp::SarImm, XOp::RolImm, XOp::Neg, XOp::Cmp, XOp::CmpImm, XOp::Test, XOp::TestImm, XOp::Ucomi
+    true
+  else
+    false
+  end
+end
+
+# A shift by nothing and a rotate leave flags of the instruction before; a setcc and a cmov read them.
+def takes_flags?(op : XOp, inst : MInst) : Bool
+  case op
+  when XOp::Setcc, XOp::Cmov, XOp::RolImm, XOp::ShlImm, XOp::ShrImm, XOp::SarImm
+    true
+  when XOp::OpMem, XOp::OpMemIdx, XOp::OpMemSym
+    # The memory forms of adc and sbb.
+    inst.cond == 2 || inst.cond == 3
+  else
+    false
+  end
+end
+
+def memory_writes_flags?(op : XOp, inst : MInst) : Bool
+  (op == XOp::OpMem || op == XOp::OpMemIdx || op == XOp::OpMemSym) && !inst.fp
+end
+
+def float_work?(op : XOp, inst : MInst) : Bool
+  case op
+  when XOp::FAdd, XOp::FSub, XOp::FMul, XOp::FDiv, XOp::FSqrt
+    true
+  when XOp::OpMem, XOp::OpMemIdx, XOp::OpMemSym
+    inst.fp
+  else
+    false
+  end
+end
+
+# Cycles until an instruction's result may be read, near enough for both vendors' cores: a register copy costs none.
+def latency(op : XOp, inst : MInst) : Int32
+  case op
+  when XOp::Mov, XOp::MovF
+    0
+  when XOp::FAdd, XOp::FSub, XOp::Imul, XOp::ImulImm
+    3
+  when XOp::FMul, XOp::CvtI2F, XOp::CvtF2I, XOp::CvtF2F
+    4
+  when XOp::FDiv, XOp::FSqrt
+    15
+  when XOp::Load, XOp::LoadIdx, XOp::LoadSym, XOp::LoadFrame
+    4
+  when XOp::OpMem, XOp::OpMemIdx, XOp::OpMemSym
+    inst.fp ? 8 : 5
+  when XOp::MovToF, XOp::MovFromF
+    3
+  else
+    1
+  end
+end
+
+pub def schedule_function(fn : MFunction) : Nil
+  return unless schedule_enabled? && !fn.naked
+  fn.blocks.each { |block| schedule_block(block) }
+end
+
+# Each run of the block with floating-point work in it, reordered in place.
+def schedule_block(block : MBlock) : Nil
+  insts = block.insts
+  from = 0
+  floats = 0
+  k = 0
+  while k <= insts.size
+    kind = 0
+    if k < insts.size
+      op = amd64_op(insts[k].opcode)
+      kind = run_kind(op, insts[k])
+    end
+    if kind == 0 || k - from == 64
+      schedule_run(insts, from, k) if floats >= 2 && k - from >= 3
+      floats = 0
+      from = kind == 0 ? k + 1 : k
+    end
+    if kind != 0
+      floats = floats + 1 if float_work?(amd64_op(insts[k].opcode), insts[k])
+    end
+    k = k + 1
+  end
+end
+
+def register_bit(reg : Int32) : UInt64
+  reg >= 0 && reg < 64 ? 1_u64 << reg : 0_u64
+end
+
+# The instructions from..to-1, at most 64 of them so that a set of them is a word, by a list scheduler: of the
+# instructions whose producers have finished first (one issue a cycle, by `latency`), the one with the longest chain of
+# readers behind it, and the earliest of the old order among equals.
+def schedule_run(insts : Array(MInst), from : Int32, to : Int32) : Nil
+  n = to - from
+  reads = Array(UInt64).new(n, 0_u64)
+  writes = Array(UInt64).new(n, 0_u64)
+  # The flags read and written, and whether memory is read, by position.
+  takes = Array(Bool).new(n, false)
+  sets = Array(Bool).new(n, false)
+  loads = Array(Bool).new(n, false)
+  waits = Array(Int32).new(n, 0)
+  k = 0
+  while k < n
+    inst = insts[from + k]
+    op = amd64_op(inst.opcode)
+    mask = 0_u64
+    inst.uses.each { |use| mask = mask | register_bit(use.reg) if use.kind == OperandKind::Physical }
+    reads[k] = mask
+    mask = 0_u64
+    inst.defs.each { |d| mask = mask | register_bit(d.reg) if d.kind == OperandKind::Physical }
+    writes[k] = mask
+    takes[k] = takes_flags?(op, inst)
+    sets[k] = sets_flags?(op) || memory_writes_flags?(op, inst)
+    loads[k] = run_kind(op, inst) == 2
+    waits[k] = latency(op, inst)
+    k = k + 1
+  end
+  # before[j]: the instructions j must stay behind. feeds[j]: those among them whose result it reads.
+  before = Array(UInt64).new(n, 0_u64)
+  feeds = Array(UInt64).new(n, 0_u64)
+  j = 1
+  while j < n
+    i = j - 1
+    while i >= 0
+      bit = 1_u64 << i
+      if (writes[i] & reads[j]) != 0_u64 || (sets[i] && takes[j])
+        feeds[j] = feeds[j] | bit
+        before[j] = before[j] | bit
+      elsif (reads[i] & writes[j]) != 0_u64 || (writes[i] & writes[j]) != 0_u64 || (loads[i] && loads[j]) || (sets[j] && (sets[i] || takes[i]))
+        before[j] = before[j] | bit
+      end
+      i = i - 1
+    end
+    j = j + 1
+  end
+  height = Array(Int32).new(n, 0)
+  i = n - 1
+  while i >= 0
+    bit = 1_u64 << i
+    longest = 0
+    j = i + 1
+    while j < n
+      longest = height[j] if (feeds[j] & bit) != 0_u64 && height[j] > longest
+      j = j + 1
+    end
+    height[i] = waits[i] + longest
+    i = i - 1
+  end
+  # The flags the run leaves may be the branch's behind it: their writer, where nothing in the run waits for it, stays
+  # last, beside the branch.
+  last = -1
+  k = n - 1
+  while k >= 0 && last < 0
+    last = k if sets[k]
+    k = k - 1
+  end
+  if last >= 0
+    bit = 1_u64 << last
+    k = last + 1
+    while k < n
+      last = -1 if last >= 0 && (before[k] & bit) != 0_u64
+      k = k + 1
+    end
+  end
+  order = Array(MInst).new(n)
+  done = 0_u64
+  at = Array(Int32).new(n, 0) # the cycle each one issued in
+  clock = 0
+  while order.size < n
+    best = -1
+    best_ready = 0
+    j = 0
+    while j < n
+      if (done & (1_u64 << j)) == 0_u64 && (before[j] & done) == before[j] && (j != last || order.size == n - 1)
+        ready = clock
+        i = 0
+        while i < j
+          ready = at[i] + waits[i] if (feeds[j] & (1_u64 << i)) != 0_u64 && at[i] + waits[i] > ready
+          i = i + 1
+        end
+        if best < 0 || ready < best_ready || (ready == best_ready && height[j] > height[best])
+          best = j
+          best_ready = ready
+        end
+      end
+      j = j + 1
+    end
+    clock = best_ready if best_ready > clock
+    at[best] = clock
+    clock = clock + 1
+    done = done | (1_u64 << best)
+    order << insts[from + best]
+  end
+  k = 0
+  while k < n
+    insts[from + k] = order[k]
+    k = k + 1
+  end
+end

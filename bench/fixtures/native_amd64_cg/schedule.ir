@@ -1,0 +1,167 @@
+; iyi-ir 1
+module "schedule"
+target triple = "x86_64-unknown-linux-gnu"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+; What the x86_64 scheduler (compiler/native/amd64/schedule) has to keep while it reorders a run of floating-point
+; work: every read after the write it reads (@orbit, Mandelbrot's two chains, and their copies at the back edge),
+; a register's readers before its next writer (@crowd, more live values than there are registers), a compare's flags
+; for the select that reads them (@choose), and loads on the near side of the stores (@places). schedule_twin.c is
+; this module in C; the two must print the same lines.
+declare external i32 @printf(ptr, ...)
+@fmt = private constant [5 x i8] c"%ld\0A\00"
+@cells = internal global [4 x double] zeroinitializer, align 8
+
+define internal i64 @orbit(double %cr, double %ci) {
+entry:
+  br label %head
+head:
+  %i = phi i64 [ 0, label %entry ], [ %next, label %body ]
+  %zr = phi double [ 0.0, label %entry ], [ %zr1, label %body ]
+  %zi = phi double [ 0.0, label %entry ], [ %zi1, label %body ]
+  %tr = phi double [ 0.0, label %entry ], [ %tr1, label %body ]
+  %ti = phi double [ 0.0, label %entry ], [ %ti1, label %body ]
+  %more = icmp slt i64 %i, 50
+  br i1 %more, label %size, label %done
+size:
+  %sum = fadd double %tr, %ti
+  %near = fcmp ole double %sum, 0x4010000000000000
+  br i1 %near, label %body, label %done
+body:
+  %twice = fmul double 0x4000000000000000, %zr
+  %prod = fmul double %twice, %zi
+  %zi1 = fadd double %prod, %ci
+  %diff = fsub double %tr, %ti
+  %zr1 = fadd double %diff, %cr
+  %tr1 = fmul double %zr1, %zr1
+  %ti1 = fmul double %zi1, %zi1
+  %next = add i64 %i, 1
+  br label %head
+done:
+  %last = fadd double %zr, %zi
+  %bits = bitcast double %last to i64
+  %mixed = add i64 %bits, %i
+  ret i64 %mixed
+}
+
+define internal i64 @crowd(double %x, double %y) {
+entry:
+  %a0 = fadd double %x, %y
+  %a1 = fsub double %x, %y
+  %a2 = fmul double %x, %y
+  %a3 = fdiv double %x, %y
+  %a4 = fadd double %a0, %a1
+  %a5 = fmul double %a2, %a3
+  %a6 = fsub double %a4, %a5
+  %a7 = fadd double %a0, %a2
+  %a8 = fmul double %a1, %a3
+  %a9 = fadd double %a7, %a8
+  %a10 = fsub double %a9, %a6
+  %a11 = fmul double %a4, %a7
+  %a12 = fadd double %a5, %a8
+  %a13 = fsub double %a11, %a12
+  %a14 = fmul double %a10, %a13
+  %a15 = fadd double %a6, %a9
+  %a16 = fmul double %a15, %a0
+  %a17 = fadd double %a16, %a1
+  %a18 = fsub double %a17, %a2
+  %a19 = fmul double %a18, %a3
+  %a20 = fadd double %a19, %a4
+  %a21 = fsub double %a20, %a5
+  %b0 = fadd double %a21, %a6
+  %b1 = fadd double %b0, %a7
+  %b2 = fsub double %b1, %a8
+  %b3 = fadd double %b2, %a9
+  %b4 = fsub double %b3, %a10
+  %b5 = fadd double %b4, %a11
+  %b6 = fsub double %b5, %a12
+  %b7 = fadd double %b6, %a13
+  %b8 = fsub double %b7, %a14
+  %b9 = fadd double %b8, %a15
+  %b10 = fsub double %b9, %a16
+  %b11 = fadd double %b10, %a17
+  %b12 = fsub double %b11, %a18
+  %b13 = fadd double %b12, %a19
+  %b14 = fsub double %b13, %a20
+  %b15 = fadd double %b14, %a21
+  %bits = bitcast double %b15 to i64
+  ret i64 %bits
+}
+
+define internal i64 @choose(double %x, double %y, i64 %a, i64 %b) {
+entry:
+  %lt = icmp slt i64 %a, %b
+  %p = fmul double %x, %y
+  %q = fadd double %p, %x
+  %r = fmul double %q, %q
+  %s = fsub double %r, %y
+  %u = fadd double %x, %y
+  %v = fmul double %u, %x
+  %i = select i1 %lt, i64 %a, i64 %b
+  %gt = fcmp ogt double %s, %v
+  %c = add i64 %i, %a
+  %w = fmul double %s, %v
+  %z = fadd double %w, %u
+  %j = select i1 %gt, i64 %c, i64 %b
+  %same = icmp eq i64 %j, %c
+  %one = zext i1 %same to i64
+  %bits = bitcast double %z to i64
+  %t0 = add i64 %bits, %j
+  %t1 = add i64 %t0, %one
+  ret i64 %t1
+}
+
+define internal i64 @places(double %x, double %y) {
+entry:
+  %p1 = getelementptr double, ptr @cells, i64 1
+  %p2 = getelementptr double, ptr @cells, i64 2
+  store double %x, ptr @cells, align 8
+  store double %y, ptr %p1, align 8
+  %a = load double, ptr @cells, align 8
+  %b = load double, ptr %p1, align 8
+  %c = fmul double %a, %b
+  %d = fadd double %c, %a
+  store double %d, ptr @cells, align 8
+  %e = load double, ptr @cells, align 8
+  %f = fmul double %e, %b
+  %g = fsub double %f, %c
+  store double %g, ptr %p1, align 8
+  %h = load double, ptr %p1, align 8
+  %k = fadd double %h, %d
+  store double %k, ptr %p2, align 8
+  %l = load double, ptr %p2, align 8
+  %m = load double, ptr @cells, align 8
+  %n = fdiv double %l, %m
+  %o = fmul double %x, %y
+  %s = fadd double %n, %o
+  %bits = bitcast double %s to i64
+  ret i64 %bits
+}
+
+define i32 @main() {
+entry:
+  br label %head
+head:
+  %k = phi i64 [ 0, label %entry ], [ %k1, label %body ]
+  %more = icmp slt i64 %k, 40
+  br i1 %more, label %body, label %done
+body:
+  %kf = sitofp i64 %k to double
+  %s = fmul double %kf, 0x3fa999999999999a
+  %cr = fsub double %s, 0x3ff8000000000000
+  %t = fmul double %kf, 0x3f9999999999999a
+  %ci = fsub double %t, 0x3fd3333333333333
+  %y = fadd double %s, 0x3ff4000000000000
+  %o = call i64 (double, double) @orbit(double %cr, double %ci)
+  %r0 = call i32 (ptr, ...) @printf(ptr @fmt, i64 %o)
+  %c = call i64 (double, double) @crowd(double %y, double %cr)
+  %r1 = call i32 (ptr, ...) @printf(ptr @fmt, i64 %c)
+  %m = sub i64 20, %k
+  %h = call i64 (double, double, i64, i64) @choose(double %cr, double %y, i64 %k, i64 %m)
+  %r2 = call i32 (ptr, ...) @printf(ptr @fmt, i64 %h)
+  %p = call i64 (double, double) @places(double %y, double %ci)
+  %r3 = call i32 (ptr, ...) @printf(ptr @fmt, i64 %p)
+  %k1 = add i64 %k, 1
+  br label %head
+done:
+  ret i32 0
+}
