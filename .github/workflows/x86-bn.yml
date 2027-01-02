@@ -75,7 +75,9 @@ jobs:
           for round in $(seq 1 15); do
             for row in Pidigits RegexDna; do
               for arm in $arms; do
-                ./out/bin/  > out/times/last || true; if ! grep -q "^: ok " out/times/last; then cat out/times/last; fi; grep " in " out/times/last >> out/times/.
+                ./out/bin/$arm$exe $row > out/times/last || true
+                if ! grep -q "^$row: ok " out/times/last; then echo "$arm:"; cat out/times/last; fi
+                grep " in " out/times/last >> out/times/$row.$arm
               done
             done
           done
