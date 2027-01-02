@@ -1,0 +1,36 @@
+# The constant PEEKED has the type of what `peek` answers, which grows when Tile(Int32) is made: `reads`, which is not typed again,
+# was typed with the type it had, so the program is typed from source again.
+abstract class Shape
+  abstract def side
+end
+
+class Tile(T) < Shape
+  def initialize(@side : T)
+  end
+
+  def side
+    @side
+  end
+end
+
+class Holder
+  property shape : Shape
+
+  def initialize(@shape : Shape)
+  end
+end
+
+def peek(holder : Holder)
+  holder.shape.side
+end
+
+HOLDER = Holder.new(Tile.new("text"))
+PEEKED = peek(HOLDER)
+
+def reads : String
+  peeked = PEEKED
+  "#{peeked.class} #{peeked}"
+end
+
+HOLDER.shape = Tile.new(7)
+puts reads, peek(HOLDER)
