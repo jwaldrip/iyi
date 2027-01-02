@@ -8,7 +8,7 @@
 # a space and letters past ASCII, its lines ended in CR LF and every URI written as VS Code writes one. Linux, macOS and
 # Windows run it all.
 # samples/iyi are asked what needs no compile. bench/lsp_workspace.py asks the port alone what a comparison has no hosted
-# answer for: the calls hosted misses, and what is answered while the workspace is read.
+# answer for: the calls hosted misses, what is answered while the workspace is read, and that it is not read for nothing.
 #
 # Each mutation proof breaks one answer in the port's source, builds that stage one and asks for that answer.
 #
@@ -94,7 +94,7 @@ echo "== 6. The questions that need every file of a workspace"
 workspace() {
   "$PY" "$REPO/bench/lsp_workspace.py" "$@"
 }
-(unset IYI_PATH; workspace "$WORK/instP/bin/iyi" everywhere held stale renames) || status=1
+(unset IYI_PATH; workspace "$WORK/instP/bin/iyi" everywhere held stale renames nothing) || status=1
 # How much a quiet server gives back is asked of the compiler as it ships, built by itself: on Windows the build of the one written
 # in Crystal keeps 100 of 140 MB, its own 40 to 72.
 own_build() { # own_build PROGRAM INSTALL
@@ -251,6 +251,12 @@ prove_mutation "a def nobody calls is not read in a file nobody imports" "$REPO/
   '(Loader.clean_path(file)))) } if typed.prog.surveyed' \
   '(Loader.clean_path(file)))) } if user_files.empty?' \
   -- works everywhere || status=1
+
+MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
+prove_mutation "references of a place with no name read the workspace" "$LSP/wide.iyi" \
+  '      return @edits.references(asked, at, calls.index) if calls && calls.index.named_at(at.path, at.line, at.column).empty?' \
+  '      return @edits.references(asked, at, calls.index) if calls && at.word == "?"' \
+  -- works nothing || status=1
 
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
 prove_mutation "a cancelled question leaves the processes that answer it" "$LSP/wide.iyi" \

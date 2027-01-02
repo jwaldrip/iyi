@@ -247,6 +247,11 @@ pub class WideQuestions
       if local = @edits.local_references(asked, at)
         return local
       end
+      # Where the file's own program has no def or call, there is none to look for: hosted answers without reading the
+      # workspace, which here took half a minute for an empty line of a large one.
+      calls = @questions.calls(at)
+      return @edits.references(asked, at, calls.index) if calls && calls.index.named_at(at.path, at.line, at.column).empty?
+      return "null" if calls.nil? && at.word.nil?
       over(id, at.path, Edits.called(at)) { |index| @edits.references(asked, at, index) }
     when "textDocument/rename"
       wanted = @edits.rename(asked)
