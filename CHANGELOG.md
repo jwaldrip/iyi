@@ -294,6 +294,11 @@ repaired (see Fixed).
 
 ### Fixed
 
+- **The worker pool no longer starts one worker more than its size.** A spawn
+  that read the count of workers just before another started the last one could
+  start a worker past it, which wrote past the pool's list of workers. The
+  program then ended with a segmentation fault or stopped for good with every
+  thread asleep. The compiler builds on a pool of eight, so its builds could.
 - **std's parsers no longer panic, end the process or stall on input someone
   else wrote** (all of these 0.22.0 has too). `YAML.parse?` on `"\U94775808"`
   and `Mail.parse_date` on a year such as `2399999900` panicked;

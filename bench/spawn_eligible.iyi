@@ -407,6 +407,18 @@ import std/int
   end
 {% end %}
 
+{% if flag?(:overtake_force) %}
+  def overtake : Nil
+    group do |g|
+      g.spawn { 0 }
+    end
+    IyiWorkers.forced_overtake_arm
+    IyiWorkers.grow
+    fail("overtake: a pool of #{IyiWorkers.count} workers started #{IyiWorkers.launched}") if IyiWorkers.launched != IyiWorkers.count
+    puts "overtake: a pool of #{IyiWorkers.count} workers started #{IyiWorkers.launched}"
+  end
+{% end %}
+
 {% if flag?(:placement_force) %}
   def eligible_placement : Nil
     group do |g|
@@ -441,6 +453,8 @@ import std/int
     STEPS = ["together", "nested", "unit", "serial", "asked", "one", "askedone", "grows", "eligible_placement", "asked_placement"]
   {% elsif flag?(:beside_force) %}
     STEPS = ["together", "nested", "unit", "serial", "asked", "one", "askedone", "grows", "beside"]
+  {% elsif flag?(:overtake_force) %}
+    STEPS = ["together", "nested", "unit", "serial", "asked", "one", "askedone", "grows", "overtake"]
   {% else %}
     STEPS = ["together", "nested", "unit", "serial", "asked", "one", "askedone", "grows"]
   {% end %}
@@ -476,6 +490,9 @@ import std/int
 {% end %}
 {% if flag?(:beside_force) %}
     when "beside" then beside
+{% end %}
+{% if flag?(:overtake_force) %}
+    when "overtake" then overtake
 {% end %}
     end
   end
