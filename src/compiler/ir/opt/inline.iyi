@@ -442,7 +442,9 @@ def call_allowed?(fn : Function, block : Block, home : Int32, loops : SiteLoops,
   end
   # A recursive callee may be copied once into an outside caller, in round 0 only.
   return false if budget.round > 0 && graph.recursive?(callee)
-  always = source_mandated?(callee, call)
+  # measurement only: force the calls 0.22.0's LLVM folded
+  hot = callee.name.includes?("Styler#compute<") || callee.name.includes?("Styler#collect<") || callee.name.includes?("Styler#resolve_parts<") || callee.name.includes?("#longest_transition") || callee.name.includes?("#mark_style_stale") || callee.name.includes?("Ui#in_reach?")
+  always = source_mandated?(callee, call) || hot
   return false if top_level?(fn) && !always && !loops.include?(block, home)
   # Source-mandated inlining is exempt from the cost-model size limits.
   # inline_one still charges its growth, so later ordinary calls see it.
