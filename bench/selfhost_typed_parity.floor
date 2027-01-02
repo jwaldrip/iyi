@@ -258,7 +258,7 @@ src/compiler/lsp/server.iyi 183
 src/compiler/lsp/survey.iyi 91
 src/compiler/lsp/text.iyi 28
 src/compiler/lsp/tokens.iyi 60
-src/compiler/lsp/wide.iyi 124
+src/compiler/lsp/wide.iyi 130
 src/compiler/lsp/wire.iyi 67
 src/compiler/lsp/workspace.iyi 62
 src/compiler/macros/answers.iyi 30
@@ -271,7 +271,7 @@ src/compiler/macros/coverage.iyi 44
 src/compiler/macros/engine.iyi 84
 # t17 batch: t16-batch measured 157 of 162 nodes (5 unmatched); t17-macro-gaps +2 = 159; t17-file-names deleted the pragma text reader (emit_macro_text, read_location_pragma, hex_digit, MacroLocation: 6 matched nodes net) = 153; measured 153 of 158, the same 5 unmatched
 # the count of a site's runs left the file (-7 nodes): measured 212 of 213, 218 of 220 before
-src/compiler/macros/interpreter.iyi 280
+src/compiler/macros/interpreter.iyi 282
 # file shrank: the file holds 72 nodes and every one matches; this row was 73 while the file held more
 # t19-prv-macro: InterpolationProbe and the interpolation refusals deleted, the site order, index and visible-defs code added: measured 96 of 99 (the unmatched are class variable declarations, as before)
 src/compiler/macros/methods.iyi 112
@@ -432,7 +432,7 @@ src/compiler/semantic/call_nodes.iyi 7
 src/compiler/semantic/cleanup.iyi 12
 src/compiler/semantic/closured_hints.iyi 158
 # file shrank: the file holds 158 nodes and every one matches; this row was 165 while the file held more
-src/compiler/semantic/closures.iyi 257
+src/compiler/semantic/closures.iyi 258
 src/compiler/semantic/constant_cycles.iyi 51
 # file shrank: the file holds 45 nodes and every one matches; this row was 46 while the file held more
 src/compiler/semantic/cover.iyi 45
@@ -441,7 +441,7 @@ src/compiler/semantic/definition_typing.iyi 72
 src/compiler/semantic/deprecations.iyi 77
 # file shrank: the file holds 158 nodes and every one matches; this row was 165 while the file held more
 src/compiler/semantic/error_hints.iyi 61
-src/compiler/semantic/error_report.iyi 229
+src/compiler/semantic/error_report.iyi 232
 src/compiler/semantic/error_sites.iyi 81
 src/compiler/semantic/exhaustiveness.iyi 94
 src/compiler/semantic/inline_macros.iyi 125
@@ -460,7 +460,7 @@ src/compiler/semantic/macro_bindings.iyi 54
 # t13 batch: regex measured 924 on its own base (c5b293393, 919); master 918 and metaclass (919 -> 918) each hold one node less: 918 + 5 - 1 = 922, then allocate (919 -> 921) + 2 and the batch's own c340b5694 dead-yield code (replaced by allocate's at the merge) - 1: 923, measured
 # 1741 -> 1732: what a block typed twice kept is taken back (c44c84f59b): the file went from 1748 to 1739 nodes, and 7 differ as before
 # 0.23.0-rc1: what the proof mends deleted was one matched node (2047 to 2046), and 9 differ as before
-src/compiler/semantic/main_visitor.iyi 2222
+src/compiler/semantic/main_visitor.iyi 2229
 # file shrank: the file holds 137 nodes and every one matches; this row was 139 while the file held more
 src/compiler/semantic/match.iyi 137
 src/compiler/semantic/math_interpreter.iyi 79
@@ -488,16 +488,16 @@ src/compiler/semantic/thread_locals.iyi 34
 # t17 batch: 1244 of 1296 nodes with the lowering's impossible-cast table; dropping SemanticProgram#impossible_casts (one node, matched) = 1243 of 1295, measured
 src/compiler/semantic/top_level.iyi 2143
 # file shrank: the file holds 32 nodes and every one matches; this row was 33 while the file held more
-src/compiler/semantic/type_node_host.iyi 33
+src/compiler/semantic/type_node_host.iyi 34
 # file shrank: the file holds 48 nodes and every one matches; this row was 49 while the file held more
 src/compiler/semantic/type_nodes.iyi 63
 src/compiler/semantic/typed.iyi 198
 # file shrank: the file holds 79 nodes and every one matches; this row was 81 while the file held more
 src/compiler/semantic/unsafe_check.iyi 195
-src/compiler/semantic/written_names.iyi 57
+src/compiler/semantic/written_names.iyi 60
 src/compiler/stage1.iyi 24
 # file shrank: the file holds 1441 nodes and every one matches; this row was 1442 while the file held more
-src/compiler/syntax/ast.iyi 1452
+src/compiler/syntax/ast.iyi 1453
 # file shrank: the file holds 307 nodes and every one matches; this row was 314 while the file held more
 src/compiler/syntax/lexer.iyi 331
 # file shrank: the file holds 520 nodes and every one matches; this row was 537 while the file held more
@@ -673,12 +673,12 @@ src/std/process.iyi 111
 src/std/property.iyi 44
 src/std/qpack.iyi 149
 src/std/quic.iyi 107
-src/std/quic_core.iyi 266
-src/std/quic_endpoint.iyi 154
+src/std/quic_core.iyi 289
+src/std/quic_endpoint.iyi 156
 src/std/quic_packet.iyi 25
 src/std/quic_params.iyi 42
 src/std/quic_recovery.iyi 150
-src/std/quic_stream.iyi 184
+src/std/quic_stream.iyi 196
 src/std/random.iyi 83
 src/std/reference_storage.iyi 15
 src/std/regex.iyi 315
@@ -725,6 +725,6 @@ src/std/webtransport.iyi 82
 src/std/x509.iyi 326
 src/std/xml.iyi 517
 src/std/xz.iyi 246
-src/std/yaml.iyi 272
-src/std/zip.iyi 167
+src/std/yaml.iyi 279
+src/std/zip.iyi 169
 src/std/zstd.iyi 281

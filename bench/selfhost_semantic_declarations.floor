@@ -264,7 +264,7 @@ src/compiler/lsp/survey.iyi 25
 # file shrank: the file holds 20 declarations and every one agrees; this row was 21 while the file held more
 src/compiler/lsp/text.iyi 20
 src/compiler/lsp/tokens.iyi 37
-src/compiler/lsp/wide.iyi 76
+src/compiler/lsp/wide.iyi 77
 src/compiler/lsp/wire.iyi 54
 src/compiler/lsp/workspace.iyi 41
 src/compiler/macros/answers.iyi 10
@@ -277,7 +277,7 @@ src/compiler/macros/coverage.iyi 20
 src/compiler/macros/engine.iyi 59
 # t17 batch: t16-batch 127 (the same one declaration disagrees with the oracle); t17-macro-gaps +2 = 129; t17-file-names deleted the pragma text reader (emit_macro_text, read_location_pragma, hex_digit, MacroLocation) = -9: 120, measured 120 of 121
 # the count of a site's runs left the file (-2 declarations): 141 of 142; the one that differs is the bare entry's refusal
-src/compiler/macros/interpreter.iyi 182
+src/compiler/macros/interpreter.iyi 184
 # file shrank: the file holds 51 declarations and every one agrees; this row was 55 while the file held more
 src/compiler/macros/methods.iyi 58
 src/compiler/macros/nodes.iyi 22
@@ -437,7 +437,7 @@ src/compiler/semantic/default_arguments.iyi 18
 src/compiler/semantic/definition_typing.iyi 51
 src/compiler/semantic/deprecations.iyi 42
 src/compiler/semantic/error_hints.iyi 60
-src/compiler/semantic/error_report.iyi 124
+src/compiler/semantic/error_report.iyi 126
 src/compiler/semantic/error_sites.iyi 56
 src/compiler/semantic/exhaustiveness.iyi 92
 # file shrank: the file holds 40 declarations and every one agrees; this row was 41 while the file held more
@@ -455,7 +455,7 @@ src/compiler/semantic/macro_bindings.iyi 34
 # t13 batch + allocate: 812 -> 813 measured; expected 811 (master 809 + allocate 2); the extra +2 is from the batch branches' main_visitor declarations whose own floors were not raised (not attributed per branch)
 # 1410 -> 1401: what a block typed twice kept is taken back (c44c84f59b): the file went from 1428 to 1419 declarations, and 18 differ as before
 # 0.23.0-rc1: what the proof mends deleted was one matched declaration (1639 to 1638), and 18 differ as before
-src/compiler/semantic/main_visitor.iyi 1735
+src/compiler/semantic/main_visitor.iyi 1739
 # file shrank: the file holds 117 declarations and every one agrees; this row was 119 while the file held more
 src/compiler/semantic/match.iyi 117
 # file shrank: the file holds 64 declarations and every one agrees; this row was 67 while the file held more
@@ -484,12 +484,12 @@ src/compiler/semantic/thread_locals.iyi 13
 # t17 batch: 1205 measured with the lowering's impossible-cast table; dropping SemanticProgram#impossible_casts (one declaration that agreed) = 1204, measured 1204 of 1205 (the one that differs is the std Enumerable panic, as on t16-batch)
 src/compiler/semantic/top_level.iyi 1802
 # file shrank: the file holds 19 declarations and every one agrees; this row was 20 while the file held more
-src/compiler/semantic/type_node_host.iyi 20
+src/compiler/semantic/type_node_host.iyi 21
 # file shrank: the file holds 32 declarations and every one agrees; this row was 33 while the file held more
 src/compiler/semantic/type_nodes.iyi 36
 src/compiler/semantic/typed.iyi 197
 src/compiler/semantic/unsafe_check.iyi 127
-src/compiler/semantic/written_names.iyi 34
+src/compiler/semantic/written_names.iyi 38
 # file shrank: the file holds 2 declarations and every one agrees; this row was 4 while the file held more
 src/compiler/stage1.iyi 2
 src/compiler/syntax/ast.iyi 1414
@@ -680,12 +680,12 @@ src/std/process.iyi@windows 120
 src/std/property.iyi 52
 src/std/qpack.iyi 142
 src/std/quic.iyi 97
-src/std/quic_core.iyi 275
-src/std/quic_endpoint.iyi 141
+src/std/quic_core.iyi 290
+src/std/quic_endpoint.iyi 142
 src/std/quic_packet.iyi 27
 src/std/quic_params.iyi 40
 src/std/quic_recovery.iyi 148
-src/std/quic_stream.iyi 181
+src/std/quic_stream.iyi 190
 src/std/random.iyi 72
 src/std/reference_storage.iyi 13
 src/std/regex.iyi 275
@@ -734,6 +734,6 @@ src/std/webtransport.iyi 0
 src/std/x509.iyi 273
 src/std/xml.iyi 462
 src/std/xz.iyi 193
-src/std/yaml.iyi 206
-src/std/zip.iyi 144
+src/std/yaml.iyi 210
+src/std/zip.iyi 145
 src/std/zstd.iyi 238

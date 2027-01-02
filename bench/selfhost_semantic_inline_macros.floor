@@ -269,7 +269,7 @@ src/compiler/lsp/survey.iyi 18
 # file shrank: the file holds 20 declarations and every one agrees; this row was 21 while the file held more
 src/compiler/lsp/text.iyi 20
 src/compiler/lsp/tokens.iyi 31
-src/compiler/lsp/wide.iyi 57
+src/compiler/lsp/wide.iyi 58
 src/compiler/lsp/wire.iyi 52
 src/compiler/lsp/workspace.iyi 40
 src/compiler/macros/answers.iyi 10
@@ -280,7 +280,7 @@ src/compiler/macros/confinement.iyi 31
 src/compiler/macros/coverage.iyi 19
 # file shrank: the file holds 60 declarations and every one agrees; this row was 61 while the file held more
 src/compiler/macros/engine.iyi 62
-src/compiler/macros/interpreter.iyi 206
+src/compiler/macros/interpreter.iyi 208
 src/compiler/macros/interpreter.iyi@windows 207
 # file shrank: the file holds 50 declarations and every one agrees; this row was 54 while the file held more
 src/compiler/macros/methods.iyi 57
@@ -443,7 +443,7 @@ src/compiler/semantic/default_arguments.iyi 18
 src/compiler/semantic/definition_typing.iyi 40
 src/compiler/semantic/deprecations.iyi 34
 src/compiler/semantic/error_hints.iyi 58
-src/compiler/semantic/error_report.iyi 107
+src/compiler/semantic/error_report.iyi 109
 src/compiler/semantic/error_sites.iyi 53
 src/compiler/semantic/exhaustiveness.iyi 80
 src/compiler/semantic/inline_macros.iyi 78
@@ -457,7 +457,7 @@ src/compiler/semantic/local_flow.iyi 104
 src/compiler/semantic/local_table.iyi 58
 # file shrank: the file holds 33 declarations and every one agrees; this row was 34 while the file held more
 src/compiler/semantic/macro_bindings.iyi 33
-src/compiler/semantic/main_visitor.iyi 1755
+src/compiler/semantic/main_visitor.iyi 1759
 # file shrank: the file holds 119 declarations and every one agrees; this row was 121 while the file held more
 src/compiler/semantic/match.iyi 119
 # file shrank: the file holds 63 declarations and every one agrees; this row was 66 while the file held more
@@ -485,15 +485,15 @@ src/compiler/semantic/std_hints.iyi 24
 src/compiler/semantic/thread_locals.iyi 10
 src/compiler/semantic/top_level.iyi 1780
 # file shrank: the file holds 19 declarations and every one agrees; this row was 20 while the file held more
-src/compiler/semantic/type_node_host.iyi 20
+src/compiler/semantic/type_node_host.iyi 21
 # file shrank: the file holds 32 declarations and every one agrees; this row was 33 while the file held more
 src/compiler/semantic/type_nodes.iyi 36
 src/compiler/semantic/typed.iyi 197
 src/compiler/semantic/unsafe_check.iyi 96
-src/compiler/semantic/written_names.iyi 28
+src/compiler/semantic/written_names.iyi 29
 # file shrank: the file holds 2 declarations and every one agrees; this row was 4 while the file held more
 src/compiler/stage1.iyi 2
-src/compiler/syntax/ast.iyi 1765
+src/compiler/syntax/ast.iyi 1767
 # file shrank: the file holds 207 declarations and every one agrees; this row was 210 while the file held more
 src/compiler/syntax/lexer.iyi 221
 # file shrank: the file holds 450 declarations and every one agrees; this row was 470 while the file held more
@@ -692,12 +692,12 @@ src/std/process.iyi@windows 154
 src/std/property.iyi 55
 src/std/qpack.iyi 125
 src/std/quic.iyi 87
-src/std/quic_core.iyi 239
+src/std/quic_core.iyi 253
 src/std/quic_endpoint.iyi 106
 src/std/quic_packet.iyi 26
 src/std/quic_params.iyi 53
 src/std/quic_recovery.iyi 135
-src/std/quic_stream.iyi 123
+src/std/quic_stream.iyi 131
 src/std/random.iyi 67
 src/std/random.iyi@linux 69
 src/std/reference_storage.iyi 13
@@ -761,6 +761,6 @@ src/std/webtransport.iyi 83
 src/std/x509.iyi 297
 src/std/xml.iyi 433
 src/std/xz.iyi 117
-src/std/yaml.iyi 179
-src/std/zip.iyi 112
+src/std/yaml.iyi 182
+src/std/zip.iyi 113
 src/std/zstd.iyi 141
