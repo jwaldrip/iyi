@@ -80,7 +80,9 @@ class PlaceWalk
       table = tables[b].as(PlaceTable).copy
       @fn.blocks[b].insts.each { |inst| step(table, inst) }
       resumed = @fn.blocks[b].eh_succs
-      block_successors(@fn, b).each do |following|
+      successors = block_successors(@fn, b)
+      successors << b + 1 if falls_through?(b) # debug-falls-through
+      successors.each do |following|
         # The unwinder comes from the middle of the block.
         reached = resumed.includes?(following) ? nothing : table
         if known = tables[following]
@@ -92,6 +94,16 @@ class PlaceWalk
       end
     end
     tables
+  end
+
+  # Whether control may go from the end of block *b* to the next with no jump naming it: the encoders leave out a jump to
+  # where the next block begins (amd64/encode_fn.iyi), as the peephole does a loop test's.
+  private def falls_through?(b : Int32) : Bool
+    return false if b + 1 >= @fn.blocks.size
+    insts = @fn.blocks[b].insts
+    return true if insts.empty?
+    role = role_of(@fn.isa, insts[insts.size - 1])
+    role != Role::Branch && role != Role::TableBranch && role != Role::IndirectBranch && role != Role::Return && role != Role::Trap
   end
 
   def step(table : PlaceTable, inst : MInst) : Nil
