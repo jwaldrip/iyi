@@ -1,0 +1,86 @@
+# Probe, not for merging: base64 loop variants timed on Linux and Windows x86-64.
+name: x86-mb
+
+on:
+  push:
+    branches: ["probe/x86-perf-b64mb"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: x86-mb-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mb:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line ends
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+      - name: compilers and programs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          release() {
+            mkdir -p dl/$1 rel/$1
+            if [ "$RUNNER_OS" = Windows ]; then asset=iyi-${1#v}-windows-x86_64.zip; else asset=iyi-${1#v}-linux-x86_64.tar.gz; fi
+            gh release download $1 -R iyilang/iyi -p "$asset" -D dl/$1
+            case $asset in
+              *.zip) python -m zipfile -e dl/$1/$asset rel/$1 ;;
+              *) tar -xzf dl/$1/$asset -C rel/$1 ;;
+            esac
+            find "$PWD/rel/$1" -type f -path "*/bin/iyi$exe"
+          }
+          old=$(release v0.22.0)
+          seed=$(release v0.23.0-rc1)
+          [ "$RUNNER_OS" = Windows ] && seed=$(cygpath -m "$seed")
+          cd probe
+          if [ "$RUNNER_OS" = Windows ]; then make -f Makefile.win seed="$seed" < /dev/null; else make seed="$seed" < /dev/null; fi
+          tip=$PWD/.build/iyi$exe
+          cd ..
+          mkdir -p out build/tip build/v022
+          cp probe/.github/x86-mb/mb.iyi build/tip/
+          cp probe/.github/x86-mb/mb.iyi build/v022/
+          (cd build/tip && "$tip" build --release -o ../../out/tip$exe mb.iyi)
+          (cd build/v022 && "$old" build --release -o ../../out/v022$exe mb.iyi)
+      - name: measure
+        run: |
+          exe=; [ "$RUNNER_OS" = Windows ] && exe=.exe
+          for round in 1 2 3 4 5; do
+            for w in d0 d1 d2 d3 e0 e1 e2 e3; do
+              for arm in v022 tip; do
+                echo "$arm $(./out/$arm$exe $w)" >> out/times.txt
+              done
+            done
+          done
+          python - <<'PY' | tee out/table.md >> "$GITHUB_STEP_SUMMARY"
+          best = {}
+          for line in open("out/times.txt"):
+              arm, w, t, total, bad = line.split()
+              assert bad == "0"
+              best[(w, arm)] = min(float(t), best.get((w, arm), 1e9))
+          print("| variant | v022 | tip | tip/v022 lib |\n|---|---|---|---|")
+          for w in "d0 d1 d2 d3 e0 e1 e2 e3".split():
+              lib = best[(w[0] + "0", "v022")]
+              print(f"| {w} | {best[(w,'v022')]:.3f} | {best[(w,'tip')]:.3f} | {best[(w,'tip')]/lib:.3f} |")
+          PY
+          cat out/table.md
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mb-${{ matrix.os }}
+          path: out
