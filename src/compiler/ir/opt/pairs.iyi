@@ -16,7 +16,9 @@ import compiler/ir/opt/edit::{new_inst}
 #   p.vy = p.vy - dy * m     <p.vx, p.vy> = <p.vx, p.vy> - v * <m, m>
 #
 # Each lane does the operation its number did, on the same numbers, so the results are the same to the bit: nothing is
-# regrouped and nothing is fused. A lane read by an instruction that is not paired is taken out of its register again.
+# regrouped and nothing is fused. A lane of a sum or a product may take its two numbers the other way round, which
+# changes only which of two NaNs it answers with. A lane read by an instruction that is not paired is taken out of its
+# register again.
 #
 # The instructions of the block are put in an order in which each follows what it reads, and every two accesses of memory of which
 # one writes, and that may touch the same bytes, stay in the order they had. Where no such order exists, the block stays as it was.
