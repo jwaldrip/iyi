@@ -23,11 +23,11 @@ if [ -s perf.txt ]; then
   sudo sysctl -w kernel.kptr_restrict=0 >/dev/null
   while read -r row a; do
     sudo perf record -q -e cpu-clock -F 20000 -o /tmp/$a.$row.data -- bin/$a $row > /dev/null
-    sudo perf report -i /tmp/$a.$row.data --sort symbol 2>/dev/null | grep -v '^$' | head -30 > out/$a.$row.report
-    for s in $(grep -oP '^\s+\d+\.\d+%\s+\[\.\] \K.*' out/$a.$row.report | head -6 | sed 's/ /~/g'); do
-      sym=$(echo "$s" | sed 's/~/ /g')
+    sudo perf report -i /tmp/$a.$row.data --sort symbol 2>/dev/null | awk 'NF && NR<=40' > out/$a.$row.report
+    awk '$1+0 >= 3 && $2 == "[.]"' out/$a.$row.report | sed -E 's/^ *[0-9.]+% +\[\.\] //; s/( +-)* *$//' > /tmp/syms
+    while read -r sym; do
       echo "=== $sym"
       sudo perf annotate -i /tmp/$a.$row.data --stdio -M intel --symbol="$sym" 2>/dev/null
-    done > out/$a.$row.annotate
+    done < /tmp/syms > out/$a.$row.annotate || true
   done < perf.txt
 fi
