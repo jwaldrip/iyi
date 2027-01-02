@@ -120,6 +120,7 @@ src/compiler/ir/opt/layout.iyi 2
 src/compiler/ir/opt/licm.iyi 2
 src/compiler/ir/opt/mem2reg.iyi 3
 src/compiler/ir/opt/pack.iyi 4
+src/compiler/ir/opt/pairs.iyi 6
 src/compiler/ir/opt/pipeline.iyi 6
 src/compiler/ir/opt/pool.iyi 1
 src/compiler/ir/opt/prove.iyi 6
@@ -131,6 +132,7 @@ src/compiler/ir/opt/sink.iyi 4
 src/compiler/ir/opt/sroa.iyi 5
 src/compiler/ir/opt/stack_share.iyi 5
 src/compiler/ir/opt/switch.iyi 4
+src/compiler/ir/opt/tables.iyi 1
 src/compiler/ir/opt/tailrec.iyi 4
 src/compiler/ir/opt/thread.iyi 2
 src/compiler/ir/opt/unroll.iyi 2
