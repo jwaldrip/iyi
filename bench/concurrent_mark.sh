@@ -3154,6 +3154,47 @@ checked_run fourth-word-kept "" "CHECK: a cleared block has old bytes in it"
 checked_run last-link-kept "" "CHECK: a carved list leaves its page's worth"
 checked_run carved-place-off "" "CHECK: a carved chunk has another's place"
 
+# The rule itself, over core counts this machine may not have: how many
+# helpers a mark beside one program thread starts with, on Windows and off it.
+step "the helpers a mark beside one program thread starts with, by cores, platform and live set"
+if ! IYI_PATH="$REPO/src" "$IYI" build --release "$REPO/bench/fixtures/first_helpers.iyi" -o first-run > build-first.log 2>&1; then
+  fail_build build-first.log
+fi
+timeout -k 5 60 ./first-run > first.txt 2>&1
+code=$?
+if [ "$code" -ne 0 ] || ! grep -Fxq "first helpers: held" first.txt; then
+  echo "the first helpers check failed (exit $code):"; tail -3 first.txt; fail_for_status "$code" first.txt
+fi
+
+step "failure proof: Windows left on the other systems' rule is caught"
+mkdir -p first/iyi
+cp "$REPO"/src/iyi/*.iyi first/iyi/
+awk '/^        return 8_u64 if windows$/ { found++; next } { print } END { if (found != 1) exit 3 }' \
+  "$REPO/src/iyi/prelude.iyi" > first/iyi/prelude.iyi || { echo "the line this proof removes is not in the prelude any more"; exit 76; }
+if ! IYI_PATH="$WORK/first${PSEP}$REPO/src" "$IYI" build --release "$REPO/bench/fixtures/first_helpers.iyi" -o first-mutant > build-first-mutant.log 2>&1; then
+  fail_build build-first-mutant.log
+fi
+timeout -k 5 60 ./first-mutant > first-mutant.txt 2>&1
+code=$?
+if [ "$code" -ne 1 ] || ! grep -Fxq "FAIL: first helpers: 8 cores, windows true: 7 rather than 8" first-mutant.txt; then
+  echo "the first helpers check did not fire (exit $code):"; tail -3 first-mutant.txt; fail_for_status "$code" first-mutant.txt
+fi
+printf '  exits 1 at "%s"\n' "$(grep -m1 '^FAIL: first helpers:' first-mutant.txt)"
+
+step "failure proof: four cores left on eight's live step is caught"
+cp "$REPO"/src/iyi/*.iyi first/iyi/
+awk '/^        cores < 8_u64 \? 4194304_u64 : 8388608_u64$/ { found++; print "        8388608_u64"; next } { print } END { if (found != 1) exit 3 }' \
+  "$REPO/src/iyi/prelude.iyi" > first/iyi/prelude.iyi || { echo "the line this proof changes is not in the prelude any more"; exit 76; }
+if ! IYI_PATH="$WORK/first${PSEP}$REPO/src" "$IYI" build --release "$REPO/bench/fixtures/first_helpers.iyi" -o step-mutant > build-step-mutant.log 2>&1; then
+  fail_build build-step-mutant.log
+fi
+timeout -k 5 60 ./step-mutant > step-mutant.txt 2>&1
+code=$?
+if [ "$code" -ne 1 ] || ! grep -Fxq "FAIL: helpers with live: 4 cores, 6 MiB: 2 rather than 3" step-mutant.txt; then
+  echo "the live step check did not fire (exit $code):"; tail -3 step-mutant.txt; fail_for_status "$code" step-mutant.txt
+fi
+printf '  exits 1 at "%s"\n' "$(grep -m1 '^FAIL: helpers with live:' step-mutant.txt)"
+
 # Four proofs and the failed-query control follow. They exist only where the
 # wake boost in thread.iyi and the helper cap and thread counts in prelude.iyi
 # are compiled, so off Windows this exit names them rather than passing silently.
@@ -3305,47 +3346,6 @@ if [ "$code" -ne 1 ] || ! grep -Eq "^FAIL: busy pool: with [0-9]+ pool workers r
   echo "the busy pool check did not fire (exit $code):"; tail -3 pooled.txt; fail_for_status "$code" pooled.txt
 fi
 printf '  exits 1 at "%s"\n' "$(grep -m1 '^FAIL: busy pool:' pooled.txt)"
-
-# The rule itself, over core counts this machine may not have: how many
-# helpers a mark beside one program thread starts with, on Windows and off it.
-step "the helpers a mark beside one program thread starts with, by cores and platform"
-if ! IYI_PATH="$REPO/src" "$IYI" build --release "$REPO/bench/fixtures/first_helpers.iyi" -o first-run > build-first.log 2>&1; then
-  fail_build build-first.log
-fi
-timeout -k 5 60 ./first-run > first.txt 2>&1
-code=$?
-if [ "$code" -ne 0 ] || ! grep -Fxq "first helpers: held" first.txt; then
-  echo "the first helpers check failed (exit $code):"; tail -3 first.txt; fail_for_status "$code" first.txt
-fi
-
-step "failure proof: Windows left on the other systems' rule is caught"
-mkdir -p first/iyi
-cp "$REPO"/src/iyi/*.iyi first/iyi/
-awk '/^        return 8_u64 if windows$/ { found++; next } { print } END { if (found != 1) exit 3 }' \
-  "$REPO/src/iyi/prelude.iyi" > first/iyi/prelude.iyi || { echo "the line this proof removes is not in the prelude any more"; exit 76; }
-if ! IYI_PATH="$WORK/first${PSEP}$REPO/src" "$IYI" build --release "$REPO/bench/fixtures/first_helpers.iyi" -o first-mutant > build-first-mutant.log 2>&1; then
-  fail_build build-first-mutant.log
-fi
-timeout -k 5 60 ./first-mutant > first-mutant.txt 2>&1
-code=$?
-if [ "$code" -ne 1 ] || ! grep -Fxq "FAIL: first helpers: 8 cores, windows true: 7 rather than 8" first-mutant.txt; then
-  echo "the first helpers check did not fire (exit $code):"; tail -3 first-mutant.txt; fail_for_status "$code" first-mutant.txt
-fi
-printf '  exits 1 at "%s"\n' "$(grep -m1 '^FAIL: first helpers:' first-mutant.txt)"
-
-step "failure proof: four cores left on eight's live step is caught"
-cp "$REPO"/src/iyi/*.iyi first/iyi/
-awk '/^        cores < 8_u64 \? 4194304_u64 : 8388608_u64$/ { found++; print "        8388608_u64"; next } { print } END { if (found != 1) exit 3 }' \
-  "$REPO/src/iyi/prelude.iyi" > first/iyi/prelude.iyi || { echo "the line this proof changes is not in the prelude any more"; exit 76; }
-if ! IYI_PATH="$WORK/first${PSEP}$REPO/src" "$IYI" build --release "$REPO/bench/fixtures/first_helpers.iyi" -o step-mutant > build-step-mutant.log 2>&1; then
-  fail_build build-step-mutant.log
-fi
-timeout -k 5 60 ./step-mutant > step-mutant.txt 2>&1
-code=$?
-if [ "$code" -ne 1 ] || ! grep -Fxq "FAIL: helpers with live: 4 cores, 6 MiB: 2 rather than 3" step-mutant.txt; then
-  echo "the live step check did not fire (exit $code):"; tail -3 step-mutant.txt; fail_for_status "$code" step-mutant.txt
-fi
-printf '  exits 1 at "%s"\n' "$(grep -m1 '^FAIL: helpers with live:' step-mutant.txt)"
 
 echo "workdir $WORK"
 echo "concurrent mark: every step held"
