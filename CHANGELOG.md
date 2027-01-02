@@ -418,6 +418,11 @@ repaired (see Fixed).
   the release candidates, `def m(x : Nope)` in a subclass was left out of a
   call dispatched over the subclasses, and the parent's `m` answered for it. It
   is `undefined constant Nope` again, as in 0.22.0.
+- **`iyi test --chaos` no longer hangs a program in which two tasks wake each
+  other while a third waits for its turn.** Under the seeds that schedule by
+  priority, two ends of a channel or two `wait_for`s on one `Mutex` kept every
+  task below them from ever running (0.22.0 has it too): such a program hung
+  under 2 of its first 30 seeds.
 - **A `Mutex` wait is no longer called a deadlock because the other thread
   ended.** A thread that released the lock, or changed the value, and ended
   just as the waiter asked whether it was alone made the program panic with
@@ -465,7 +470,10 @@ repaired (see Fixed).
   channel, two `wait_for`s on one `Mutex`. With one worker, which is what a
   one-core machine has, the program hung; with two, four such tasks were
   enough (0.22.0 has it too). A worker now takes from those queues every 61st
-  look as well, what came from the main thread first.
+  look as well, beginning at its own unstarted tasks, the shared queue and the
+  main thread's tasks by turns: with more tasks waking one another than a ring
+  holds (256), the shared queue is never empty either, and a task spawned then
+  never started.
 - **On Windows a `defer` that raises or exits builds** (0.22.0 has it too):
   the build ended with "Terminator found in the middle of a basic block".
 - **`exit` in a task ends no other task's group early.** While the exiting
@@ -33451,7 +33459,7 @@ the same flags.
 
 - **`samples/iyi/calc`: a language, in the language.** Three modules — a
   scanner, a parser and an evaluator — reading a program from standard input,
-  written against iyi's own 39,180-line library and nothing else. Every other
+  written against iyi's own 39,210-line library and nothing else. Every other
   sample is a page long, and a language that has only been used for pages has
   not been used.
 

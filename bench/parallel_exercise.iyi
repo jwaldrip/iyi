@@ -1749,6 +1749,68 @@
     fail("queued: a task the main thread spawned never started while worker tasks spawned at every turn") if gave_up.count > 0_i64
   end
 
+  # One of a crowd of pairs of tasks that wake each other until both late
+  # tasks have run; the pair counts its turns and gives up as `give_way` does.
+  def crowd_pair(g : IyiGroup, started : Tally, late : Tally, told : Tally, gave_up : Tally, turns : Int32) : Nil
+    there = Channel(Int32).new
+    back = Channel(Int32).new
+    g.spawn(unit: :new) do
+      started.add(1_i64)
+      turned = 0
+      while late.count < 2_i64 && turned <= turns
+        turned = turned + 1 if told.count > 0_i64
+        there.send(0)
+        back.receive
+      end
+      gave_up.add(1_i64) if turned > turns
+      there.close
+      0
+    end
+    g.spawn(unit: :new) do
+      while there.receive.is_a?(Int32)
+        back.send(0)
+      end
+      0
+    end
+  end
+
+  # More pairs than a worker's ring holds keep the shared queue from ever
+  # being empty. Once they run, a task their spawner spawns waits in its
+  # worker's queue and one the main thread spawns in the injection queue.
+  def queued_crowded(turns : Int32) : Nil
+    pairs = 1000
+    started = Tally.new
+    late = Tally.new
+    told = Tally.new
+    gave_up = Tally.new
+    group do |g|
+      g.spawn(unit: :new) do
+        group do |inner|
+          pairs.times { crowd_pair(inner, started, late, told, gave_up, turns) }
+          waiting = __iyi_monotonic_ns
+          while started.count < pairs.to_i64
+            sleep(0)
+            fail("queued: a crowd that filled the shared queue never all started") if elapsed_ms(waiting) >= 20000_i64
+          end
+          told.add(1_i64)
+          inner.spawn(unit: :new) do
+            late.add(1_i64)
+            0
+          end
+        end
+        0
+      end
+      while told.count == 0_i64
+        sleep(1)
+      end
+      g.spawn(unit: :new) do
+        late.add(1_i64)
+        0
+      end
+    end
+    fail("queued: a task spawned beside a crowd in the shared queue never started") if gave_up.count > 0_i64
+  end
+
   def queued(watch : Int32) : Nil
     turns = 2000
     watched("queued", watch) do
@@ -1756,6 +1818,7 @@
       queued_spawned(turns)
       queued_woken(turns)
       queued_outside(turns)
+      queued_crowded(turns)
       puts "queued: a worker whose ring never emptied ran what its spawner, the main thread and a wake left behind the lock"
     end
   end

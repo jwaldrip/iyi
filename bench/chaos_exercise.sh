@@ -42,8 +42,10 @@
 #      each run between each other's operations; a `Unit`'s tasks given
 #      none, left in the spawner's, never start before it parks; a point
 #      that makes a thread's fiber waits for the heap lock its own thread
-#      holds; and a point left in a build without the flag names
-#      the scheduler in its IR.
+#      holds; a running unit dropped for its streak alone leaves a third
+#      task unrun for ever beside two that wake each other, which all 30
+#      seeds run otherwise (bench/chaos_pair.iyi); and a point left in a
+#      build without the flag names the scheduler in its IR.
 set -u
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -308,6 +310,15 @@ echo "  drawn seed $seed failed at run 1 of 200, and --chaos=$seed failed again"
 step "bench/chaos_exercise.iyi under 30 seeds, twice each"
 seeds "" shipped || exit 1
 
+step "two units that wake each other, and a third that must run, under 30 seeds"
+build pair "" "$REPO/bench/chaos_pair.iyi" -Diyi_chaos || die "chaos_pair did not build: $(tail -20 build-pair.log)"
+for seed in $(seq 1 30); do
+  IYI_CHAOS="$seed" IYI_WORKERS=1 timeout -k 5 60 "./pair$EXE" > pair.txt 2>&1
+  code=$?
+  [ "$code" -eq 0 ] && grep -qxF "the third task ran" pair.txt || die "seed $seed did not run the third task (exit $code): $(tail -5 pair.txt)"
+done
+echo "  30 seeds: the third task ran"
+
 # ── 6. Broken copies of the scheduler ─────────────────────────────────────
 # Each a copy of src/iyi with one file changed by awk, built against
 # through IYI_PATH; nothing in the tree is touched. Every check above is
@@ -407,6 +418,14 @@ IYI_CHAOS=1 IYI_WORKERS=2 timeout -k 5 20 "./heap-lock-madehere$EXE" > madehere.
 code=$?
 [ "$code" -eq 124 ] || [ "$code" -eq 137 ] || die "the copy that makes a fiber at a point did not wait for its own lock (exit $code): $(tail -5 madehere.txt)"
 echo "  caught: the point waited for the lock its own thread held"
+
+step "broken copy: a running unit dropped for its streak alone"
+broken unaged chaos.iyi '/^    return false if now &- @@aged < AGE_STEPS$/ { n++; print "    return false"; next } { print } END { if (n != 1) exit 3 }' || die "unaged anchor missing or ambiguous"
+build pair-unaged "$WORK/unaged" "$REPO/bench/chaos_pair.iyi" -Diyi_chaos || die "unaged build failed: $(tail -20 build-pair-unaged.log)"
+IYI_CHAOS=14 IYI_WORKERS=1 timeout -k 5 120 "./pair-unaged$EXE" > unaged.txt 2>&1
+code=$?
+[ "$code" -eq 1 ] && grep -qxF "FAIL: the third task never ran beside a pair that wakes each other" unaged.txt || die "unaged seed 14 did not exit 1 at its verdict (exit $code): $(tail -5 unaged.txt)"
+echo "  caught: seed 14 never ran the third task"
 
 step "broken copy: the scheduler left in a build without the flag"
 broken pointleft prelude.iyi 'NR > 1 { if ($0 == "    require \"./chaos\"") { if (prev != "  {% if flag?(:iyi_chaos) %}") exit 3; prev = "  {% if true %}"; n++ } print prev } { prev = $0 } END { if (NR) print prev; if (n != 1) exit 3 }'
