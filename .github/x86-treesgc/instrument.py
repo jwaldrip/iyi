@@ -1,7 +1,7 @@
 import re, sys
 
 p = sys.argv[1]
-s = open(p).read()
+s = open(p, encoding="utf-8", newline="").read()
 
 
 def sub(old, new, count=1):
@@ -30,4 +30,4 @@ sub("""        flush_mutator(w)
         # The mark's age""")
 sub("          LibIyiGCTable.__iyi_marking = 1_u8\n", "          IyiStat.set(99_u64, now_ns)\n          IyiStat.bump(101_u64, helpers)\n          LibIyiGCTable.__iyi_marking = 1_u8\n")
 sub("            LibIyiGCTable.__iyi_marking = 0_u8\n", "            LibIyiGCTable.__iyi_marking = 0_u8\n            IyiStat.bump(100_u64, now_ns &- IyiStat.get(99_u64))\n")
-open(p, "w").write(s)
+open(p, "w", encoding="utf-8", newline="").write(s)
