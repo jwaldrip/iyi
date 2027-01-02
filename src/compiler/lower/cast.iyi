@@ -900,10 +900,14 @@ pub def downcast_distinct(low : Lowerer, value : Value, to_type : Type, from_typ
       return value
     end
   end
-  # A proc read as a union it is a member of: the loop around a `break` keeps the type the literal had before the local
-  # it closes over was given another one (`pr = -> { x }` then `x = 2`: Proc(Int32 | Nil) | Proc(Nil)), while every
-  # write of `pr` is of the one. The read holds the stored proc as that member.
-  if from_type.is_a?(ProcInstanceType) && to_type.is_a?(MixedUnionType) && from_type.implements?(to_type)
+  # A local read as a union the place it is kept in is a member of: a read keeps the types the local had on an earlier
+  # pass of the typing, and every write of it is of the last one (`pr = -> { x }` then `x = 2`: Proc(Int32 | Nil) |
+  # Proc(Nil); `h = g.spawn { x }` before `x` is given a wider type: IyiTask(A) | IyiTask(B)). The read holds the stored
+  # value as that member: the same pointer under a union of references, and the member of a mixed one.
+  if (to_type.is_a?(ReferenceUnionType) || to_type.is_a?(NilableReferenceUnionType)) && TypeQueries.reference_like?(from_type) && from_type.implements?(to_type)
+    return value
+  end
+  if to_type.is_a?(MixedUnionType) && !from_type.is_a?(MixedUnionType) && from_type.implements?(to_type)
     return union_temp(low, to_type, from_type, value)
   end
   if from_type.is_a?(TupleInstanceType) && to_type.is_a?(TupleInstanceType)
