@@ -76,6 +76,12 @@ static long places(double x, double y) {
   return bits_of(n + o);
 }
 
+static long bound(double x, long a, long b) {
+  long s = a - b;
+  double t = x * x, u = t + x;
+  return u > -1.0 && u < 10.0 ? s + 100000 : s;
+}
+
 int main(void) {
   for (long k = 0; k < 40; k++) {
     double kf = (double)k, s = kf * 0.05, cr = s - 1.5, t = kf * 0.025,
@@ -84,6 +90,7 @@ int main(void) {
     printf("%ld\n", crowd(y, cr));
     printf("%ld\n", choose(cr, y, k, 20 - k));
     printf("%ld\n", places(y, ci));
+    printf("%ld\n", bound(s, k, 7));
   }
   return 0;
 }

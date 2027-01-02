@@ -63,8 +63,10 @@ def takes_flags?(op : XOp, inst : MInst) : Bool
   end
 end
 
+# An integer operation with an operand in memory, and the float compare with one: ucomisd, which has no result.
 def memory_writes_flags?(op : XOp, inst : MInst) : Bool
-  (op == XOp::OpMem || op == XOp::OpMemIdx || op == XOp::OpMemSym) && !inst.fp
+  return false unless op == XOp::OpMem || op == XOp::OpMemIdx || op == XOp::OpMemSym
+  !inst.fp || inst.defs.size == 0 # memory-compare-flags
 end
 
 def float_work?(op : XOp, inst : MInst) : Bool
