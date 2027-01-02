@@ -1,10 +1,33 @@
 module pets
 
-# A `pub` subclass in another module than its base: `as_written` names it.
+# A `pub` subclass in another module than its base: `as_written` names it, and of what its signatures name only what is
+# `pub` or of the base's module.
 import people::{Animal}
+
+private class Basket
+  def initialize
+  end
+end
+
+pub class Nap
+  def initialize
+  end
+
+  def basket : Basket
+    Basket.new
+  end
+end
 
 pub class Cat < Animal
   def sound : String
     "meow"
+  end
+
+  def bed : Basket
+    Basket.new
+  end
+
+  def nap : Nap
+    Nap.new
   end
 end

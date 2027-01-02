@@ -115,6 +115,37 @@ pub def argument_below(t : T.class) : Nil forall T
   {% end %}
 end
 
+# What a listed type's signatures name is listed below the class too.
+pub def signature_below(t : T.class) : Nil forall T
+  {% begin %}
+    {% for one in T.subclasses %}
+      {% for m in one.methods %}
+        {% if m.name == "bed" %}
+          puts Tag({{ one.as_written(m.return_type) }}).new.told
+        {% end %}
+      {% end %}
+    {% end %}
+  {% end %}
+end
+
+# So is what those name, through `resolve`.
+pub def resolved_below(t : T.class) : Nil forall T
+  {% begin %}
+    {% for one in T.subclasses %}
+      {% for m in one.methods %}
+        {% if m.name == "nap" %}
+          {% k = one.as_written(m.return_type).resolve %}
+          {% for n in k.methods %}
+            {% if n.name == "basket" %}
+              puts Tag({{ k.as_written(n.return_type) }}).new.told
+            {% end %}
+          {% end %}
+        {% end %}
+      {% end %}
+    {% end %}
+  {% end %}
+end
+
 # Each of these names a type the program did not give it, and so no name of what that type's file wrote.
 pub def named(obj : T) : Nil forall T
   {% begin %}

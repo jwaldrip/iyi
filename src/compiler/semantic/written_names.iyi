@@ -15,8 +15,12 @@ import compiler/types/to_restriction::{TypeToRestriction}
 pub class WrittenNames < SourceTransformer
   getter failure : String? = nil
   @holder : ModuleType
+  # The type *@type* is listed below (TypeNode#below), and its key: what is read from *@type* is then written only where
+  # *@base* may name it, as *@type* itself is.
+  @base : Type?
+  @below : UInt64
 
-  def initialize(@program : SemanticProgram, @type : Type, @holder : ModuleType)
+  def initialize(@program : SemanticProgram, @type : Type, @holder : ModuleType, @base : Type?, @below : UInt64)
   end
 
   def self.read(key : UInt64, below : UInt64, node : ASTNode) : ASTNode | String
@@ -24,33 +28,48 @@ pub class WrittenNames < SourceTransformer
       facts = node.facts
       relative = facts && facts.type_key != 0_u64 ? MacroTypeKeys.made_type(facts.type_key) : nil
       return "`TypeNode#as_written` takes what the program wrote or a type's own relatives (`T.ancestors`, `T.superclass`, `T.includers`, `T.subclasses`), not a type a macro has named" if relative.nil? || !node.relative
-      if node.below != 0_u64 && (hidden = hidden_below(relative, node.below))
-        return hidden
+      if node.below != 0_u64
+        base = listed_base(relative, node.below)
+        return base if base.is_a?(String)
+        if hidden = hidden_from(relative, base)
+          return hidden
+        end
       end
       made = TypeToRestriction.new(relative.program, true).convert(relative)
       return "#{relative.to_s} cannot be written out" if made.nil?
-      made.accept(NamedPaths.new(Location.new))
+      made.accept(NamedPaths.new(Location.new, node.below))
       return made
     end
     type = MacroTypeKeys.made_type(key)
     return "`TypeNode#as_written` cannot tell where this type is written" if type.nil?
     # A listed type that may not be named may not be asked what its own signatures name either.
-    if below != 0_u64 && (hidden = hidden_below(type, below))
-      return hidden
+    base = nil.as(Type?)
+    if below != 0_u64
+      found = listed_base(type, below)
+      return found if found.is_a?(String)
+      if hidden = hidden_from(type, found)
+        return hidden
+      end
+      base = found
     end
     holder = type.is_a?(ModuleType) ? type : type.generic_base
     return "#{type.to_s} is written nowhere" unless holder.is_a?(ModuleType)
-    names = new(type.program, type, holder)
+    names = new(type.program, type, holder, base, below)
     made = node.clone.transform(names)
     names.failure || made
   end
 
-  # Why *type*, listed as below the type whose key is *below*, cannot be named, or nil. A library that lists the subclasses
-  # of a class it names would otherwise write every private one: it names those that are `pub` or of that class's module.
-  private def self.hidden_below(type : Type, below : UInt64) : String?
+  # The declaration of the type whose key is *below*, which *type* is listed below, or why it cannot be told.
+  private def self.listed_base(type : Type, below : UInt64) : Type | String
     base = MacroTypeKeys.made_type(below)
     return "`TypeNode#as_written` cannot tell where #{type.to_s} is declared" if base.nil?
-    hidden = hidden_part(type, declared(base))
+    declared(base)
+  end
+
+  # Why *type*, met below *base*, cannot be named, or nil. A library that lists the subclasses of a class it names would
+  # otherwise write every private one, and what their signatures name: it names what is `pub` or of that class's module.
+  def self.hidden_from(type : Type, base : Type) : String?
+    hidden = hidden_part(type, base)
     return nil if hidden.nil?
     "`#{hidden.to_s}` is not `pub` and is declared in another module than #{base.to_s}: make it `pub` for `as_written` to name it"
   end
@@ -158,10 +177,14 @@ pub class WrittenNames < SourceTransformer
       return refuse(node, wall)
     end
     return refuse(node, "`#{node.to_s}` is a type parameter of #{@type.to_s}, which is no instance") if found.is_a?(TypeParameterType)
+    if (base = @base) && (hidden = WrittenNames.hidden_from(found, base))
+      return refuse(node, hidden)
+    end
     node.names = found.full_name.split("::")
     node.global = true
     node.iyi_synthetic = true
     node.iyi_written = true
+    node.iyi_below = @below
     node
   end
 
@@ -174,7 +197,7 @@ pub class WrittenNames < SourceTransformer
   private def named(type : Type, place : Location, node : ASTNode) : ASTNode
     made = TypeToRestriction.new(@program, true).convert(type)
     return refuse(node, "#{type.to_s} cannot be written out") if made.nil?
-    made.accept(NamedPaths.new(place))
+    made.accept(NamedPaths.new(place, @below))
     made
   end
 
@@ -230,13 +253,14 @@ end
 
 # Places a tree the compiler made, and says its paths are named.
 class NamedPaths < Visitor
-  def initialize(@place : Location)
+  def initialize(@place : Location, @below : UInt64)
   end
 
   def visit(node : Path) : Bool
     node.at(@place)
     node.iyi_synthetic = true
     node.iyi_written = true
+    node.iyi_below = @below
     false
   end
 

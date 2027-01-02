@@ -1907,6 +1907,9 @@ pub class Path < ASTNode
   # TypeNode#as_written wrote this path: `iyi_synthetic`, and a macro's `{{ }}` keeps it so (LocMark::NAMED). The other
   # paths the compiler makes synthetic lose that in a macro's text, as the program's own names do.
   property iyi_written : Bool = false
+  # For a written path read from a type listed as below another (TypeNode#below): that other's key, which what `resolve`
+  # makes of the path keeps.
+  property iyi_below : UInt64 = 0_u64
 
   def initialize(@names : Array(String) = [] of String, @global : Bool = false)
   end
@@ -1939,6 +1942,7 @@ pub class Path < ASTNode
     copy = Path.new(@names, @global)
     copy.iyi_synthetic = @iyi_synthetic
     copy.iyi_written = @iyi_written
+    copy.iyi_below = @iyi_below
     # An alias told by its name is told by it in a copy too: read as its value it has no end.
     copy.written_type = copy if @written_type
     copy

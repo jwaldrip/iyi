@@ -37,16 +37,23 @@ import std/unicode::{Unicode}
 class AnswerPaths < Visitor
   getter written : Bool = false
   getter others : Bool = false
+  # Path#iyi_below of the paths as_written wrote.
+  getter below : UInt64 = 0_u64
 
-  def self.answer?(node : ASTNode) : Bool
+  def self.of(node : ASTNode) : AnswerPaths
     paths = new
     node.accept(paths)
-    paths.written && !paths.others
+    paths
+  end
+
+  def answer? : Bool
+    @written && !@others
   end
 
   def visit(node : Path) : Bool
     if node.iyi_written
       @written = true
+      @below = node.iyi_below if node.iyi_below != 0_u64
     elsif node.location || !node.global
       @others = true
     end
@@ -1590,7 +1597,8 @@ pub class MacroInterpreter
         return NilLiteral.new if cl.name == "resolve?" && !(@path_lookup.nil? && @macro_def) && !resolves?(receiver)
         answer = receiver.is_a?(Union) ? resolved_union(receiver) : resolve_written_type(receiver)
         # The type an `as_written` answer names is one the program gave.
-        mark_given(answer, 0_u64, false) if AnswerPaths.answer?(receiver)
+        paths = AnswerPaths.of(receiver)
+        mark_given(answer, paths.below, false) if paths.answer?
         return answer
       end
       return as_written(receiver, cl) if cl.name == "as_written" && receiver.is_a?(TypeNode)
