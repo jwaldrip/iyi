@@ -1,0 +1,20 @@
+# A block in a `defer` cleanup takes a parameter with the name of a variable of the scope, and tests it. A hint is found by
+# the name, and would type the parameter's test as the variable's: the port said `o.size` is undefined for Int32, where
+# 0.22.0 builds this and prints `Nil` and `nil`. The port refuses it instead.
+def pick(s : String?, &)
+  yield s
+end
+
+def f(k : Int32) : Nil
+  o : Int32? = k
+  o = nil
+  defer begin
+    puts "x" if o
+    pick(nil) do |o|
+      v = o && o.size
+      puts typeof(v), v.inspect
+    end
+  end
+end
+
+f(3)

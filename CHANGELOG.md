@@ -1449,6 +1449,11 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
   locals of the value a class or an instance variable begins with, and for one
   set in a `typeof`.
 
+- **A `defer` may test a variable of its scope inside a block it hands to a
+  method, in the self-hosted compiler.** `o = nil; defer once { puts o if o }`
+  was refused (`variable 'o' is narrowed in a defer cleanup`), and so was a
+  `next` or a `&&` on such a variable there; 0.22.0 builds them.
+
 - **A `defer` with a variable of its own that a block or a proc in it assigns
   again builds, in the self-hosted compiler.** With a line in front of it,
   `defer begin; x = "a" if k > 0; once { x = 7 }; puts x; end` was refused
