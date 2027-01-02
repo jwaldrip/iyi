@@ -220,6 +220,9 @@ pub class ClosureFrame
   getter depth : Int32
   # For a `defer` cleanup: the names its conditions mention (NarrowScan), which it may narrow.
   property narrowed : Array(String) = [] of String
+  # Those a condition in a block of the cleanup mentions where a parameter of a block around it has the name: the filter
+  # is the parameter's, which a hint, found by the name, would type as the scope's variable.
+  property narrowed_shadowed : Array(String) = [] of String
   @bindings : Array(ClosureBinding)
   @first_index : Hash(String, Int32)
   getter errors : Array(String)
@@ -469,6 +472,7 @@ pub class ClosureFrame
     binding.cleanup_reads.each do |entry|
       frame = entry[0]
       next unless frame.narrowed.includes?(name)
+      return nil if frame.narrowed_shadowed.includes?(name)
       if key = ClosuredHints.key(frame.node, name)
         found.narrows[key] = group.as(String)
       end
@@ -1153,6 +1157,7 @@ pub class ClosureWalk < Visitor
       scan = NarrowScan.new
       proc_def.body.accept(scan)
       frame.narrowed = scan.found
+      frame.narrowed_shadowed = scan.shadowed
     end
     proc_def.args.each do |arg|
       if type = @visitor.type_of?(arg)
@@ -1305,7 +1310,19 @@ end
 # `case`): a `defer` cleanup narrows one from every value the scope assigns it (hosted filter_vars).
 class NarrowScan < Visitor
   getter found : Array(String) = [] of String
+  getter shadowed : Array(String) = [] of String
   @depth : Int32 = 0
+  # The names the parameters of the blocks around take.
+  @params : Array(String) = [] of String
+
+  def visit(node : Block) : Bool
+    mark = @params.size
+    node.args.each { |arg| @params << arg.name }
+    node.unpacked_names.each { |name| @params << name } if node.unpacks
+    node.body.accept(self)
+    @params.truncate(0, mark)
+    false
+  end
 
   def visit(node : If) : Bool
     within_condition(node.cond)
@@ -1330,6 +1347,7 @@ class NarrowScan < Visitor
     if @depth > 0 && node.is_a?(Var)
       name = node.as(Var).name
       @found << name unless @found.includes?(name)
+      @shadowed << name if @params.includes?(name) && !@shadowed.includes?(name)
     end
     true
   end

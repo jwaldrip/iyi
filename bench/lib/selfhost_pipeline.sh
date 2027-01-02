@@ -3700,6 +3700,18 @@ prove_mutation "a variable a defer cleanup narrows is given no hint for the next
   "$REPO/src/compiler/semantic/closures.iyi" \
   '        found.narrows[key] = group.as(String)' '        nil' -- \
   builds_mutation_check pipeline_closure_defer_narrow_yield "not ported: variable" || status=1
+# A block parameter of the variable's name: its test takes no hint of the variable's, so the port refuses
+# pipeline_closure_defer_narrow_shadowed_refused (0.22.0 builds it) where the hint typed the parameter's test wrongly.
+if port_refuses_fixture "$WORK/tool$EXE" pipeline_closure_defer_narrow_shadowed_refused "not ported: variable"; then
+  echo "  pipeline_closure_defer_narrow_shadowed_refused refused by native"
+else
+  echo "  FAIL: the port did not refuse pipeline_closure_defer_narrow_shadowed_refused"
+  status=1
+fi
+prove_mutation "a block parameter of a narrowed variable's name takes the variable's hint" \
+  "$REPO/src/compiler/semantic/closures.iyi" \
+  '      return nil if frame.narrowed_shadowed.includes?(name)' '      nil' -- \
+  refuses_with_mutation_check pipeline_closure_defer_narrow_shadowed_refused "not ported: variable" || status=1
 if [ "$CAN_RUN_MACHO" -eq 1 ] || [ "$CAN_RUN_ELF" -eq 1 ]; then
   if closure_run_check "$WORK/tool$EXE" pipeline_closure_defer_narrow_yield; then
     echo "  pipeline_closure_defer_narrow_yield runs as hosted's"
