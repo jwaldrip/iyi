@@ -8,6 +8,7 @@ done
 arms=$(cat arms.txt)
 rows=$(cat rows.txt)
 lscpu | grep 'Model name' | tee out/cpu
+if [ -f mb.c ]; then gcc -O1 mb.c -o bin/mb && bin/mb > out/mb.txt && cat out/mb.txt | tee -a "$GITHUB_STEP_SUMMARY"; fi
 for row in $rows; do
   for round in $(seq 1 ${ROUNDS:-7}); do
     order=$arms

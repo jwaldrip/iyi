@@ -1,6 +1,0 @@
-Fannkuchredux m022
-Fannkuchredux mnew
-Noise m022
-Noise mnew
-Mandelbrot m022
-Mandelbrot mnew
