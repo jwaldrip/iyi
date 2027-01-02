@@ -32,3 +32,10 @@ if [ -s perf.txt ]; then
     done < /tmp/syms > out/$a.$row.annotate || true
   done < perf.txt
 fi
+if [ -s callgrind.txt ]; then
+  sudo apt-get install -y -qq valgrind >/dev/null
+  while read -r row a; do
+    valgrind --tool=callgrind --dump-instr=yes --branch-sim=yes --callgrind-out-file=out/cg.$a.$row bin/$a $row > /dev/null 2>&1
+    gzip -9 out/cg.$a.$row
+  done < callgrind.txt
+fi

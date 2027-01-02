@@ -1,1 +1,1 @@
-Fannkuchredux Noise Mandelbrot
+Fannkuchredux
