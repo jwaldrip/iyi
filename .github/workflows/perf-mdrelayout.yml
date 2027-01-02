@@ -1,0 +1,46 @@
+# Probe, not for merging: kilim's Markdown relayout, 0.22.0 against the arms
+# of .github/mdr/arms.txt, split by phase; perf samples on Linux.
+name: perf-mdrelayout
+
+on:
+  push:
+    branches: ["probe/perf-mdrelayout*"]
+
+permissions:
+  contents: read
+
+jobs:
+  perf:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line ends
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+      - name: Tools
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y "linux-tools-$(uname -r)" linux-tools-common || sudo apt-get install -y linux-tools-azure linux-tools-common
+          sudo sysctl kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 kernel.perf_event_max_sample_rate=100000
+      - name: Compilers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash probe/.github/mdr/build.sh
+      - name: Measure
+        run: bash probe/.github/mdr/run.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: mdr-${{ matrix.os }}
+          path: out
