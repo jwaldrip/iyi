@@ -1990,9 +1990,9 @@ prove_mutation "dead constants: what a written constant names is not, so a strin
 printf 'mutations: %s total, %s caught, %s host-limited\n' "$mutation_total" "$mutation_caught" "$mutation_limited"
 [ "$mutation_total" -eq 156 ] || fail "the mutation inventory is not 156"
 if [ "$runs" -eq 1 ]; then
-  [ "$mutation_caught" -eq 153 ] || fail "not every mutation was caught"
+  [ "$mutation_caught" -eq 156 ] || fail "not every mutation was caught"
 else
-  [ "$mutation_limited" -eq 153 ] || fail "the host-limited mutation inventory is incomplete"
+  [ "$mutation_limited" -eq 156 ] || fail "the host-limited mutation inventory is incomplete"
 fi
 
 echo
