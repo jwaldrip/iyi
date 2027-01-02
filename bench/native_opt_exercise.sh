@@ -502,6 +502,14 @@ unroll_fixture_check inline loop_site_recursive inline
 unroll_fixture_check inline wrapper inline
 # One that is the only caller of what leads back to it takes it, where it calls it on every run.
 unroll_fixture_check inline only_caller inline
+# A callee of a few call sites a little over the usual size, into a function that cannot recurse, and no recursion takes
+# that function afterwards. The second run of `inline` no longer knows it grew, so that one is compared after one run.
+fixture_check inline few_sites changed
+if ! "$DRV" run --verify-each inline "$(native_path "$FIXTURES/inline_once/few_grown.ir")" >"$WORK/once.ir" 2>"$WORK/once.err"; then
+  fail 'inline_once/few_grown failed to run or verify'; cat "$WORK/once.err" >&2
+elif ! "$DRV" print "$(native_path "$FIXTURES/inline_once/few_grown.out.ir")" | cmp -s - "$WORK/once.ir"; then
+  fail 'inline_once/few_grown differs from its golden'
+fi
 fixture_check deadfn roots changed
 fixture_check deadfn global_keep keep
 # A function named only by an expression or an array inside another constant is still named.
@@ -4095,6 +4103,21 @@ prove_mutation 'IN10: a struct handed by value takes nothing off a call outside 
   '    unless cost <= 52                                                                                                           # call-site-handed' \
   -- mutation_check IN10 inline call_site_handed inline || fail 'IN10 was not caught'
 mutation_result IN10
+prove_mutation 'IN11: a recursive function takes a callee of few call sites' src/compiler/ir/opt/inline.iyi \
+  '  return false if may_recurse?(fn, graph) || graph.recursive?(callee)                                     # few-site-stack' \
+  '  return false if graph.recursive?(callee)                                                                # few-site-stack' \
+  -- mutation_check IN11 inline few_sites inline || fail 'IN11 was not caught'
+mutation_result IN11
+prove_mutation 'IN12: a callee of any number of call sites is copied outside the budget' src/compiler/ir/opt/inline.iyi \
+  ' && graph.call_sites(callee) <= 4 # few-site-size' \
+  ' # few-site-size' \
+  -- mutation_check IN12 inline few_sites inline || fail 'IN12 was not caught'
+mutation_result IN12
+prove_mutation 'IN13: a function that took a callee of few call sites is copied into a recursion' src/compiler/ir/opt/inline.iyi \
+  '  budget.grew(fn) # few-site-grown' \
+  '  nil # few-site-grown' \
+  -- mutation_check IN13 inline few_grown inline_once || fail 'IN13 was not caught'
+mutation_result IN13
 prove_mutation 'TH15: a block inside a run is asked for the way into the run' src/compiler/ir/opt/thread.iyi \
   'inst.targets.index(n == 0 ? pred : run[n - 1])' \
   'inst.targets.index(pred)' \
