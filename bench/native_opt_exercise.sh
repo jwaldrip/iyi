@@ -1875,8 +1875,8 @@ prove_mutation 'RE9: the first of a row of structs says there is a second' src/c
   -- mutation_check RE9 reload beside || fail 'RE9 was not caught'
 mutation_result RE9
 prove_mutation 'LB10: a question asked before the copy is taken for its opposite' src/compiler/ir/opt/bounds.iyi \
-  'pair[1] ? [pair[0], total.as(Value), never]' \
-  '!pair[1] ? [pair[0], total.as(Value), never]' \
+  'made.only << {pair[0], pair[1], never}' \
+  'made.only << {pair[0], !pair[1], never}' \
   -- mutation_check LB10 bounds asked || fail 'LB10 was not caught'
 mutation_result LB10
 prove_mutation 'LB11: a question every turn asks stays in the copy' src/compiler/ir/opt/bounds.iyi \
@@ -2953,10 +2953,8 @@ prove_mutation 'CH1: a choice takes the constants the wrong way round' src/compi
   -- mutation_check CH1 ifconv choice || fail 'CH1 was not caught'
 mutation_result CH1
 prove_mutation 'CH2: the complement of a flag is the flag' src/compiler/ir/opt/ifconv.iyi \
-  '    head.insts << inverted
-    return flag_at(head, inverted, type, shift)' \
-  '    head.insts << inverted
-    return flag_at(head, cond, type, shift)' \
+  '    return flag_at(head, complement(head, cond), type, shift)' \
+  '    return flag_at(head, cond, type, shift)' \
   -- mutation_check CH2 ifconv choice || fail 'CH2 was not caught'
 mutation_result CH2
 prove_mutation 'CH3: a choice with a third way in is made on two' src/compiler/ir/opt/ifconv.iyi \
@@ -2984,6 +2982,16 @@ prove_mutation 'CH7: a known truth value is taken on the other side' src/compile
   '  if constant == known # flag-side' \
   -- mutation_check CH7 ifconv choice || fail 'CH7 was not caught'
 mutation_result CH7
+prove_mutation 'CH11: a complement is the compare itself' src/compiler/ir/opt/ifconv.iyi \
+  'other = inverse(test.aux_int)' \
+  'other = test.aux_int' \
+  -- mutation_check CH11 ifconv choice || fail 'CH11 was not caught'
+mutation_result CH11
+prove_mutation "CH12: a thread-local's address is asked again" src/compiler/ir/opt/ifconv.iyi \
+  'if other >= 0_i64 && !test.args.any? { |arg| thread_local_operand?(arg) } # complement-thread-local' \
+  'if other >= 0_i64 # complement-thread-local' \
+  -- mutation_check CH12 ifconv choice || fail 'CH12 was not caught'
+mutation_result CH12
 prove_mutation 'CH8: a choice made of a later one keeps what is gone' src/compiler/ir/opt/ifconv.iyi \
   '      head.insts.each_with_index { |inst, k| inst.args.each_index { |n| du.add(inst, n) } if k >= made } # choice-of-choice' \
   '      nil # choice-of-choice' \
@@ -3866,13 +3874,13 @@ prove_mutation 'LB1: a loop down to zero stops a turn too early or late' src/com
   -- mutation_check LB1 bounds walk || fail 'LB1 was not caught'
 mutation_result LB1
 prove_mutation 'LB2: of two limits the farther one is taken' src/compiler/ir/opt/bounds.iyi \
-  '        nearer = ahead(Op::ICmp, i1, [one, total] of Value, order) # bounds-nearest' \
-  '        nearer = ahead(Op::ICmp, i1, [total, one] of Value, order) # bounds-nearest' \
+  '      nearer = put(at, Op::ICmp, @mod.types.int1, [one, total] of Value, order) # bounds-nearest' \
+  '      nearer = put(at, Op::ICmp, @mod.types.int1, [total, one] of Value, order) # bounds-nearest' \
   -- mutation_check LB2 bounds walk || fail 'LB2 was not caught'
 mutation_result LB2
 prove_mutation 'LB3: a loop that has to run as it was runs its copy to the end' src/compiler/ir/opt/bounds.iyi \
-  '      total = ahead(Op::Select, i64, [below_zero(asked), total.as(Value), number(up ? -9223372036854775807_i64 - 1_i64 : 9223372036854775807_i64)] of Value) # bounds-none' \
-  '      total = ahead(Op::Select, i64, [below_zero(asked), total.as(Value), number(!up ? -9223372036854775807_i64 - 1_i64 : 9223372036854775807_i64)] of Value) # bounds-none' \
+  '    begins.each { |asked| made.only << {below_zero(asked), true, never} } # bounds-none' \
+  '    begins.each { |asked| made.only << {below_zero(asked), true, number(@loop.step > 0_i64 ? 9223372036854775807_i64 : -9223372036854775807_i64 - 1_i64)} } # bounds-none' \
   -- mutation_check LB3 bounds walk || fail 'LB3 was not caught'
 mutation_result LB3
 prove_mutation 'LB4: the loop behind its copy begins again' src/compiler/ir/opt/bounds.iyi \
