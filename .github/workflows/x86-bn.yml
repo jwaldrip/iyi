@@ -1,0 +1,112 @@
+# Probe, not for merging: Pidigits and RegexDna of iyi-metric built --release by
+# v0.22.0, the base and this branch, alternating runs, plus perf on Linux.
+name: x86-bignums
+
+on:
+  push:
+    branches: ["probe/x86-bignums*"]
+
+jobs:
+  rows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: ubuntu-latest, rep: 1}
+          - {os: windows-2025, rep: 1}
+          - {os: windows-2025, rep: 2}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Keep LF line ends
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: probe
+      - name: Compilers and programs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          release() {
+            if [ ! -d rel/$1 ]; then
+              if [ "$RUNNER_OS" = Windows ]; then asset=iyi-${1#v}-windows-x86_64.zip; else asset=iyi-${1#v}-linux-x86_64.tar.gz; fi
+              mkdir -p dl/$1 rel/$1
+              gh release download $1 -R iyilang/iyi -p "$asset" -D dl/$1 >&2
+              if [ "$RUNNER_OS" = Windows ]; then unzip -q dl/$1/$asset -d rel/$1; else tar -xzf dl/$1/$asset -C rel/$1; fi
+            fi
+            find "$PWD/rel/$1" -type f -path "*/bin/iyi$exe"
+          }
+          seed=$(release v0.23.0-rc1)
+          git init -q repos/iyi-metric
+          git -C repos/iyi-metric fetch -q --depth 1 https://github.com/sdogruyol/iyi-metric 2ff5438b5d8d8debec25342c4e95bb15fce23eac
+          git -C repos/iyi-metric checkout -q FETCH_HEAD
+          mkdir -p out/bin
+          while read -r name ref; do
+            case $name in ''|'#'*) continue ;; esac
+            case $ref in
+              release:*) iyi=$(release ${ref#release:}) ;;
+              *)
+                git init -q src/$name
+                git -C src/$name fetch -q --depth 1 https://github.com/jwaldrip/iyi "$ref"
+                git -C src/$name checkout -q FETCH_HEAD
+                if [ "$RUNNER_OS" = Windows ]; then
+                  (cd src/$name && make -f Makefile.win seed="$seed" < /dev/null)
+                else
+                  (cd src/$name && make seed="$seed" < /dev/null)
+                fi
+                iyi=$PWD/src/$name/.build/iyi$exe ;;
+            esac
+            mkdir -p build/$name
+            cp repos/iyi-metric/metric.iyi repos/iyi-metric/iyi.mod build/$name/
+            (cd build/$name && IYI_CACHE_DIR=$PWD/cache "$iyi" build --release -o "$GITHUB_WORKSPACE/out/bin/$name$exe" metric.iyi)
+          done < probe/.github/x86-bn/arms.txt
+      - name: Time, arms alternating
+        run: |
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          arms=$(awk '!/^#/ && NF {print $1}' probe/.github/x86-bn/arms.txt)
+          mkdir -p out/times
+          for round in $(seq 1 15); do
+            for row in Pidigits RegexDna; do
+              for arm in $arms; do
+                ./out/bin/$arm$exe $row | grep " in " >> out/times/$row.$arm
+              done
+            done
+          done
+          for row in Pidigits RegexDna; do
+            for arm in $arms; do
+              sed -E 's/.* in ([0-9.]+)s.*/\1/' out/times/$row.$arm | sort -n | awk -v n="$row $arm" '{a[NR]=$1} END{printf "%s min %s median %s n %d\n", n, a[1], a[int((NR+1)/2)], NR}'
+            done
+          done | tee out/times.txt
+      - name: Perf
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq linux-tools-common linux-tools-$(uname -r) >/dev/null 2>&1 || sudo apt-get install -y -qq linux-tools-generic >/dev/null
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 >/dev/null
+          perf=$(command -v perf)
+          $perf --version || perf=$(ls /usr/lib/linux-tools*/*/perf | tail -1)
+          mkdir -p out/perf
+          for row in Pidigits RegexDna; do
+            for arm in $(awk '!/^#/ && NF {print $1}' probe/.github/x86-bn/arms.txt); do
+              data=/tmp/$row.$arm.data
+              $perf record -q -e cpu-clock -F 20000 -o $data -- bash -c "for i in 1 2 3 4 5; do out/bin/$arm $row >/dev/null; done" >/dev/null 2>&1
+              $perf report -i $data --no-children --sort comm,dso,sym 2>/dev/null | head -80 > out/perf/$row.$arm.comm
+              $perf report -i $data --no-children --sort sym 2>/dev/null | head -60 > out/perf/$row.$arm.sym
+              $perf report -i $data --no-children --sort sym 2>/dev/null | awk '$1+0 > 2.5 && $2 == "[.]" {sub(/^ *[0-9.]+% +\[.\] /,""); print}' | while read -r sym; do
+                safe=$(printf '%s' "$sym" | tr -c 'A-Za-z0-9' _ | cut -c1-120)
+                $perf annotate -i $data --stdio -s "$sym" > out/perf/$row.$arm.$safe.annotate 2>/dev/null || true
+              done
+              echo "== $row $arm"; head -45 out/perf/$row.$arm.sym
+            done
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: bn-${{ matrix.os }}-${{ matrix.rep }}
+          path: out
