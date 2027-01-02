@@ -800,7 +800,7 @@ mutation 'isel: a remainder taken from a divide before it is its quotient' "$ISE
   'result = op == Op::SDiv || op == Op::UDiv ? parts[0] : parts[1] # quotient-or-remainder' \
   'result = !first.nil? || op == Op::SDiv || op == Op::UDiv ? parts[0] : parts[1] # quotient-or-remainder' release paired_divides
 [ "$HOST_ARCH" = arm64 ] || mutation 'isel: the upper lane of a register of two is not brought down' src/compiler/native/amd64/isel.iyi \
-  'from = packed(0x15_i64, from, from) if i.aux_int == 1_i64 # lane-upper' 'from = packed(0x15_i64, from, from) if i.aux_int == 2_i64 # lane-upper' release pairs
+  'if i.aux_int == 1_i64 # lane-upper' 'if i.aux_int == 2_i64 # lane-upper' release pairs
 
 mutation 'peephole: a loop test whose other way does not follow is left to fall through' "$PEEP" \
   'return if follows && other == after # loop-test-falls' 'return if follows # loop-test-falls' release loop_shapes
