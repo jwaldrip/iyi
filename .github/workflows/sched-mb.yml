@@ -1,0 +1,20 @@
+# Probe, not for merging: time the Mandelbrot inner loop in several instruction orders.
+name: sched-mb
+on:
+  push:
+    branches: ["probe/x86-sched-mb*"]
+concurrency:
+  group: sched-mb-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  time:
+    strategy:
+      fail-fast: false
+      matrix: {rep: [1, 2, 3, 4, 5, 6, 7, 8]}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          lscpu | grep 'Model name'
+          gcc -O1 mb.c -o mb && ./mb | awk '{if(!($1 in m)||$2<m[$1])m[$1]=$2} END{for(k in m)print "R", k, m[k]}' | sort -k3 -n
