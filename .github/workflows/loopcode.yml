@@ -1,0 +1,22 @@
+# Probe, not for merging: link prebuilt x86-64 objects, time and perf iyi-metric rows.
+name: loopcode
+on:
+  push:
+    branches: ["probe/x86-loopcode*"]
+concurrency:
+  group: loopcode-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  time:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: time
+        run: bash run.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: out
+          path: out
+          if-no-files-found: warn
