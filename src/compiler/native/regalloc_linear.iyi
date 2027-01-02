@@ -3583,10 +3583,19 @@ def falls_through?(isa : Int32, insts : Array(MInst)) : Bool
   !leaves_block?(isa, insts[insts.size - 1])
 end
 
+# The sources a register is asked to merge with in a round: every definition of it walks them, and one that a
+# jump table of thousands of ways writes would be walked for each of them.
+def sources_most : Int32
+  16
+end
+
 # The candidates register *v*, just set in *live*, is in: each whose other register is live conflicts.
-def coalesce_set_conflicts(v : Int32, live : Array(UInt64), dst_cand : Array(Int32), src_head : Array(Int32), src_next : Array(Int32), cand_dst : Array(Int32), cand_src : Array(Int32), conflict : Array(Bool)) : Nil
-  d_k = dst_cand[v]
-  conflict[d_k] = true if d_k >= 0 && bit?(live, cand_src[d_k])
+def coalesce_set_conflicts(v : Int32, live : Array(UInt64), dst_head : Array(Int32), dst_next : Array(Int32), src_head : Array(Int32), src_next : Array(Int32), cand_dst : Array(Int32), cand_src : Array(Int32), conflict : Array(Bool)) : Nil
+  d_k = dst_head[v]
+  while d_k >= 0
+    conflict[d_k] = true if bit?(live, cand_src[d_k])
+    d_k = dst_next[d_k]
+  end
   s_k = src_head[v]
   while s_k >= 0
     conflict[s_k] = true if bit?(live, cand_dst[s_k])
@@ -3595,15 +3604,18 @@ def coalesce_set_conflicts(v : Int32, live : Array(UInt64), dst_cand : Array(Int
   nil
 end
 
-# Merge non-interfering copies, of either register file, before the scan. Each register participates in at most one merge. With carry,
+# Merge non-interfering copies, of either register file, before the scan. Each register participates in at most one merge a round; one
+# written by several copies, a loop's phi from ahead of it and from its end, is asked of each source. With carry,
 # the scan that solved the rows comes back with them repaired to the rewritten function, for allocate_linear to adopt
 # instead of solving again. It is nil when nothing was solved or when the rewrite changed a block's fall-through.
 def coalesce_copies_solved(fn : MFunction, carry : Bool, solved_before : LinearScan? = nil) : Tuple(Int32, LinearScan?)
   n = fn.vreg_count
   cand_dst = [] of Int32
   cand_src = [] of Int32
-  first = int_row(n, -1)
   cand_at = [] of Int32
+  # The candidates a register is the destination of, and the source of, each as a list.
+  dst_head = int_row(n, -1)
+  dst_next = [] of Int32
   fn.blocks.each_with_index do |block, at|
     block.insts.each do |inst|
       next unless inst.size == 64 && inst.asm.nil? && register_copy?(fn.isa, inst)
@@ -3615,13 +3627,18 @@ def coalesce_copies_solved(fn : MFunction, carry : Bool, solved_before : LinearS
       # The pointer flag only matters to a floating-point register (the collector's constraint), not to a general one.
       next unless fn.vreg_classes[d] == RegClass::Gpr || fn.vreg_pointer[d] == fn.vreg_pointer[s]
       next if fn.vreg_rematerializable[d] || fn.vreg_rematerializable[s]
-      next unless first[d] < 0 || first[d] == s
-      if first[d] < 0
-        first[d] = s
-        cand_dst << d
-        cand_src << s
-        cand_at << at
+      k = dst_head[d]
+      sources = 0
+      while k >= 0 && cand_src[k] != s
+        k = dst_next[k]
+        sources = sources + 1
       end
+      next unless k < 0 && sources < sources_most # coalesce-once
+      dst_next << dst_head[d]
+      dst_head[d] = cand_dst.size
+      cand_dst << d
+      cand_src << s
+      cand_at << at
     end
   end
   kn = cand_dst.size
@@ -3639,12 +3656,10 @@ def coalesce_copies_solved(fn : MFunction, carry : Bool, solved_before : LinearS
   # one meets the other live. The sets are looked at where they change, not at every instruction for every candidate:
   # nothing clears a bit between a set and the next look, so a pair that is live together at a look became so at a
   # set (or was live-out of the block), and the candidates a register is in are found from it.
-  dst_cand = int_row(n, -1)
   src_head = int_row(n, -1)
   src_next = int_row(kn, -1)
   k = 0
   while k < kn
-    dst_cand[cand_dst[k]] = k
     src_next[k] = src_head[cand_src[k]]
     src_head[cand_src[k]] = k
     k = k + 1
@@ -3672,7 +3687,7 @@ def coalesce_copies_solved(fn : MFunction, carry : Bool, solved_before : LinearS
         while w < unwind.size
           word = unwind[w]
           while word != 0_u64
-            coalesce_set_conflicts(w * 64 + low_bit(word), live, dst_cand, src_head, src_next, cand_dst, cand_src, conflict)
+            coalesce_set_conflicts(w * 64 + low_bit(word), live, dst_head, dst_next, src_head, src_next, cand_dst, cand_src, conflict)
             word = word & (word - 1_u64)
           end
           w = w + 1
@@ -3683,7 +3698,7 @@ def coalesce_copies_solved(fn : MFunction, carry : Bool, solved_before : LinearS
         inst.uses.each do |op|
           next unless op.kind == OperandKind::Virtual
           bit_set(live, op.reg)
-          coalesce_set_conflicts(op.reg, live, dst_cand, src_head, src_next, cand_dst, cand_src, conflict)
+          coalesce_set_conflicts(op.reg, live, dst_head, dst_next, src_head, src_next, cand_dst, cand_src, conflict)
         end
       end
       # Two registers interfere where one is written while the other is live: the same value in both is no
@@ -3691,9 +3706,12 @@ def coalesce_copies_solved(fn : MFunction, carry : Bool, solved_before : LinearS
       copy = register_copy?(fn.isa, inst) && inst.uses[0].kind == OperandKind::Virtual
       inst.defs.each do |op|
         next unless op.kind == OperandKind::Virtual
-        d_k = dst_cand[op.reg]
-        own = copy && d_k >= 0 && inst.uses[0].reg == cand_src[d_k] # coalesce-own-copy
-        conflict[d_k] = true if d_k >= 0 && !own && bit?(live, cand_src[d_k])
+        d_k = dst_head[op.reg]
+        while d_k >= 0
+          own = copy && inst.uses[0].reg == cand_src[d_k] # coalesce-own-copy
+          conflict[d_k] = true if !own && bit?(live, cand_src[d_k])
+          d_k = dst_next[d_k]
+        end
         s_k = src_head[op.reg]
         while s_k >= 0
           conflict[s_k] = true if bit?(live, cand_dst[s_k])

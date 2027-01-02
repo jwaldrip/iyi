@@ -57,7 +57,7 @@ entry:
   br label %head
 head:
   %i = phi i32 [ 0, label %entry ], [ %i1, label %turn ]
-  %s = phi i64 [ %a, label %entry ], [ %s11, label %turn ]
+  %s = phi i64 [ %a, label %entry ], [ %s17, label %turn ]
   %more = icmp slt i32 %i, 30
   br i1 %more, label %turn, label %end
 turn:
@@ -73,6 +73,12 @@ turn:
   %s9 = add i64 %s8, %a
   %s10 = xor i64 %s9, %b
   %s11 = add i64 %s10, %a
+  %s12 = xor i64 %s11, %b
+  %s13 = add i64 %s12, %a
+  %s14 = xor i64 %s13, %b
+  %s15 = add i64 %s14, %a
+  %s16 = xor i64 %s15, %b
+  %s17 = add i64 %s16, %a
   %i1 = add nsw i32 %i, 1
   br label %head
 end:
@@ -118,7 +124,7 @@ entry:
   br label %head
 head:
   %i = phi i32 [ 0, label %entry ], [ %i1, label %turn ]
-  %s = phi i64 [ 0, label %entry ], [ %s11, label %turn ]
+  %s = phi i64 [ 0, label %entry ], [ %s17, label %turn ]
   %more = icmp slt i32 %i, 30
   br i1 %more, label %turn, label %end
 turn:
@@ -134,6 +140,12 @@ turn:
   %s9 = mul i64 %s8, 13
   %s10 = xor i64 %s9, 17
   %s11 = add i64 %s10, %b
+  %s12 = mul i64 %s11, 19
+  %s13 = xor i64 %s12, 21
+  %s14 = mul i64 %s13, 23
+  %s15 = xor i64 %s14, 27
+  %s16 = mul i64 %s15, 29
+  %s17 = add i64 %s16, %b
   %i1 = add nsw i32 %i, 1
   br label %head
 end:

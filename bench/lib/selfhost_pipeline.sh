@@ -7850,8 +7850,8 @@ if [ "$prelude_runs_baseline" -eq 1 ]; then
   # The id asked for a nilable generic class is its including union's (remove_indirection), numbering that
   # union before Class; asked for the generic itself, the union takes no number and Class's id is one less.
   prove_mutation "a nilable generic class's id is its generic's" "$REPO/src/compiler/lower/cast.iyi" \
-    'low.type_ids.type_id(inner) if inner.is_a?(UnionType)' \
-    'low.type_ids.type_id(rt.as(NilableType).not_nil_type) if inner.is_a?(UnionType)' \
+    'low.type_ids.type_id(inner)] = true if inner.is_a?(UnionType)' \
+    'low.type_ids.type_id(rt.as(NilableType).not_nil_type)] = true if inner.is_a?(UnionType)' \
     -- prelude_mutation pipeline_generic_match || status=1
   # `when GB`'s subject, read by `it`, is a temporary typed GB: laid out as an i1 it is no pointer.
   prove_mutation "a generic class with implementors is laid out as an i1" "$REPO/src/compiler/lower/typer.iyi" \

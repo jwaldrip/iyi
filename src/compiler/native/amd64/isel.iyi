@@ -735,7 +735,9 @@ class X64Isel
 
   # The address `off` bytes past a symbol as one `lea sym+off(%rip)`, the distance in the relocation's addend, and nil
   # where that cannot be: `v` is no symbol plus a constant, the symbol is read from the GOT or the import table or is a
-  # thread-local, its code is another image's, or the distance does not fit.
+  # thread-local, its code is another image's, or the distance leaves the symbol. The 32 bits of the displacement reach
+  # what lies in the image, a global's bytes and the end behind them or a function's first byte; an address further off
+  # is added in a register, where it need not be near the code.
   def near_address(v : Value, off : Int64) : Int32?
     if v.is_a?(Inst)
       return nil unless v.as(Inst).op == Op::ConstExpr
@@ -749,10 +751,10 @@ class X64Isel
     return nil unless fits_simm32?(off)
     sym = -1
     if v.is_a?(Function)
-      sym = symbol_index(v.as(Function).name) unless v.as(Function).declaration? # near-defined-code
+      sym = symbol_index(v.as(Function).name) unless v.as(Function).declaration? || off != 0_i64 # near-defined-code
     else
-      found = direct_global(v) # near-not-through-got
-      sym = found.as(Int32) unless found.nil?
+      found = direct_global(v)                                                                                    # near-not-through-got
+      sym = found.as(Int32) unless found.nil? || off < 0_i64 || off > @layout.alloc_size(v.as(Global).value_type) # near-in-reach
     end
     return nil if sym < 0
     d = gpr
@@ -2500,7 +2502,7 @@ class X64Isel
       return
     end
     b = first_leaf(i.args[1])
-    if op != Op::Sub && (ends_here?(i.args[0], i.args[1]) || carried_next?(i.args[0], i.args[1], i)) || (op != Op::Sub && own_load?(i.args[0]) && !own_load?(i.args[1]))
+    if op != Op::Sub && (carried_next?(i.args[0], i.args[1], i) || (ends_here?(i.args[0], i.args[1]) && !carried_through?(i.args[0], i))) || (op != Op::Sub && own_load?(i.args[0]) && !own_load?(i.args[1]))
       b = a
       a = first_leaf(i.args[1])
     end
@@ -4330,6 +4332,18 @@ class X64Isel
     return false unless second.is_a?(Inst) && second.as(Inst).op == Op::Phi
     return false if first.is_a?(Inst) && first.as(Inst).op == Op::Phi
     second.as(Inst).args.any? { |next_value| next_value == sum || (next_value.is_a?(Inst) && next_value.as(Inst).op == Op::LShr && next_value.as(Inst).args[0] == sum) } # ends-in-carried
+  end
+
+  # Whether `v` is a step of a loop's chain that ends in `sum`: what a phi that takes `sum` next came to by adding to it or
+  # mixing into it. Written over, it leaves the sum in the phi's register; kept beside the sum made of it, it holds the sum out.
+  def carried_through?(v : Value, sum : Inst, depth : Int32 = 3) : Bool
+    return false unless v.is_a?(Inst) && depth > 0
+    inst = v.as(Inst)
+    return false unless inst.op == Op::Add || inst.op == Op::Xor || inst.op == Op::Or
+    inst.args.any? do |arg|
+      next carried_through?(arg, sum, depth - 1) unless arg.is_a?(Inst) && arg.as(Inst).op == Op::Phi
+      arg.as(Inst).args.includes?(sum)
+    end
   end
 
   def single_local_use?(v : Value, block : Int32) : Bool

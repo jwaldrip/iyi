@@ -633,6 +633,7 @@ src/std/http3.iyi 157
 src/std/http3_frame.iyi 114
 src/std/http3_session.iyi 208
 src/std/http_proxy.iyi 5
+src/std/icmp.iyi 16
 src/std/idna.iyi 56
 src/std/indexable.iyi 64
 src/std/ini.iyi 12
@@ -694,6 +695,7 @@ src/std/set.iyi 20
 src/std/shared_proc.iyi 9
 src/std/shlex.iyi 19
 src/std/signal.iyi 20
+src/std/slhdsa.iyi 224
 src/std/slice.iyi 81
 # IyiIO's two Windows-only instance variables (see src/iyi/io.iyi@windows above).
 # CI's Windows host (x86-64) measures 83 of 83.

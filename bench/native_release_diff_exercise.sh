@@ -79,7 +79,7 @@ diff_programs() {
   "$PY" "$(native_path "$DIFF")" "$(native_path "$WORK/diff")" "$(native_path "$IYI")" "$(native_path "$tool")" "$(native_path "$REPO")" \
     --target "$TRIPLE" --exe "$EXE" --tiers "$tiers" --jobs 3 "${list[@]}"
 }
-ALL_PROGRAMS="array_alias caller_save gc_loop isel_edges overflow_loop panic_loop shrink_wrap memory_ops narrow_wrap rotates addr_fold store_imm coalesce_spill spill_rotate imm_add32 imm_sub32 imm_mul32 imm_add64 imm_sub64 imm_mul64 imm_uadd32 imm_usub32 imm_uadd64 imm_usub64 cold_cross gc_cold narrow_store zero_load narrow_conv globals_addend tls_fold tls_migrate pressure_frame idiom_loops idiom_overlap gc_idiom operand_forms loop_reload flag_tests address_forms carry_overflow deep_loops wide_float fma copy_runs copy_words word_forms carry_words turned_numbers masked_copies low_halves shifted_pairs raise_ways held_ahead held_kinds held_numbers held_store held_steps held_ways asm_live asm_instructions float_args loop_shapes literal_runs byte_fill limb_chains wide_shifts paired_divides pairs"
+ALL_PROGRAMS="array_alias caller_save gc_loop isel_edges overflow_loop panic_loop shrink_wrap memory_ops narrow_wrap rotates addr_fold store_imm coalesce_spill spill_rotate imm_add32 imm_sub32 imm_mul32 imm_add64 imm_sub64 imm_mul64 imm_uadd32 imm_usub32 imm_uadd64 imm_usub64 cold_cross gc_cold narrow_store zero_load narrow_conv globals_addend tls_fold tls_migrate pressure_frame idiom_loops idiom_overlap gc_idiom operand_forms loop_reload flag_tests address_forms carry_overflow deep_loops wide_float fma copy_runs copy_words word_forms carry_words turned_numbers masked_copies low_halves shifted_pairs raise_ways held_ahead held_kinds held_numbers held_store held_steps held_ways asm_live asm_instructions float_args loop_shapes literal_runs byte_fill limb_chains wide_shifts paired_divides wide_divide pairs"
 # The generated programs of inline asm, one a seed.
 ASM_SEEDS="1 2 3 4 5 6 10 12"
 case "$HOST_ARCH" in x86_64) ASM_ARCH=x86_64 ;; *) ASM_ARCH=aarch64 ;; esac
@@ -363,7 +363,7 @@ mutation 'peephole: a sum whose overflow is asked for becomes an address' "$PEEP
   ' # sum-flags-unread' release operand_forms
 mutation 'peephole: an address is read through parts that have changed' "$PEEP" \
   '      return -1 if changed || through_address(lea, lop, inst).nil? # address-parts-kept' \
-  '      return -1 if through_address(lea, lop, inst).nil? # address-parts-kept' release address_forms
+  '      return -1 if through_address(lea, lop, inst).nil? # address-parts-kept' release address_forms word_forms
 mutation 'peephole: an index scaled for one width reads another' "$PEEP" \
   '  m.scale = lea.size // 8 if indexed && user.size != lea.size # address-scale' \
   '  nil # address-scale' release address_forms
@@ -392,7 +392,7 @@ mutation 'peephole: the complement of a carry is added as the carry' "$PEEP" \
   '          m.cond = 2 # carried-bit-sense' release address_forms
 mutation 'encoder: an update in memory is always a sum' "$ENCODE" \
   'put(alu_imm_mem(inst.cond, inst.size, mem_base(reg(inst.uses[0])' \
-  'put(alu_imm_mem(0, inst.size, mem_base(reg(inst.uses[0])' release address_forms
+  'put(alu_imm_mem(0, inst.size, mem_base(reg(inst.uses[0])' release address_forms addr_fold
 NOT_WINDOWS="a Windows program reaches a thread-local through its index and %gs" mutation 'encoder: a thread-local is compared at its offset from nothing' "$ENCODE" \
   'mem_abs_sym(1, RelocKind::X86TpOff32, inst.sym, inst.imm)
         else' \
@@ -719,10 +719,10 @@ mutation 'chains: a copy of a limb stays where the limb is not made yet' "$PEEP"
   'if inst.uses.any? { |op| false }' release limb_chains
 mutation 'peephole: a flag asked again is asked the other way round' "$PEEP" \
   'insts[j].cond = insts[j].cond == 5 ? cc : cc_invert(cc) # flag-test-condition' \
-  'insts[j].cond = insts[j].cond == 4 ? cc : cc_invert(cc) # flag-test-condition' release limb_chains
+  'insts[j].cond = insts[j].cond == 4 ? cc : cc_invert(cc) # flag-test-condition' release limb_chains address_forms
 mutation 'peephole: a flag turned round is left as it was' "$PEEP" \
   'flag.cond = cc_invert(flag.cond) if op == XOp::XorImm' \
-  'nil if op == XOp::XorImm' release limb_chains
+  'nil if op == XOp::XorImm' release limb_chains carry_words
 mutation 'peephole: a product with a factor in memory is encoded as a sum' "$PEEP" \
   'digit = uop == XOp::Imul ? memory_imul : register_alu_digit(uop)' \
   'digit = uop == XOp::Imul ? 0 : register_alu_digit(uop)' release limb_chains
@@ -771,7 +771,7 @@ mutation 'rejoin: a field written since is taken to be what was read' src/compil
 # The values of a function that has more of them than registers are copied between slots and registers; a copy of a value that
 # lives on beside its source, or one changed while the other lives, keeps its own register.
 X86_PRESSURE=1 mutation 'regalloc: a copy whose destination is redefined while its source lives is merged' "$RA" \
-  'conflict[d_k] = true if d_k >= 0 && !own && bit?(live, cand_src[d_k])' \
+  'conflict[d_k] = true if !own && bit?(live, cand_src[d_k])' \
   'conflict[d_k] = true if false' default,release coalesce_spill
 X86_PRESSURE=1 mutation 'regalloc: a copy whose source is redefined while its destination lives is merged' "$RA" \
   's_k = src_head[op.reg]
@@ -801,6 +801,11 @@ mutation 'isel: the halves of a splat that counts change places' "$ISEL" \
 mutation 'isel: a remainder taken from a divide before it is its quotient' "$ISEL" \
   'result = op == Op::SDiv || op == Op::UDiv ? parts[0] : parts[1] # quotient-or-remainder' \
   'result = !first.nil? || op == Op::SDiv || op == Op::UDiv ? parts[0] : parts[1] # quotient-or-remainder' release paired_divides
+DIVIDER=src/compiler/native/rt/builtins_text.iyi
+mutation 'runtime: a digit of a 128-bit quotient is not corrected' "$DIVIDER" \
+  '%over1 = icmp ugt i64 %l1, %t1' '%over1 = icmp ugt i64 0, %t1' release wide_divide
+mutation 'runtime: the quotient of a two-word divisor is left one short' "$DIVIDER" \
+  '%q = add i128 %underw, %inc' '%q = add i128 %underw, 0' release wide_divide
 [ "$HOST_ARCH" = arm64 ] || mutation 'isel: the upper lane of a register of two is not brought down' src/compiler/native/amd64/isel.iyi \
   'if i.aux_int == 1_i64 # lane-upper' 'if i.aux_int == 2_i64 # lane-upper' release pairs
 

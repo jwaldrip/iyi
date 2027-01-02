@@ -299,7 +299,7 @@ prove_fails() { # prove_fails <label> <dir> <file> <phrase> <sed script>
 # the message read above.
 mkdir -p "$WORK/swapped/iyi"
 cp -R "$REPO/src/iyi/." "$WORK/swapped/iyi/"
-sed -e 's/^  raise("index #{index} out of range for #{size} elements", __FILE__, line)$/  raise("index #{size} out of range for #{index} elements", __FILE__, line)/' \
+sed -e 's/^  raise("index #{index} out of range for #{size} elements", line: line)$/  raise("index #{size} out of range for #{index} elements", line: line)/' \
   "$REPO/src/iyi/array.iyi" > "$WORK/swapped/iyi/array.iyi"
 printf 'module main\n\nputs ([1, 2][5]).to_s\n' > "$WORK/swapped.iyi"
 if cmp -s "$REPO/src/iyi/array.iyi" "$WORK/swapped/iyi/array.iyi"; then
@@ -360,6 +360,14 @@ fi
 prove_fails "a default is ignored" no_default hash.iyi \
   'no such key "z"' \
   's/^      if default = @default$/      if default = nil/'
+
+prove_fails "a builder's integer loses its sign" lost_sign string.iyi \
+  "builder: an integer is appended as its digits" \
+  's/^    negative = number < 0$/    negative = false/'
+
+prove_fails "a character past ASCII is appended as one byte" wide_char string.iyi \
+  "builder: a character is appended as its UTF-8 bytes" \
+  's/^    char\.ord < 0x80 ?/    char.ord < 0x100 ?/'
 
 prove_fails "the fill form fills nothing" no_fill array.iyi \
   "array: filled has the size asked" \

@@ -1,0 +1,24 @@
+; iyi-ir 1
+source_filename = "carried"
+target triple = "x86_64-unknown-linux-gnu"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+
+; %x1 is the step the loop carries on: the sum is written over it, not over %v, so that it stays in %x's register and no turn copies it.
+define external i32 @chain(i32 %n, i32 %seed) {
+entry:
+  br label %head
+head:
+  %x = phi i32 [ %seed, label %entry ], [ %x2, label %turn ]
+  %i = phi i32 [ 0, label %entry ], [ %i1, label %turn ]
+  %more = icmp slt i32 %i, %n
+  br i1 %more, label %turn, label %end
+turn:
+  %t = shl i32 %x, 7
+  %x1 = xor i32 %x, %t
+  %v = lshr i32 %x1, 5
+  %x2 = xor i32 %x1, %v
+  %i1 = add nsw i32 %i, 1
+  br label %head
+end:
+  ret i32 %x
+}

@@ -952,8 +952,13 @@ pub class CapturedTyping
   getter refused : Bool
   # As DefInstance#redo: a pass that takes the closure as it was typed makes its writes again.
   getter redo : Array(SettleRedo)
+  # The places in `typed_instances` from and before which its typing put the instances it made, and whether a recursive
+  # pass thrown away since has taken any of them out (discard_recursive_pass): the next pass types it again then.
+  getter made_from : Int32
+  getter made_to : Int32
+  property lost : Bool = false
 
-  def initialize(@names : Array(String), @entry : LocalTable, @reads : Array(Tuple(ClosuredMeta, Int32)), @generation : Int32, @refused : Bool, @redo : Array(SettleRedo), @strays : Int32)
+  def initialize(@names : Array(String), @entry : LocalTable, @reads : Array(Tuple(ClosuredMeta, Int32)), @generation : Int32, @refused : Bool, @redo : Array(SettleRedo), @strays : Int32, @made_from : Int32, @made_to : Int32)
   end
 end
 
@@ -9466,16 +9471,27 @@ pub class MainVisitor < TypeNodeHost
     writes.truncate(0, kept)
     kept = instance_mark
     index = instance_mark
+    first_gone = -1
     while index < @typed_instances.size
       instance = @typed_instances[index]
       index += 1
       id = instance.definition.object_id
-      next unless stays.includes?(id) || stays.includes?(instance.within)
+      unless stays.includes?(id) || stays.includes?(instance.within)
+        first_gone = index - 1 if first_gone < 0
+        next
+      end
       stays.add(id)
       @typed_instances[kept] = instance
       kept += 1
     end
     @typed_instances.truncate(0, kept)
+    # A proc literal or a captured block is taken as it was typed while nothing it reads moves, and the calls in it then
+    # kept the instances this pass made for them and no longer has: a spawn in one went unclassified.
+    if first_gone >= 0
+      @speculation.captured.values.each do |made|
+        made.lost = true if made.made_to > first_gone && made.made_to > made.made_from
+      end
+    end
     nil
   end
 
@@ -12797,7 +12813,7 @@ pub class MainVisitor < TypeNodeHost
   # Whether the body of a proc literal or a captured block would be typed now as it was: with the same types of the locals
   # it names. Its reads count for this pass then.
   def closure_typing_holds?(made : CapturedTyping) : Bool
-    return false if made.refused
+    return false if made.refused || made.lost
     return false unless made.strays == @program.strays
     return false unless made.epoch == ClosuredHints.active.epoch
     return false if made.names.any? { |name| made.entry[name]? != @vars[name]? }
@@ -12808,7 +12824,7 @@ pub class MainVisitor < TypeNodeHost
 
   # Records the locals the closure body *body* names, as they are in *scope*, the reads typed since *read_mark*, whether
   # anything was refused since *refusal_mark* and the writes journaled from *undo_mark*.
-  def record_closure_typing(node : ASTNode, body : ASTNode, scope : LocalTable, read_mark : Int32, refusal_mark : Int32, undo_mark : Int32) : Nil
+  def record_closure_typing(node : ASTNode, body : ASTNode, scope : LocalTable, read_mark : Int32, refusal_mark : Int32, undo_mark : Int32, instance_mark : Int32) : Nil
     return unless typed_in_passes? || @speculation.const_typing > 0
     walk = BlockNames.new(self)
     body.accept(walk)
@@ -12821,7 +12837,7 @@ pub class MainVisitor < TypeNodeHost
     previous = @speculation.captured[node]?
     generation = previous ? previous.generation : 0
     reads = ClosuredHints.active.reads_since(read_mark)
-    @speculation.captured[node] = CapturedTyping.new(walk.names, entry, reads, generation, unsettled_value? || @refusals.size > refusal_mark, kept_writes(undo_mark), @program.strays)
+    @speculation.captured[node] = CapturedTyping.new(walk.names, entry, reads, generation, unsettled_value? || @refusals.size > refusal_mark, kept_writes(undo_mark), @program.strays, instance_mark, @typed_instances.size)
     nil
   end
 
@@ -14049,6 +14065,7 @@ pub class MainVisitor < TypeNodeHost
                 captured_undo = @settle_undo.size
                 captured_refusals = @refusals.size
                 captured_blanks = @speculation.blanks
+                captured_instances = @typed_instances.size
                 closured_params(literal_def, literal_def.args)
                 accept_settled_body(block_body)
                 @late_mark = late_mark
@@ -14087,7 +14104,7 @@ pub class MainVisitor < TypeNodeHost
                 @handler_writes = saved_proc_handler_writes
                 @vars = saved_vars
                 @untyped_locals = saved_untyped
-                record_closure_typing(blk, block_body, saved_vars, captured_read_mark, captured_refusals, captured_undo)
+                record_closure_typing(blk, block_body, saved_vars, captured_read_mark, captured_refusals, captured_undo, captured_instances)
                 @current_type = saved_type
                 @program.current_imports = saved_imports
                 @program.current_import_defs = saved_import_defs
@@ -19738,6 +19755,7 @@ pub class MainVisitor < TypeNodeHost
     undo_mark = @settle_undo.size
     read_mark = ClosuredHints.active.read_log.size
     refusal_mark = @refusals.size
+    instance_mark = @typed_instances.size
     def_node = node.def
     ClosuredHints.note_closure(@current_def)
     fun_vars = @vars.written
@@ -19837,7 +19855,7 @@ pub class MainVisitor < TypeNodeHost
     if final = ret
       set_type(def_node, final)
       set_type(node, TypeQueries.proc_of(@program, arg_types, final))
-      record_closure_typing(node, body, @vars, read_mark, refusal_mark, undo_mark)
+      record_closure_typing(node, body, @vars, read_mark, refusal_mark, undo_mark, instance_mark)
     else
       return refuse(node, "the body of the Proc literal was not typed")
     end
