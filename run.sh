@@ -1,18 +1,14 @@
 set -uo pipefail
 mkdir -p out bin
-gcc -O1 h.c k.S -o bin/h || exit 1
 gunzip -k obj/*.gz
-for a in old new; do cc obj/$a.o -o bin/$a -rdynamic; done
-lscpu | grep -E 'Model name|Flags' | cut -c1-200 | tee out/cpu
-V="kllvm klflip knflip knat fnonop fnotail fnomin fguard ftune"
+for a in obj/*.o; do n=$(basename $a .o); cc $a -o bin/$n -rdynamic || exit 1; done
+lscpu | grep 'Model name' | tee out/cpu
 for round in $(seq 1 9); do
-  for v in $(echo $V | tr ' ' '\n' | shuf); do bin/h $v 1 >> out/h.txt; done
-  for a in old new; do s=$( { TIMEFORMAT=%R; time bin/$a > /dev/null; } 2>&1 ); echo "$a $s" >> out/h.txt; done
+  for a in $(ls bin | shuf); do
+    case $a in
+      m_*) bin/$a Fannkuchredux | sed -n "s/^Fannkuchredux: ok in \([0-9.]*\)s.*/$a \1/p" >> out/h.txt ;;
+      *) s=$( { TIMEFORMAT=%R; time bin/$a > /dev/null; } 2>&1 ); echo "$a $s" >> out/h.txt ;;
+    esac
+  done
 done
-python3 - <<'EOF' | tee out/summary.txt
-r={}
-for l in open('out/h.txt'):
-    p=l.split(); r.setdefault(p[0],[]).append(float(p[1]))
-base=min(r['kllvm'])
-for k,v in r.items(): print(f"{k:8} min {min(v):.4f} med {sorted(v)[len(v)//2]:.4f}  x{min(v)/base:.3f}")
-EOF
+cat out/h.txt | awk '{ if (!($1 in m) || $2 < m[$1]) m[$1]=$2 } END { for (k in m) print k, m[k] }' | sort
