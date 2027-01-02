@@ -29,7 +29,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           path: probe
-      - name: base64 gate at the fix
+      - name: plain decode variants
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -44,9 +44,15 @@ jobs:
           esac
           seed=$(find "$PWD/rel" -type f -path "*/bin/iyi$exe")
           [ "$RUNNER_OS" = Windows ] && seed=$(cygpath -m "$seed")
-          git init -q fix
-          git -C fix fetch -q --depth 1 https://github.com/$GITHUB_REPOSITORY 638d5cd6c903fe55165d5268ccde35b9a895004c
-          git -C fix checkout -q FETCH_HEAD
-          cd fix
+          cd probe
           if [ "$RUNNER_OS" = Windows ]; then make -f Makefile.win seed="$seed" < /dev/null; else make seed="$seed" < /dev/null; fi
-          IYI=$PWD/.build/iyi$exe bash bench/std_base64_exercise.sh
+          iyi=$PWD/.build/iyi$exe
+          mkdir -p ../mb && cp .github/x86-mb/mb.iyi ../mb/ && cd ../mb
+          "$iyi" build -o mb$exe mb.iyi
+          for r in 1 2 3 4 5; do for v in p0 p1 p2 p3 p4; do ./mb$exe $v >> times.txt; done; done
+          python -c "
+          best={}
+          for l in open('times.txt'):
+              w,t,_,bad=l.split(); assert bad=='0'; best[w]=min(float(t),best.get(w,1e9))
+          [print(w, '%.3f'%best[w], '%.3f'%(best[w]/best['p0'])) for w in sorted(best)]
+          " | tee -a "$GITHUB_STEP_SUMMARY"
