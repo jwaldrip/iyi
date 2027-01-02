@@ -1,0 +1,6 @@
+# bisect of the Brainfuck/Knuckeotide/Pidigits release rows
+v022 release:v0.22.0
+base 955e5f791085f6dbedef0cf7bdc9876025f71d0b
+sched 8696574c911cede50ba56427c27201c2d0e1cb15
+merged 991d982e6e948947107adeeee5d6d2bd740891d8
+rc2 bd57b164d8aa9cda2236ed2d698c04914bb09c2e
