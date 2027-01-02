@@ -390,6 +390,8 @@ repaired (see Fixed).
   make them panic** (#469 and #470, Mahir Gul).
 - **A Windows program no longer commits 16 MB for the collector's directory**
   (#466).
+- **Memory a Windows program's collector hands back is no longer charged to
+  it** (#390, @Tuntii).
 - **An array and a table let go of what was taken out of them** (#439).
 - **A macro's pattern reads a POSIX class** (`[[:alpha:]]`) as one; 0.22.0
   did not.
@@ -2711,6 +2713,15 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
   directory.** The directory is reserved, and a page of it is committed when
   an arena or a large object first lands in it: 4 KB in a small program,
   and its private bytes fall by 16 MB (#466).
+
+- **Windows: memory the collector hands back is no longer charged** (#390,
+  @Tuntii). The sweep and the idle trim decommitted a run of dead pages and
+  committed it again at once: the memory went back and the charge stayed, so
+  a program's private bytes stood at the most it had held while each arena
+  kept one object alive. A run now stays decommitted until it is used again.
+  Eight tasks that each built 60,000 strings and kept one in 2,000 end at
+  19 MB of private bytes where they held 58. A program whose survivors lie on
+  most pages gains little (the program of #390: 167 MB to 160).
 
 - **`std/zip` refuses a ZIP64 record it cannot hold, instead of panicking**
   (#469, Mahir Gul). A ZIP64 locator in an archive shorter than 76 bytes, or a
@@ -33288,7 +33299,7 @@ the same flags.
 
 - **`samples/iyi/calc`: a language, in the language.** Three modules — a
   scanner, a parser and an evaluator — reading a program from standard input,
-  written against iyi's own 39,101-line library and nothing else. Every other
+  written against iyi's own 39,135-line library and nothing else. Every other
   sample is a page long, and a language that has only been used for pages has
   not been used.
 
