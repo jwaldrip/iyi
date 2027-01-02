@@ -14,7 +14,7 @@ post-quantum signatures and key exchange, Merkle Tree Certificates,
 `std/region`, `iyi test --list` and test receipts, `iyi perf`, and large parts
 of the optimizer, the back ends and the collector. Also in this release: work by
 @Tuntii, @MrSpy00, @xRookieFight, Mahir Gul, Onurcan Genç, Caner Mastan,
-@nejdetkadir and @stevegeek.
+@nejdetkadir, @stevegeek, @hahwul and @devmdeniz.
 
 **What a user must change.** Most programs nothing: of 27 public projects that
 build with 0.22.0, 20 build as they are. `iyi check` names the lines of the
@@ -114,6 +114,8 @@ repaired (see Fixed).
 - **`iyi perf FILE`** builds a program that counts its allocations, runs it and
   reports what it cost; `--save` keeps that as a baseline, and `--compare` fails
   a change that allocates more (#445, @jwaldrip).
+- **The VS Code extension shows the iyi logo on `.iyi` files** (#480, Mehmet
+  Deniz Kumcu, @devmdeniz).
 - **`iyi lsp`** in one process: references, renames and calls through a whole
   workspace while hover and completion go on.
 - **`--debug` together with `--release`**, on three systems.
@@ -315,6 +317,13 @@ repaired (see Fixed).
   an adapter has gone, and asks them over TCP when UDP is silent.
 
 ### Fixed
+
+- **`out` is an ordinary name unless an out argument follows it on the same
+  line** (#479, Onurcan Genç, @onurcangnc). `puts out`, `puts out if true`,
+  `puts out.size` and `foo(out, 2)` took what came next for the argument and
+  were refused, mostly with a missing `end`. `out x`, `out @x`, `out _` and
+  `f(z: out x)` are out arguments as before. A name on the line after `out`,
+  or a keyword no local can be read by (`out end`), is no longer taken as one.
 
 - **std's parsers no longer panic, end the process or stall on input someone
   else wrote** (all of these 0.22.0 has too). `YAML.parse?` on `"\U94775808"`
@@ -2750,7 +2759,8 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
 
 - **Property tests: `std/property`.** `for_all "name", Gen.array(Gen.int32) do
   |xs| ... end` is a named test case run on generated values; a failing one is
-  printed with the `iyi test --seed N FILE` that reproduces it, and shrunk to
+  printed with the `iyi test --seed N FILE` that reproduces it, the
+  `--release` and `-D` of the run included (#482, @hahwul), and shrunk to
   the smallest value that still fails. Values come from a seed derived from the
   property's name, so a run repeats, on every system, and its pass can be reused
   by `--cached`. A property whose generator panics, or whose filter refuses the
