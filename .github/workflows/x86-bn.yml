@@ -12,7 +12,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025, ubuntu-latest]
-        rep: [1, 2, 3, 4]
+        rep: [1, 2, 3, 4, 5, 6]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults:
@@ -64,15 +64,25 @@ jobs:
             cp repos/iyi-metric/metric.iyi repos/iyi-metric/iyi.mod build/$name/
             (cd build/$name && IYI_CACHE_DIR=$PWD/cache "$iyi" build --release -o "$GITHUB_WORKSPACE/out/bin/$name$exe" metric.iyi)
           done < probe/.github/x86-bn/arms.txt
+          root=$PWD
+          sep=:
+          if [ "$RUNNER_OS" = Windows ]; then root=$(cygpath -m "$PWD"); sep=';'; fi
+          iyi=$root/src/new/.build/iyi$exe
+          for dir in probe/.github/x86-bn/var/*; do
+            name=$(basename $dir)
+            mkdir -p build/$name
+            cp repos/iyi-metric/metric.iyi repos/iyi-metric/iyi.mod build/$name/
+            (cd build/$name && IYI_PATH="$root/$dir$sep$root/src/new/src" IYI_CACHE_DIR=$PWD/cache "$iyi" build --release -o "$GITHUB_WORKSPACE/out/bin/$name$exe" metric.iyi)
+          done
       - name: Time, arms alternating
         run: |
           exe=
           if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
-          arms=$(awk '!/^#/ && NF {print $1}' probe/.github/x86-bn/arms.txt)
+          arms="v022 new $(ls probe/.github/x86-bn/var)"
           mkdir -p out/times
           if [ "$RUNNER_OS" = Windows ]; then echo "cpu $PROCESSOR_IDENTIFIER $(powershell -c '(Get-CimInstance Win32_Processor).Name' | tr -d '\r')"; else grep -m1 'model name' /proc/cpuinfo; fi | tee out/cpu.txt
           for round in $(seq 1 15); do
-            for row in Pidigits RegexDna; do
+            for row in RegexDna; do
               for arm in $arms; do
                 ./out/bin/$arm$exe $row > out/times/last || true
                 if ! grep -q "^$row: ok " out/times/last; then echo "$arm:"; cat out/times/last; fi
@@ -80,32 +90,11 @@ jobs:
               done
             done
           done
-          for row in Pidigits RegexDna; do
+          for row in RegexDna; do
             for arm in $arms; do
               sed -E 's/.* in ([0-9.]+)s.*/\1/' out/times/$row.$arm | sort -n | awk -v n="$row $arm" '{a[NR]=$1} END{printf "%s min %s median %s n %d\n", n, a[1], a[int((NR+1)/2)], NR}'
             done
           done | tee out/times.txt
-      - name: Perf
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq linux-tools-common linux-tools-$(uname -r) >/dev/null 2>&1 || sudo apt-get install -y -qq linux-tools-generic >/dev/null
-          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0 >/dev/null
-          perf=$(command -v perf)
-          $perf --version || perf=$(ls /usr/lib/linux-tools*/*/perf | tail -1)
-          mkdir -p out/perf
-          for row in Pidigits RegexDna; do
-            for arm in $(awk '!/^#/ && NF {print $1}' probe/.github/x86-bn/arms.txt); do
-              data=/tmp/$row.$arm.data
-              $perf record -q -e cpu-clock -F 20000 -o $data -- bash -c "for i in 1 2 3 4 5; do out/bin/$arm $row >/dev/null || true; done" >/dev/null 2>&1
-              $perf report -i $data --no-children --sort comm,dso,sym 2>/dev/null | head -80 > out/perf/$row.$arm.comm
-              $perf report -i $data --no-children --sort sym 2>/dev/null | head -60 > out/perf/$row.$arm.sym
-              $perf report -i $data --no-children --sort sym 2>/dev/null | awk '$1+0 > 2.5 && $2 == "[.]" {sub(/^ *[0-9.]+% +\[.\] /,""); print}' | while read -r sym; do
-                safe=$(printf '%s' "$sym" | tr -c 'A-Za-z0-9' _ | cut -c1-120)
-                $perf annotate -i $data --stdio -s "$sym" > out/perf/$row.$arm.$safe.annotate 2>/dev/null || true
-              done
-              echo "== $row $arm"; head -45 out/perf/$row.$arm.sym
-            done
-          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
