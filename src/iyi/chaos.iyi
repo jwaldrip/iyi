@@ -55,7 +55,9 @@
 # of two from 8 to 16,384, drawn per seed, since a run's length is not
 # known before it ends. A unit that stays highest through 1,024 steps in
 # a row - a spin waiting for a lower one - is dropped below the rest, or
-# PCT would starve the task it waits for.
+# PCT would starve the task it waits for. Units that wake each other make
+# no such row, so the running unit is also dropped every 65,536 steps and
+# picks.
 #
 # **Reproducible, and what is not.** Simulated, the schedule is a function
 # of the seed and of what the program does: no decision reads a clock, an
@@ -167,10 +169,12 @@ class IyiChaos
 
   # PCT's priorities: a unit's first is above `HIGH`; the i-th change
   # point drops the running unit to `LOW + d - i`; a unit dropped for
-  # spinning goes below that, one under the last one dropped.
+  # spinning goes below that, one under the last one dropped - and so does
+  # the one running at every `AGE_STEPS` steps and picks.
   HIGH       = 0x10000000000_u64
   LOW        =      0x100000_u64
   SPIN_STEPS =          1024_u64
+  AGE_STEPS  =         65536_u64
 
   @@mode : Int32 = 0
   @@pct : Bool = false
@@ -180,6 +184,7 @@ class IyiChaos
   @@change_one : UInt64 = 0_u64
   @@change_two : UInt64 = 0_u64
   @@changed : UInt64 = 0_u64
+  @@aged : UInt64 = 0_u64
   @@edge_mean : UInt64 = 16_u64
   @@edge_left : UInt64 = 1_u64
   @[UnsafeReach("the root unit, made in the shared heap by `start` on the main thread before the program's first line, or by the first `unit_of`; its fields are integers")]
@@ -424,7 +429,7 @@ class IyiChaos
         @@changed = @@changed &+ 1_u64
         unit.priority = LOW &+ @@depth &- @@changed
       end
-      if IyiStat.get(IyiStat::CHAOS_STREAK) >= SPIN_STEPS
+      if IyiStat.get(IyiStat::CHAOS_STREAK) >= SPIN_STEPS || aged?
         drop(unit)
         # A unit that spins waits for something: a sleeper whose time has
         # come and the poller's news join the run queue here, as an OS's
@@ -450,6 +455,16 @@ class IyiChaos
     IyiStat.set(IyiStat::CHAOS_FLOOR, IyiStat.get(IyiStat::CHAOS_FLOOR) &- 1_u64)
     unit.priority = IyiStat.get(IyiStat::CHAOS_FLOOR)
     IyiStat.set(IyiStat::CHAOS_STREAK, 0_u64)
+  end
+
+  # PCT: whether it is time to drop the running unit whatever its streak.
+  # Units that wake each other never make one - two ends of a channel, two
+  # `wait_for`s on one `Mutex` - and every unit below them waited for ever.
+  private def self.aged? : Bool
+    now = IyiStat.get(IyiStat::CHAOS_STEPS) &+ IyiStat.get(IyiStat::CHAOS_PICKS)
+    return false if now &- @@aged < AGE_STEPS
+    @@aged = now
+    true
   end
 
   # PCT: whether a unit other than *unit* waits with a higher priority.
@@ -528,11 +543,11 @@ class IyiChaos
             index = index + 1
           end
         end
-        best = 0
-        index = 1
-        while index < count
-          best = index if unit_of(candidates[index]).priority > unit_of(candidates[best]).priority
-          index = index + 1
+        best = highest(candidates, count)
+        # Units that only park, with no point between, age here.
+        if aged?
+          drop(unit_of(candidates[best]))
+          best = highest(candidates, count)
         end
         chosen = candidates[best]
       else
@@ -552,6 +567,17 @@ class IyiChaos
       IyiStat.set(IyiStat::CHAOS_STREAK, 0_u64)
     end
     chosen
+  end
+
+  # The candidate whose unit has the highest priority, of the first *count*.
+  private def self.highest(candidates : Array(IyiFiber), count : Int32) : Int32
+    best = 0
+    index = 1
+    while index < count
+      best = index if unit_of(candidates[index]).priority > unit_of(candidates[best]).priority
+      index = index + 1
+    end
+    best
   end
 
   private def self.take_out(st : IyiSchedulerState, chosen : IyiFiber) : Nil

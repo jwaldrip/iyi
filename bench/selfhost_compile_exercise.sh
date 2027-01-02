@@ -1124,6 +1124,15 @@ tuple_hierarchy_port() {
 union_class_and_chain_order_port() {
   prelude_port union_class_and_chain_order "$REPO/bench/fixtures/compile_union_class_and_chain_order" main.iyi
 }
+# A def of a module or of a parent without parameters names what is written there, not the parameter of the generic
+# that includes or inherits it.
+parent_names_lexical_port() {
+  prelude_port parent_names_lexical "$REPO/bench/fixtures/compile_parent_names_lexical" main.iyi
+}
+# A generic's body names the parameters of its superclasses and included modules, as its instance binds them.
+parent_parameters_port() {
+  prelude_port parent_parameters "$REPO/bench/fixtures/compile_parent_parameters" main.iyi
+}
 # What `typeof` names of a proc around a loop, of a narrowed value beside an instance only named, and of a cast with no type.
 typeof_rows_port() {
   prelude_port typeof_rows "$REPO/bench/fixtures/compile_typeof_rows" main.iyi
@@ -3963,6 +3972,24 @@ if prelude_shipped typeof_rows "$REPO/bench/fixtures/compile_typeof_rows" main.i
   echo "  compile_typeof_rows: identical stdout ($(tr -d '\r' < "$WORK/out_cr_typeof_rows.txt" | tr '\n' ' '))"
 else
   echo "  FAIL: compile_typeof_rows diverged: $(cat "$WORK/why" 2>/dev/null)"
+  status=1
+fi
+rm -f "$WORK/why"
+if prelude_shipped parent_names_lexical "$REPO/bench/fixtures/compile_parent_names_lexical" main.iyi \
+   && [ "$(tr -d '\r' < "$WORK/out_cr_parent_names_lexical.txt")" = "$(printf 'Main::K the class Array(Main::K) the class\nMain::K\nMain::K Class\nthe class\nInt32')" ] \
+   && parent_names_lexical_port; then
+  echo "  compile_parent_names_lexical: identical stdout ($(tr -d '\r' < "$WORK/out_cr_parent_names_lexical.txt" | tr '\n' ' '))"
+else
+  echo "  FAIL: compile_parent_names_lexical diverged: $(cat "$WORK/why" 2>/dev/null)"
+  status=1
+fi
+rm -f "$WORK/why"
+if prelude_shipped parent_parameters "$REPO/bench/fixtures/compile_parent_parameters" main.iyi \
+   && [ "$(tr -d '\r' < "$WORK/out_cr_parent_parameters.txt")" = "$(printf 'Char Class Array(Char) Char\nx\nArray(Char) 4 Char\nChar Class\nchar\nnotint Char\nother\nint\nInt64\nChar Char\nChar Class Array(Char) Char\nInt32 Bool Bool\nArray(Char) Array(Array(Char))')" ] \
+   && parent_parameters_port; then
+  echo "  compile_parent_parameters: identical stdout ($(tr -d '\r' < "$WORK/out_cr_parent_parameters.txt" | tr '\n' ' '))"
+else
+  echo "  FAIL: compile_parent_parameters diverged: $(cat "$WORK/why" 2>/dev/null)"
   status=1
 fi
 rm -f "$WORK/why"
@@ -8420,6 +8447,26 @@ mutate_compiler_source "a static array of any size is what an alias asks for" \
   $'    return nil if mine.is_a?(StaticArrayInstanceType) && other.is_a?(StaticArrayInstanceType) && mine.size_literal != other.size_literal\n' \
   '' \
   -- check_port_fn alias_array_size_port
+mutate_compiler_source "a parent's def reads the parameter of the generic that inherits it" \
+  "$REPO/src/compiler/semantic/main_visitor.iyi" \
+  '    inst = inherited_instance.nil? && !lexical_body? ? receiver_instance(@scope) : nil' \
+  '    inst = inherited_instance.nil? ? receiver_instance(@scope) : nil' \
+  -- check_port_fn parent_names_lexical_port
+mutate_compiler_source "a macro of a parent's def names the parameter of the generic that inherits it" \
+  "$REPO/src/compiler/semantic/main_visitor.iyi" \
+  '    seen_by = defining_body_instance(@scope) || (lexical_body? ? nil : @scope)' \
+  '    seen_by = defining_body_instance(@scope) || @scope' \
+  -- check_port_fn parent_names_lexical_port
+mutate_compiler_source "a superclass's parameter is the unbound one of the subclass" \
+  "$REPO/src/compiler/semantic/main_visitor.iyi" \
+  '    if t.is_a?(TypeParameterType) && !node.global && node.names.size == 1' \
+  '    if false' \
+  -- check_port_fn parent_parameters_port
+mutate_compiler_source "a macro does not see a superclass's parameter" \
+  "$REPO/src/compiler/semantic/main_visitor.iyi" \
+  '      add_parent_parameters(bindings, instance, instance.generic_type.as(Type), free, Set(String).new)' \
+  '      bindings' \
+  -- check_port_fn parent_parameters_port
 mutate_compiler_source "a union's class object is met by the classes of its members" \
   "$REPO/src/compiler/types/intersect.iyi" \
   '    if (t1.is_a?(UnionMetaclassType) && metaclass_or_class?(t2)) || (t2.is_a?(UnionMetaclassType) && metaclass_or_class?(t1))' \
@@ -10197,8 +10244,8 @@ mutate_compiler_source "an argument a macro does not write is taken for a typed 
   -- check_port_fn macro_argument_dropped_port
 mutate_compiler_source "a def of a generic module reads the parameters of its receiver" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
-  '    MacroBindings.of(defining_body_instance(@scope) || @scope, free, written)' \
-  '    MacroBindings.of(@scope, free, written)' \
+  '    seen_by = defining_body_instance(@scope) || (lexical_body? ? nil : @scope)' \
+  '    seen_by = lexical_body? ? nil : @scope' \
   -- check_port_fn macro_parameters_port
 mutate_compiler_source "a macro called in a generic type knows no parameters" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \

@@ -1,0 +1,40 @@
+# Two tasks of two units that hand the processor to each other, and a third
+# that must run for them to end: bench/chaos_exercise.sh runs it under many
+# seeds. PCT drops a unit that stays the highest through a run of steps, and
+# two units that wake each other never make such a run.
+
+module bench/chaos_pair
+
+# Exchanges the pair makes before it gives the third task up.
+PATIENCE = 400000
+
+group do |g|
+  there = Channel(Int32).new
+  back = Channel(Int32).new
+  done = Channel(Int32).new(1)
+  g.spawn(unit: :new) do
+    turns = 0
+    until done.receive_ready? || turns == PATIENCE
+      there.send(0)
+      back.receive
+      turns += 1
+    end
+    there.close
+    if turns == PATIENCE
+      print "FAIL: the third task never ran beside a pair that wakes each other\n"
+      exit(1)
+    end
+    0
+  end
+  g.spawn(unit: :new) do
+    while there.receive.is_a?(Int32)
+      back.send(0)
+    end
+    0
+  end
+  g.spawn(unit: :new) do
+    done.send(1)
+    0
+  end
+end
+print "the third task ran\n"

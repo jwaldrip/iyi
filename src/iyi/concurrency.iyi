@@ -3229,10 +3229,12 @@ class IyiScheduler
   # looks after it: a ring is never empty while its tasks wake one another
   # - two that yield, two ends of a channel, two `wait_for`s on one
   # `Mutex` - and a task that waited behind the lock never started. That
-  # look takes what came from outside the pool before this worker's own
-  # unstarted tasks, which tasks that spawn at every turn never run out of.
-  # A fiber of a unit another worker holds is left on that unit's
-  # list (`take_unit`) and the look goes on.
+  # look begins at this worker's own unstarted tasks, the shared queue and
+  # the injection queue by turns: any of the three may be never empty -
+  # tasks that spawn at every turn, more tasks waking one another than a
+  # ring holds, spilled to the shared queue - and one taken first every
+  # time starved the others. A fiber of a unit another worker holds is
+  # left on that unit's list (`take_unit`) and the look goes on.
   PREEMPTED_TURN = 61_u64
   QUEUED_TURN    = 31_u64
 
@@ -3242,7 +3244,7 @@ class IyiScheduler
       looks = st.looks &+ 1_u64
       st.looks = looks
       while true
-        fiber = looks % PREEMPTED_TURN == QUEUED_TURN ? IyiWorkers.take_queued(st, true) : nil
+        fiber = looks % PREEMPTED_TURN == QUEUED_TURN ? IyiWorkers.take_queued(st, looks.unsafe_div(PREEMPTED_TURN) % 3_u64) : nil
         fiber = dequeue(st) unless fiber.is_a?(IyiFiber)
         fiber = IyiWorkers.take_preempted unless fiber.is_a?(IyiFiber) || looks % PREEMPTED_TURN != 0_u64
         fiber = IyiWorkers.pop(st) unless fiber.is_a?(IyiFiber)
@@ -6263,23 +6265,25 @@ class IyiWorkers
   # The next fiber for worker *st* from the queues behind the lock, or
   # nil without taking it when they are all empty: its own unstarted
   # tasks, then the shared queue of started ones, then the injection
-  # queue, then another worker's unstarted task - and with
-  # *outside_first*, its own only when the two queues the whole pool
-  # shares are empty (`QUEUED_TURN`). An unstarted task is the
+  # queue, then another worker's unstarted task. *first* says which of the
+  # first three it begins at (`QUEUED_TURN`): 0 its own, 1 the shared
+  # queue, 2 the injection queue; with that one empty, the order above. An
+  # unstarted task is the
   # worker's from here (`home`), and one the pool hands out twice is the
   # one bug this cannot survive - two threads on one stack - so it ends
   # the run, saying so.
-  def self.take_queued(st : IyiSchedulerState, outside_first : Bool = false) : IyiFiber?
+  def self.take_queued(st : IyiSchedulerState, first : UInt64 = 0_u64) : IyiFiber?
     return nil if word(pointerof(@@queued)).value.get <= 0_i64
     IyiSchedLock.lock
     fiber = st.pool_head
-    if fiber.is_a?(IyiFiber) && !(outside_first && (@@shared_head.is_a?(IyiFiber) || @@inject_head.is_a?(IyiFiber)))
+    passed = (first == 1_u64 && @@shared_head.is_a?(IyiFiber)) || (first == 2_u64 && @@inject_head.is_a?(IyiFiber))
+    if fiber.is_a?(IyiFiber) && !passed
       st.pool_head = fiber.next_run
       st.pool_tail = nil if st.pool_head.is_a?(Nil)
       fiber.next_run = nil
     else
       fiber = @@shared_head
-      if fiber.is_a?(IyiFiber)
+      if fiber.is_a?(IyiFiber) && !(first == 2_u64 && @@inject_head.is_a?(IyiFiber))
         @@shared_head = fiber.next_run
         @@shared_tail = nil if @@shared_head.is_a?(Nil)
         fiber.next_run = nil

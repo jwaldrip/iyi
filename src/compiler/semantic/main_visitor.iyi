@@ -2854,6 +2854,19 @@ pub class MainVisitor < TypeNodeHost
     TypeQueries.instance_type(owner).devirtualize.as?(GenericInstanceType)
   end
 
+  # Whether the def being typed is written in a class, module or trait without parameters: its names are read there
+  # (hosted path_lookup = match.context.defining_type), so `K` of a parent's def is no parameter of the generic that
+  # inherits or includes it.
+  def lexical_body? : Bool
+    if cd = body_def
+      if defining = @program.written_owner(cd)
+        declared = TypeQueries.instance_type(defining)
+        return declared.is_a?(NonGenericClassType) || declared.is_a?(NonGenericModuleType)
+      end
+    end
+    false
+  end
+
   # The generic instance a body's written types bind in when the def's generic class is inherited: hosted reads them
   # in the match's defining type, the parent the def was found through (call.cr path_lookup), so a def of a generic
   # class typed for a receiver that inherits it reads the class's type parameters in the receiver's instance of it
@@ -7018,7 +7031,7 @@ pub class MainVisitor < TypeNodeHost
         return type_var_read(node, bound, false)
       end
     end
-    inst = inherited_instance.nil? ? receiver_instance(@scope) : nil
+    inst = inherited_instance.nil? && !lexical_body? ? receiver_instance(@scope) : nil
     if inst
       path = node
       if !path.global && path.names.size == 1
@@ -7051,6 +7064,15 @@ pub class MainVisitor < TypeNodeHost
     # Hosted main_visitor.cr:237-248 types a simple alias as its underlying type; a recursive one stays itself
     # (`[] of Rec` is `Array(Rec)`).
     t = @program.remove_alias_if_simple(t) if t.is_a?(AliasType)
+    # A parameter of a superclass or of an included module found through the generic's own (`T` in `class B(V) < A(V)`,
+    # `K` of `include M(T)`) is what this instance binds that one to (hosted path_lookup in the instance).
+    if t.is_a?(TypeParameterType) && !node.global && node.names.size == 1
+      if instance = current_module_instance(@scope) || inherited_instance || receiver_instance(@scope)
+        if solved = instance.type_vars[t.as(TypeParameterType).name]?
+          return type_var_read(node, solved, false)
+        end
+      end
+    end
     # A number a class gave its generic superclass or module (`class Row < Grid(Char, 6)`), read by the name it has there.
     return number_read(node, t) if t.is_a?(NumberValueType)
     if t.const?
@@ -7455,7 +7477,38 @@ pub class MainVisitor < TypeNodeHost
       end
     end
     # A def of a generic module, trait or superclass reads the parameters of the instance it was found in (hosted path_lookup).
-    MacroBindings.of(defining_body_instance(@scope) || @scope, free, written)
+    seen_by = defining_body_instance(@scope) || (lexical_body? ? nil : @scope)
+    bindings = MacroBindings.of(seen_by, free, written)
+    if seen_by && (instance = TypeQueries.instance_type(seen_by).devirtualize.as?(GenericInstanceType))
+      add_parent_parameters(bindings, instance, instance.generic_type.as(Type), free, Set(String).new)
+    end
+    bindings
+  end
+
+  # The parameters of superclasses and included modules the body of a generic can name (`T` in `class B(V) < A(V)`),
+  # each as this instance binds the one the name stands for; a name read as anything else in the body's type is that.
+  private def add_parent_parameters(bindings : Array(MacroFreeBinding), instance : GenericInstanceType, type : Type, free : Hash(String, Type), seen : Set(String)) : Nil
+    parents = if type.is_a?(GenericInstanceType)
+                type.as(GenericInstanceType).parents
+              elsif type.is_a?(ModuleType)
+                type.as(ModuleType).parents
+              else
+                return nil
+              end
+    parents.each do |parent|
+      if parent.is_a?(GenericInstanceType)
+        parent.as(GenericInstanceType).type_vars.each do |name, _|
+          next if seen.includes?(name) || free.has_key?(name) || instance.type_vars.has_key?(name)
+          seen.add(name)
+          found = @program.lookup_type_path?(Path.new([name]), @current_type)
+          next unless found.is_a?(TypeParameterType)
+          if solved = instance.type_vars[found.as(TypeParameterType).name]?
+            bindings << MacroBindings.binding(name, MacroBindings.named_type(solved).as(Type), false, from: instance.generic_type)
+          end
+        end
+      end
+      add_parent_parameters(bindings, instance, parent, free, seen)
+    end
   end
 
   private def defining_body_instance(owner : Type?) : Type?

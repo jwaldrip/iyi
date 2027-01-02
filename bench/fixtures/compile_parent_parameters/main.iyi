@@ -1,0 +1,92 @@
+# A generic's body names the parameters of its superclasses and included modules (`T` in `class Sub(V) < Gen(V)`,
+# `K` of `include Mix(T)`), in code and in macros, as this instance binds them.
+module main
+
+module Mix(K)
+end
+
+module Deep(Z)
+  include Mix(Z)
+
+  def deep : String
+    "#{K} #{Array(K).new.class}"
+  end
+end
+
+class Gen(T)
+  include Mix(T)
+
+  def mixed : String
+    "#{K} #{typeof(K)}"
+  end
+end
+
+class Sub(V) < Gen(V)
+  def above : String
+    "#{T} #{typeof(T)} #{Array(T).new.class} " + [1].map { |v| T.to_s }.join
+  end
+
+  def same(x : T) : T
+    x
+  end
+
+  def held : String
+    y = [] of T
+    f = -> { T.to_s }
+    "#{y.class} #{sizeof(T)} #{f.call}"
+  end
+
+  def branch : String
+    {% if T == Char %}
+      "char"
+    {% else %}
+      "other"
+    {% end %}
+  end
+
+  def bounded : String
+    {% if K < Int %}
+      "int"
+    {% else %}
+      "notint " + {{ K.name.stringify }}
+    {% end %}
+  end
+
+  def self.classed : String
+    T.to_s
+  end
+end
+
+class Leaf < Sub(Char)
+  def leaf : String
+    "#{T} #{V}"
+  end
+end
+
+class Two(P, Q)
+end
+
+class One(X) < Two(Int32, X)
+  def both : String
+    "#{P} #{Q} #{X}"
+  end
+end
+
+class Deeper(W)
+  include Deep(Array(W))
+end
+
+value = Sub(Char).new
+puts value.above
+puts value.same('x')
+puts value.held
+puts value.mixed
+puts value.branch
+puts value.bounded
+puts Sub(Int32).new.branch
+puts Sub(Int32).new.bounded
+puts Sub(Int64).classed
+puts Leaf.new.leaf
+puts Leaf.new.above
+puts One(Bool).new.both
+puts Deeper(Char).new.deep

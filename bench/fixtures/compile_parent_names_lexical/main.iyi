@@ -1,0 +1,44 @@
+# A def of a module or of a class without parameters reads a name where it is written: `K` there is the class `K`,
+# whatever the generic that includes or inherits it calls its own parameter.
+module main
+
+class K
+  def self.who : String
+    "the class"
+  end
+end
+
+module Mix
+  def mixed : String
+    "#{K} #{K.who} #{Array(K).new.class} " + [1].map { |i| K.who }.join
+  end
+
+  def macro_named : String
+    {{ K.stringify }}
+  end
+end
+
+class Base
+  def based : String
+    "#{K} #{typeof(K)}"
+  end
+
+  def self.classed : String
+    K.who
+  end
+end
+
+class Gen(K) < Base
+  include Mix
+
+  def own : String
+    "#{K}"
+  end
+end
+
+value = Gen(Int32).new
+puts value.mixed
+puts value.macro_named
+puts value.based
+puts Gen(Int32).classed
+puts value.own

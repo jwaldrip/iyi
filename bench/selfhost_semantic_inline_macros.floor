@@ -281,7 +281,7 @@ src/compiler/macros/coverage.iyi 19
 # file shrank: the file holds 60 declarations and every one agrees; this row was 61 while the file held more
 src/compiler/macros/engine.iyi 62
 src/compiler/macros/interpreter.iyi 208
-src/compiler/macros/interpreter.iyi@windows 207
+src/compiler/macros/interpreter.iyi@windows 209
 # file shrank: the file holds 50 declarations and every one agrees; this row was 54 while the file held more
 src/compiler/macros/methods.iyi 57
 src/compiler/macros/nodes.iyi 22
@@ -457,7 +457,7 @@ src/compiler/semantic/local_flow.iyi 104
 src/compiler/semantic/local_table.iyi 58
 # file shrank: the file holds 33 declarations and every one agrees; this row was 34 while the file held more
 src/compiler/semantic/macro_bindings.iyi 33
-src/compiler/semantic/main_visitor.iyi 1759
+src/compiler/semantic/main_visitor.iyi 1758
 # file shrank: the file holds 119 declarations and every one agrees; this row was 121 while the file held more
 src/compiler/semantic/match.iyi 119
 # file shrank: the file holds 63 declarations and every one agrees; this row was 66 while the file held more
