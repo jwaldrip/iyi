@@ -219,6 +219,11 @@ repaired (see Fixed).
   no `ud2` behind it, a write barrier's slow way is one call, and `Slice`,
   `List`, `Deque` and `Indexable` refuse an index out of line. Against 0.22.0
   iyi-metric and kilim are still 5 to 10 % larger.
+- **A value without a register costs less code.** A value read again where a
+  register is free is read from its slot once; a load of a slot a register
+  already holds is a move of that register; values whose lives interleave share
+  a slot; and the returns of an x86-64 function that end alike share one
+  epilogue.
 - **x86-64 programs are about a tenth smaller, and a little faster.** A jump
   whose target is near is written in its two-byte form. With that and a zero as
   `xor` (below), on Windows a `--release` kilim benchmark was

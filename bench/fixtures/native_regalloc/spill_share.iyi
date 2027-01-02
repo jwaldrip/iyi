@@ -74,4 +74,60 @@ def waves(amd64 : Bool, unwinds : Bool) : String
   "#{wrong} #{spilled == 0 ? "nothing spilled" : size == spilled ? "own" : size * 2 == spilled ? "shared" : "#{size} of #{spilled}"}"
 end
 
+# Two groups of values, each more than the target has registers: the second lives wholly in a stretch where the first
+# does not, between the first's last read and the numbers it is given anew. Their spilled values share slots, though the
+# first group's range, first to last, covers the second's.
+def holes(amd64 : Bool) : String
+  fn = MFunction.new("holes")
+  if amd64
+    fn.isa = isa_amd64
+    fn.regs = x86_64_target(false).regs
+  end
+  block = MBlock.new(0, "entry")
+  fn.blocks << block
+  movimm = amd64 ? XOp::MovImm.value.to_i32 : MOp::MovImm.value.to_i32
+  cmpimm = amd64 ? XOp::CmpImm.value.to_i32 : MOp::CmpImm.value.to_i32
+  regs = regs_of(fn)
+  count = regs.callee_gprs.to_a.size + regs.caller_gprs.to_a.size + 12
+  first = [] of Int32
+  second = [] of Int32
+  count.times { first << fn.new_vreg(RegClass::Gpr) }
+  count.times { second << fn.new_vreg(RegClass::Gpr) }
+  [first, second, first].each do |group|
+    group.each do |v|
+      2.times do
+        m = MInst.new(movimm)
+        m.imm = v.to_i64
+        m.defs << Operand.new(OperandKind::Virtual, v)
+        block.insts << m
+      end
+    end
+    group.each do |v|
+      m = MInst.new(cmpimm)
+      m.imm = v.to_i64
+      m.uses << Operand.new(OperandKind::Virtual, v)
+      block.insts << m
+    end
+  end
+  allocate_linear(fn)
+  registers = Array(Int64).new(64, -1_i64)
+  slots = Array(Int64).new(fn.frame.slots.size + 1, -1_i64)
+  wrong = 0
+  block.insts.each do |inst|
+    if is_role?(fn.isa, inst, Role::SlotStore)
+      slots[inst.uses[1].reg] = registers[inst.uses[0].reg]
+    elsif is_role?(fn.isa, inst, Role::SlotLoad)
+      registers[inst.defs[0].reg] = slots[inst.uses[0].reg]
+    elsif inst.opcode == movimm
+      registers[inst.defs[0].reg] = inst.imm
+    elsif inst.opcode == cmpimm
+      wrong = wrong + 1 if registers[inst.uses[0].reg] != inst.imm
+    end
+  end
+  spilled = 0
+  fn.vreg_home.each { |home| spilled = spilled + 1 if home < 0 }
+  "#{wrong} #{fn.frame.slots.size < spilled ? "shared" : "own #{fn.frame.slots.size} of #{spilled}"}"
+end
+
+puts "holes aarch64 #{holes(false)} amd64 #{holes(true)}"
 puts "aarch64 #{waves(false, false)} #{waves(false, true)} amd64 #{waves(true, false)} #{waves(true, true)}"

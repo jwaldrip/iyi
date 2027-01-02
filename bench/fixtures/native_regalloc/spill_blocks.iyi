@@ -1,0 +1,173 @@
+module spill_blocks
+
+import compiler/native/mir::{MFunction, MBlock, MInst, MOp, Operand, OperandKind, RegClass, Role, RegList}
+import compiler/native/target::{isa_amd64, is_role?, regs_of}
+import compiler/native/amd64/abi::{x86_64_target}
+import compiler/native/amd64/opcodes::{XOp}
+import compiler/native/regalloc_linear::{allocate_linear}
+
+# A value left without a register while more live than the target has, and read three times once they are dead, a call
+# between the reads: a register calls keep is free there, so one load serves them all. Prints the wrong reads and the
+# loads of the slot behind the last read of the others.
+def reads(amd64 : Bool) : String
+  fn = MFunction.new("reads")
+  if amd64
+    fn.isa = isa_amd64
+    fn.regs = x86_64_target(false).regs
+  end
+  block = MBlock.new(0, "entry")
+  fn.blocks << block
+  movimm = amd64 ? XOp::MovImm.value.to_i32 : MOp::MovImm.value.to_i32
+  cmpimm = amd64 ? XOp::CmpImm.value.to_i32 : MOp::CmpImm.value.to_i32
+  regs = regs_of(fn)
+  count = regs.callee_gprs.to_a.size + regs.caller_gprs.to_a.size + 4
+  late = fn.new_vreg(RegClass::Gpr)
+  # Written twice: a value written once by a move of a constant is made again rather than read back.
+  2.times do
+    m = MInst.new(movimm)
+    m.imm = late.to_i64
+    m.defs << Operand.new(OperandKind::Virtual, late)
+    block.insts << m
+  end
+  values = [] of Int32
+  count.times { values << fn.new_vreg(RegClass::Gpr) }
+  values.each do |v|
+    2.times do
+      m = MInst.new(movimm)
+      m.imm = v.to_i64
+      m.defs << Operand.new(OperandKind::Virtual, v)
+      block.insts << m
+    end
+  end
+  4.times do
+    values.each do |v|
+      m = MInst.new(cmpimm)
+      m.imm = v.to_i64
+      m.uses << Operand.new(OperandKind::Virtual, v)
+      block.insts << m
+    end
+  end
+  others = block.insts.size
+  3.times do |k|
+    m = MInst.new(cmpimm)
+    m.imm = late.to_i64
+    m.uses << Operand.new(OperandKind::Virtual, late)
+    block.insts << m
+    # A call between the reads: what a scratch register held is gone, a register calls keep is not.
+    next if k == 2
+    call = MInst.new(amd64 ? XOp::Call.value.to_i32 : MOp::Bl.value.to_i32)
+    call.call = true
+    call.clobbers = RegList.new(regs.caller_gprs.to_a + regs.scratch_gprs.to_a)
+    block.insts << call
+  end
+  allocate_linear(fn)
+  registers = Array(Int64).new(64, -1_i64)
+  slots = Array(Int64).new(fn.frame.slots.size + 1, -1_i64)
+  wrong = 0
+  seen = 0
+  loads = 0
+  block.insts.each do |inst|
+    if is_role?(fn.isa, inst, Role::SlotStore)
+      slots[inst.uses[1].reg] = registers[inst.uses[0].reg]
+    elsif is_role?(fn.isa, inst, Role::SlotLoad)
+      registers[inst.defs[0].reg] = slots[inst.uses[0].reg]
+      loads = loads + 1 if inst.uses[0].reg == fn.vreg_slot[late] && seen >= 4 * count
+    elsif inst.opcode == movimm
+      registers[inst.defs[0].reg] = inst.imm
+    elsif inst.opcode == cmpimm
+      seen = seen + 1
+      wrong = wrong + 1 if registers[inst.uses[0].reg] != inst.imm
+    end
+  end
+  "#{wrong} #{fn.vreg_home[late] < 0 ? loads.to_s : "in a register"}"
+end
+
+# The same value read on both sides of a block's middle, where a branch leaves for the next block and the block ends by
+# jumping past it: the way by the branch has passed no load, so the next block may not rely on one behind the branch.
+# Prints the wrong reads along both ways through.
+def sides(amd64 : Bool) : String
+  fn = MFunction.new("sides")
+  if amd64
+    fn.isa = isa_amd64
+    fn.regs = x86_64_target(false).regs
+  end
+  first = MBlock.new(0, "entry")
+  second = MBlock.new(1, "after")
+  last = MBlock.new(2, "end")
+  fn.blocks << first
+  fn.blocks << second
+  fn.blocks << last
+  movimm = amd64 ? XOp::MovImm.value.to_i32 : MOp::MovImm.value.to_i32
+  cmpimm = amd64 ? XOp::CmpImm.value.to_i32 : MOp::CmpImm.value.to_i32
+  regs = regs_of(fn)
+  count = regs.callee_gprs.to_a.size + regs.caller_gprs.to_a.size + 4
+  late = fn.new_vreg(RegClass::Gpr)
+  values = [] of Int32
+  count.times { values << fn.new_vreg(RegClass::Gpr) }
+  ([late] + values).each do |v|
+    2.times do
+      m = MInst.new(movimm)
+      m.imm = v.to_i64
+      m.defs << Operand.new(OperandKind::Virtual, v)
+      first.insts << m
+    end
+  end
+  4.times do
+    values.each do |v|
+      m = MInst.new(cmpimm)
+      m.imm = v.to_i64
+      m.uses << Operand.new(OperandKind::Virtual, v)
+      first.insts << m
+    end
+  end
+  # Both scratch registers overwritten, so neither way holds the value in one.
+  away = MInst.new(amd64 ? XOp::Call.value.to_i32 : MOp::Bl.value.to_i32)
+  away.call = true
+  away.clobbers = RegList.new(regs.caller_gprs.to_a + regs.scratch_gprs.to_a)
+  first.insts << away
+  branch = MInst.new(amd64 ? XOp::Jcc.value.to_i32 : MOp::Bcond.value.to_i32)
+  branch.target = 1
+  first.insts << branch
+  [first, second, second].each do |block|
+    m = MInst.new(cmpimm)
+    m.imm = late.to_i64
+    m.uses << Operand.new(OperandKind::Virtual, late)
+    block.insts << m
+  end
+  over = MInst.new(amd64 ? XOp::Jmp.value.to_i32 : MOp::B.value.to_i32)
+  over.target = 2
+  first.insts << over
+  last.insts << MInst.new(amd64 ? XOp::Ret.value.to_i32 : MOp::Ret.value.to_i32)
+  allocate_linear(fn)
+  wrong = 0
+  [false, true].each do |taken|
+    registers = Array(Int64).new(64, -1_i64)
+    slots = Array(Int64).new(fn.frame.slots.size + 1, -1_i64)
+    b = 0
+    while b < 2
+      following = 2
+      fn.blocks[b].insts.each do |inst|
+        if is_role?(fn.isa, inst, Role::SlotStore)
+          slots[inst.uses[1].reg] = registers[inst.uses[0].reg]
+        elsif is_role?(fn.isa, inst, Role::SlotLoad)
+          registers[inst.defs[0].reg] = slots[inst.uses[0].reg]
+        elsif inst.opcode == movimm
+          registers[inst.defs[0].reg] = inst.imm
+        elsif inst.opcode == cmpimm
+          wrong = wrong + 1 if registers[inst.uses[0].reg] != inst.imm
+        elsif inst.call
+          inst.clobbers.each { |r| registers[r] = -1_i64 }
+        elsif inst.target == 1 && taken
+          following = 1
+          break
+        elsif inst.target == 2
+          break
+        end
+      end
+      b = following
+    end
+  end
+  wrong.to_s
+end
+
+puts "aarch64 #{reads(false)} #{sides(false)} amd64 #{reads(true)} #{sides(true)}"

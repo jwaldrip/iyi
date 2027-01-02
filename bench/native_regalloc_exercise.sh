@@ -913,7 +913,8 @@ check_spill_share() {
     return 2
   fi
   line=$("$exe" 2>&1)
-  if [ "$line" != "aarch64 0 shared 0 own amd64 0 shared 0 own" ]; then
+  if [ "$line" != "holes aarch64 0 shared amd64 0 shared
+aarch64 0 shared 0 own amd64 0 shared 0 own" ]; then
     echo "a spill slot is shared by values that live together, or not by values that do not: $line"
     return 1
   fi
@@ -934,7 +935,7 @@ check_spill_join() {
     return 2
   fi
   line=$("$exe" 2>&1)
-  if [ "$line" != "aarch64 0 6 amd64 0 11" ]; then
+  if [ "$line" != "aarch64 0 0 amd64 0 0" ]; then
     echo "a copy between spilled values that never live together moves one, or values that do share a slot: $line"
     return 1
   fi
@@ -945,6 +946,47 @@ if ! check_spill_join "$DRV" >"$WORK/spill_join.pristine.log" 2>&1; then
   fail "spill slot joining fixture"
 else
   cat "$WORK/spill_join.pristine.log"
+fi
+
+# A value without a register is read once over a stretch that a register is free for, and x86-64's returns that end
+# alike share one epilogue.
+check_spill_blocks() {
+  local ignored=$1 exe="$WORK/spill-blocks-$RANDOM$EXE" line
+  if ! ./bin/iyi build -o "$(native_path "$exe")" "$(native_path "$FIX_RA/spill_blocks.iyi")" >"$WORK/spill-blocks.log" 2>&1; then
+    cat "$WORK/spill-blocks.log"
+    return 2
+  fi
+  line=$("$exe" 2>&1)
+  if [ "$line" != "aarch64 0 1 0 amd64 0 1 0" ]; then
+    echo "a value read again where a register is free is loaded for each read, or read wrong: $line"
+    return 1
+  fi
+  echo "block reloads: a spilled value read again is read from its slot once, on aarch64 and amd64"
+}
+if ! check_spill_blocks "$DRV" >"$WORK/spill_blocks.pristine.log" 2>&1; then
+  cat "$WORK/spill_blocks.pristine.log"
+  fail "block reload fixture"
+else
+  cat "$WORK/spill_blocks.pristine.log"
+fi
+check_shared_epilogue() {
+  local ignored=$1 exe="$WORK/shared-epilogue-$RANDOM$EXE" line
+  if ! ./bin/iyi build -o "$(native_path "$exe")" "$(native_path "$FIX_RA/shared_epilogue.iyi")" >"$WORK/shared-epilogue.log" 2>&1; then
+    cat "$WORK/shared-epilogue.log"
+    return 2
+  fi
+  line=$("$exe" 2>&1)
+  if [ "$line" != "3 3 6" ]; then
+    echo "returns that end alike keep epilogues of their own, or unlike ones share: $line"
+    return 1
+  fi
+  echo "shared epilogues: x86-64 returns that end alike jump to one"
+}
+if ! check_shared_epilogue "$DRV" >"$WORK/shared_epilogue.pristine.log" 2>&1; then
+  cat "$WORK/shared_epilogue.pristine.log"
+  fail "shared epilogue fixture"
+else
+  cat "$WORK/shared_epilogue.pristine.log"
 fi
 
 # x86-64's layout: no jump to where the next block begins, padding at a loop's head alone, and the slot named most
@@ -1055,11 +1097,11 @@ check_spill_store_redundant() {
     return 2
   fi
   line=$("$exe" 2>&1)
-  if [ "$line" != "aarch64 0 1 1 1 1 2 0 1 1 0 1 amd64 0 1 1 1 1 2 0 1 1 0 1" ]; then
-    echo "a spill store was dropped that stores something new, or one that stores what the slot holds was kept: $line"
+  if [ "$line" != "aarch64 0 1 1 1 1 2 0 1 1 0 1 2/0 2/0 2/0 amd64 0 1 1 1 1 2 0 1 1 0 1 1/0 1/1 2/0" ]; then
+    echo "a spill store was dropped that stores something new, one that stores what the slot holds was kept, or a load is not what the registers hold: $line"
     return 1
   fi
-  echo "redundant spill stores: a store of what the slot holds is dropped and no other, on aarch64 and amd64"
+  echo "redundant spill stores: a store of what the slot holds is dropped and no other, and on amd64 a load of what a register holds is a copy or nothing"
 }
 if ! check_spill_store_redundant "$DRV" >"$WORK/spill_store_redundant.pristine.log" 2>&1; then
   cat "$WORK/spill_store_redundant.pristine.log"
@@ -1877,8 +1919,8 @@ check_set_aside() {
     echo "$name $(grep -c 'slot' "$WORK/set_aside.mir")" >>"$out"
   done
   if [ "$(cat "$out")" != "set_aside 23
-set_aside_changed 29
-set_aside_leave 52" ]; then
+set_aside_changed 27
+set_aside_leave 50" ]; then
     echo "values set aside on a rare way (function, loads and stores of the frame in it):"
     cat "$out"
     return 1
@@ -2203,7 +2245,7 @@ check_cross_target() {
     return 2
   fi
   values=$("$exe") || return 2
-  expected=$(printf 'constraints 0 0 0\ntied 0 0\nsysv 2 2 1 3 3 2\nwin64 2 2 1 3 3 2')
+  expected=$(printf 'constraints 0 0 0\ntied 0 0\nsysv 2 2 1 2 2 1\nwin64 2 2 1 2 2 1')
   if [ "$values" != "$expected" ]; then
     printf 'cross-target allocator invariants failed:\n%s\n' "$values"
     return 1
@@ -2310,8 +2352,9 @@ prove_mutation "collector: ignore inline asm as a collector boundary" \
   '        if inst.call # collector-boundary'
 prove_mutation "spill: a definition that nothing reads keeps its spill store" \
   src/compiler/native/regalloc_linear.iyi check_dead_spills \
-  '  drop_dead_spill_stores(fn)' \
-  '  nil'
+  '  drop_dead_spill_stores(fn)
+  drop_overwritten_spill_stores(fn)' \
+  '  drop_overwritten_spill_stores(fn)'
 prove_mutation "floating-point frame: remove one matched d9 save and restore" \
   src/compiler/native/frame.iyi check_fpr_frame \
   '  offset = round_up(f.outgoing_bytes, 8_i64)' \
@@ -2518,7 +2561,7 @@ prove_mutation "redundant spill stores: a register written after its load still 
   $'          r = register_of(fn, op)\n          nil\n'
 prove_mutation "redundant spill stores: a call leaves the registers holding their slots" \
   src/compiler/native/regalloc_linear.iyi check_spill_store_redundant \
-  '        if inst.call || !inst.asm.nil?
+  '        if !inst.asm.nil? || (inst.call && (!forwards || !block.eh_succs.empty?))
           held.each { |s| holders[s] = 0_u64 }' \
   '        if false
           held.each { |s| holders[s] = 0_u64 }'
@@ -2530,8 +2573,9 @@ prove_mutation "redundant spill stores: a store to the slot leaves the other reg
 '
 prove_mutation "redundant spill stores: a load of another slot keeps the register's first slot" \
   src/compiler/native/regalloc_linear.iyi check_spill_store_redundant \
-  '          forget_registers(holders, held, bit) if (known & bit) != 0_u64
-' ''
+  '            forget_registers(holders, held, bit) if (known & bit) != 0_u64
+' '            nil
+'
 prove_mutation "16-byte values: a spill slot of 8 bytes" \
   src/compiler/native/regalloc_linear.iyi check_wide_spill \
   '  fn.vreg_wide[v] ? 16_i64 : 8_i64 # wide-spill-slot' \
@@ -2608,16 +2652,56 @@ prove_mutation "spill stores: the store of a value that has a register is droppe
           if pending[slot] >= 0'
 prove_mutation "spill slots: a value takes the slot of one that still lives" \
   src/compiler/native/regalloc_linear.iyi check_spill_share \
-  '      while !alone && ends[ending[done]] > starts[iv] # spill-share-disjoint' \
-  '      while !alone && starts[ending[done]] > starts[iv] # spill-share-disjoint'
+  '        if !spans_meet?(taken[k], mine) # spill-share-disjoint' \
+  '        if true # spill-share-disjoint'
 prove_mutation "spill slots: no value takes a slot given back" \
   src/compiler/native/regalloc_linear.iyi check_spill_share \
-  '      while !alone && ends[ending[done]] > starts[iv] # spill-share-disjoint' \
-  '      while false # spill-share-disjoint'
+  '        if !spans_meet?(taken[k], mine) # spill-share-disjoint' \
+  '        if false # spill-share-disjoint'
 prove_mutation "spill slots: values share across unwind edges" \
   src/compiler/native/regalloc_linear.iyi check_spill_share \
   '    alone = !@fn.eh.nil? || @fn.blocks.any? { |block| !block.eh_succs.empty? } # spill-share-unwind' \
   '    alone = false # spill-share-unwind'
+prove_mutation "spill slots: a value's span is taken from its first position to its last" \
+  src/compiler/native/regalloc_linear.iyi check_spill_share \
+  '      mine = spans_of(iv)' \
+  '      mine = [spans_of(iv)[0], spans_of(iv)[spans_of(iv).size - 1]]'
+prove_mutation "block reloads: every read loads from the slot" \
+  src/compiler/native/regalloc_linear.iyi check_spill_blocks \
+  '    keep_in_blocks
+' ''
+prove_mutation "block reloads: a stretch runs on past a branch that already left for the next block" \
+  src/compiler/native/regalloc_linear.iyi check_spill_blocks \
+  '      return false if (inst.target == b + 1 && block_branch?(@fn.isa, inst)) || table_branch?(@fn.isa, inst)
+' '      nil
+'
+prove_mutation "block reloads: a stretch runs on past a loop's write of the value" \
+  src/compiler/native/regalloc_linear.iyi check_allocation_walk \
+  '      next if elsewhere && reading
+' '      next if elsewhere
+'
+prove_mutation "block reloads: a register calls clobber keeps the value across a call" \
+  src/compiler/native/regalloc_linear.iyi check_allocation_walk \
+  '(clobbered && any_between?(calls, before, here))' 'false'
+prove_mutation "block reloads: a stretch takes a register another value holds" \
+  src/compiler/native/regalloc_linear.iyi check_allocation_walk \
+  '|| !free_over?(r, before, here + 1) # block-stretch-ends' '# block-stretch-ends'
+prove_mutation "reload forwarding: a load of a slot a register holds is a load" \
+  src/compiler/native/regalloc_linear.iyi check_spill_store_redundant \
+  '  forwards = fn.isa == isa_amd64' \
+  '  forwards = false'
+prove_mutation "reload forwarding: a register a call overwrites still holds its slot" \
+  src/compiler/native/regalloc_linear.iyi check_spill_store_redundant \
+  '        inst.clobbers.each { |r| written = written | (1_u64 << r) if r >= 0 && r < 64 }' \
+  '        nil'
+prove_mutation "shared epilogues: each return keeps its own" \
+  src/compiler/native/mir_clean.iyi check_shared_epilogue \
+  '    next if list.size < 2' \
+  '    next'
+prove_mutation "shared epilogues: epilogues that pop different registers are one" \
+  src/compiler/native/mir_clean.iyi check_shared_epilogue \
+  '    inst.defs.each { |op| text += " d#{op.reg}" }' \
+  '    nil'
 prove_mutation "spill joins: no value joins the one copied into it" \
   src/compiler/native/regalloc_linear.iyi check_spill_join \
   '    leader = alone ? nil : join_spilled(kept)' \
@@ -2869,8 +2953,9 @@ prove_mutation "spilled copy: a copy between a spilled value and a fixed registe
   '      if false && d.kind == OperandKind::Physical && d.reg >= 0 && d.reg < 31 && !member?(regs.reserved, d.reg) && s.kind == OperandKind::Virtual && spilled_gpr?(fn, s.reg)'
 prove_mutation "dead spill stores: a store to a slot that no reload reads is kept" \
   src/compiler/native/regalloc_linear.iyi check_spill_copies \
-  '  drop_dead_spill_stores(fn)' \
-  '  nil'
+  '  drop_dead_spill_stores(fn)
+  drop_overwritten_spill_stores(fn)' \
+  '  drop_overwritten_spill_stores(fn)'
 prove_mutation "stale copy: a store from a fixed register leaves the value's cached scratch copy standing" \
   src/compiler/native/regalloc_linear.iyi check_stale_copy \
   '        gprs.each { |r| cache[r] = -1 if cache[r] == d.reg } # fixed-store-invalidates-reload' \

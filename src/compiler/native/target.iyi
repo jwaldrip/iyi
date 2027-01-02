@@ -218,6 +218,12 @@ pub def new_inst(isa : Int32, role : Role) : MInst
   raise "target: no opcode enum for isa #{isa}"
 end
 
+# A new copy of one general register to another, with no operands: x86-64 has a move of each file, so the role alone
+# names none.
+pub def new_general_copy(isa : Int32) : MInst
+  isa == isa_amd64 ? MInst.new(XOp::Mov.value.to_i32) : new_inst(isa, Role::Copy)
+end
+
 # Some instructions write an output before all inputs have been consumed.
 # Their inputs must stay live through the definition position.
 pub def distinct_inputs_and_defs?(isa : Int32, inst : MInst) : Bool

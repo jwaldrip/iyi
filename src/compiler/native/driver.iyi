@@ -22,7 +22,7 @@ import compiler/native/obj/dwarf_info::{add_debug_info}
 import compiler/native/obj/macho::{write_object}
 import compiler/native/obj/merge::{merge_objects, object_bytes}
 import compiler/native/mir::{MFunction, MBlock, MInst, Operand, OperandKind, RegClass, fpr_id?}
-import compiler/native/mir_clean::{fold_result_copies, elide_fallthrough}
+import compiler/native/mir_clean::{fold_result_copies, elide_fallthrough, share_epilogues}
 import compiler/native/mir_const::{hoist_constants}
 import compiler/native/aarch64/narrow::{narrow}
 import compiler/native/target::{isa_aarch64, op_name, register_name, condition_shown?, TargetDesc, isa_amd64, undecided_routine}
@@ -285,6 +285,7 @@ pub def function_mir(mod : Module, fn : Function, syms : Hash(String, Int32), da
   else
     lay_out(mf, desc.stack_align)
   end
+  share_epilogues(mf)
   elide_fallthrough(mf)
   drop_repeated_tests(mf) if mf.isa == isa_amd64
   # Last: a prologue and an epilogue write the flags, and a dropped compare leaves a block reading its predecessor's.

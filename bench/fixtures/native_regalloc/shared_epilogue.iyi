@@ -1,0 +1,53 @@
+module shared_epilogue
+
+import compiler/native/mir::{MFunction, MBlock, MInst, Operand, OperandKind}
+import compiler/native/target::{isa_amd64}
+import compiler/native/amd64/abi::{x86_64_target}
+import compiler/native/amd64/opcodes::{XOp}
+import compiler/native/mir_clean::{share_epilogues}
+
+# x86-64's returns that end alike jump to one epilogue, where it is longer than the jump. Five blocks return: three with
+# the same release and pop, one popping another register, one with nothing but a pop. Prints the `ret`s left, the jumps
+# to a shared epilogue, and the blocks.
+def op(code : XOp) : MInst
+  MInst.new(code.value.to_i32)
+end
+
+def returns(fn : MFunction, release : Bool, popped : Int32) : Nil
+  block = MBlock.new(fn.blocks.size, "out")
+  if release
+    m = op(XOp::SpAdjust)
+    m.imm = 40_i64
+    block.insts << m
+  end
+  if release
+    first = op(XOp::Pop)
+    first.defs << Operand.new(OperandKind::Physical, 12)
+    block.insts << first
+  end
+  pop = op(XOp::Pop)
+  pop.defs << Operand.new(OperandKind::Physical, popped)
+  block.insts << pop
+  block.insts << op(XOp::Ret)
+  fn.blocks << block
+  nil
+end
+
+fn = MFunction.new("ends")
+fn.isa = isa_amd64
+fn.regs = x86_64_target(false).regs
+returns(fn, true, 3)
+returns(fn, true, 3)
+returns(fn, true, 6)
+returns(fn, true, 3)
+returns(fn, false, 3)
+share_epilogues(fn)
+rets = 0
+jumps = 0
+fn.blocks.each do |block|
+  block.insts.each do |inst|
+    rets = rets + 1 if inst.opcode == XOp::Ret.value.to_i32
+    jumps = jumps + 1 if inst.opcode == XOp::Jmp.value.to_i32 && inst.target == 5
+  end
+end
+puts "#{rets} #{jumps} #{fn.blocks.size}"

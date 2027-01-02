@@ -53,7 +53,7 @@ prove_mutation 'a value in a register a call overwrites is not saved round it' "
 prove_mutation 'a value a loop keeps in a register is not loaded again after a call' "$A" \
   'valid = false if held_at_read || clobbers?(b, e, r) # loop-register-lost' 'valid = false if held_at_read # loop-register-lost' -- broken_holds || exit 1
 prove_mutation 'a spill slot is given on while its value is still read' "$A" \
-  'while !alone && ends[ending[done]] > starts[iv] # spill-share-disjoint' \
-  'while !alone && done < kept.size - 1 && ending[done] != iv # spill-share-disjoint' -- broken_holds || exit 1
+  'if !spans_meet?(taken[k], mine) # spill-share-disjoint' \
+  'if true # spill-share-disjoint' -- broken_holds || exit 1
 prove_mutation 'a scratch register is taken to hold its value past a call' "$A" \
   'cache[reg] = -1 if reg >= 0 && reg < 64 # call-clobber-invalidates-reload' 'nil # call-clobber-invalidates-reload' -- broken_holds || exit 1

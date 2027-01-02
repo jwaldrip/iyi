@@ -1,8 +1,9 @@
 module compiler/native/mir_clean
 
-import compiler/native/mir::{MFunction, MInst, OperandKind, Role}
+import compiler/native/mir::{MFunction, MBlock, MInst, Operand, OperandKind, Role}
 import compiler/ir/rows::{bool_row, int_row}
-import compiler/native/target::{is_role?, invert_branch, block_branch?, table_branch?}
+import compiler/native/target::{is_role?, invert_branch, block_branch?, table_branch?, isa_amd64}
+import compiler/native/amd64/opcodes::{XOp, amd64_epilogue_bytes}
 import std/env::{ENV}
 
 # Both passes share the same switch and reject misspellings rather than silently changing code generation.
@@ -152,6 +153,75 @@ def thread_jumps(fn : MFunction) : Nil
       inst.target = over.insts[0].target # thread-jump
     end
   end
+end
+
+# One epilogue for the returns of an x86-64 function that end alike: each jumps to it, where it is longer than the jump.
+# The unwinder reads an epilogue wherever it stands, and the jump is code of the function like any other. A function
+# with funclets keeps its own, whose calls and epilogues the exception tables tell apart.
+pub def share_epilogues(fn : MFunction) : Nil
+  return unless mir_clean_enabled? && fn.isa == isa_amd64 && fn.eh.nil? && !fn.debug_in_place?
+  ways = Hash(String, Array(Int32)).new
+  keys = [] of String
+  starts = Array(Int32).new(fn.blocks.size, -1)
+  fn.blocks.each_with_index do |block, b|
+    insts = block.insts
+    n = insts.size
+    next unless n > 0 && is_role?(fn.isa, insts[n - 1], Role::Return) && block.funclet < 0 && block.eh_succs.empty?
+    k = n - 1
+    bytes = 0
+    while k > 0 && amd64_epilogue_bytes(insts[k - 1]) > 0
+      bytes = bytes + amd64_epilogue_bytes(insts[k - 1])
+      k = k - 1
+    end
+    next if bytes < 5 # epilogue-worth-a-jump
+    key = epilogue_text(insts, k)
+    list = ways[key]?
+    if list.nil?
+      list = [] of Int32
+      ways[key] = list
+      keys << key
+    end
+    list << b
+    starts[b] = k
+  end
+  keys.each do |key|
+    list = ways[key]
+    next if list.size < 2
+    shared = MBlock.new(fn.blocks.size, "epilogue")
+    first = fn.blocks[list[0]].insts
+    i = starts[list[0]]
+    while i < first.size
+      shared.insts << first[i]
+      i = i + 1
+    end
+    list.each do |b|
+      insts = fn.blocks[b].insts
+      jump = MInst.new(XOp::Jmp.value.to_i32)
+      jump.target = shared.index
+      jump.loc = insts[starts[b]].loc
+      while insts.size > starts[b]
+        insts.pop
+      end
+      insts << jump
+    end
+    fn.blocks << shared
+  end
+  nil
+end
+
+# What an epilogue does, from instruction `from` of a block to its end: two alike in it are one.
+def epilogue_text(insts : Array(MInst), from : Int32) : String
+  text = ""
+  i = from
+  while i < insts.size
+    inst = insts[i]
+    text += "#{inst.opcode} #{inst.size} #{inst.imm} #{inst.sym}"
+    inst.defs.each { |op| text += " d#{op.reg}" }
+    inst.uses.each { |op| text += " u#{op.reg}.#{op.imm}" }
+    text += ";"
+    i = i + 1
+  end
+  text
 end
 
 # The next block is already adjacent after frame layout, so its unconditional branch is redundant. A conditional

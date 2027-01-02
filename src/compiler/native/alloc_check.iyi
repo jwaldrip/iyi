@@ -176,12 +176,15 @@ pub class AllocationCheck
     nil
   end
 
-  # An instruction of the allocator's: a spill slot read or written, or a number made again.
+  # An instruction of the allocator's: a spill slot read or written, a number made again, or a copy of a register that
+  # holds the slot a load would have read.
   private def moved(inst : MInst, held : HeldValues) : Nil
     if is_role?(@fn.isa, inst, Role::SlotLoad)
       held.put(inst.defs[0].reg, held.places[64 + inst.uses[0].reg].dup)
     elsif is_role?(@fn.isa, inst, Role::SlotStore)
       held.put(64 + inst.uses[1].reg, held.places[inst.uses[0].reg].dup)
+    elsif is_role?(@fn.isa, inst, Role::Copy) && inst.uses.size == 1 && inst.uses[0].kind == OperandKind::Physical
+      held.put(inst.defs[0].reg, held.places[inst.uses[0].reg].dup)
     elsif integer_literal?(@fn.isa, inst)
       held.put(inst.defs[0].reg, [literal(inst.imm)])
     elsif arrival_load?(@fn.isa, inst)

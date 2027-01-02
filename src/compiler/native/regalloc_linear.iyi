@@ -58,7 +58,7 @@ module compiler/native/regalloc_linear
 
 import compiler/native/mir::{MFunction, MBlock, MInst, AsmBody, Operand, OperandKind, RegClass, Role, RegFile, RegList}
 import compiler/ir/rows::{add_to, bit_row, bool_row, copy_words, cut, int_row, list_row, long_row, low_bit, word_row}
-import compiler/native/target::{isa_aarch64, isa_amd64, new_inst, new_literal, is_role?, terminator?, leaves_block?, block_branch?, table_branch?, distinct_inputs_and_defs?, bitwise_gpr_value?, integer_literal?, arrival_load?, names_frame_pointer?, literal_cost, typed_fpr_value?, reads_frame?, regs_of, register_name}
+import compiler/native/target::{isa_aarch64, isa_amd64, new_general_copy, new_inst, new_literal, is_role?, terminator?, leaves_block?, block_branch?, table_branch?, distinct_inputs_and_defs?, bitwise_gpr_value?, integer_literal?, arrival_load?, names_frame_pointer?, literal_cost, typed_fpr_value?, reads_frame?, regs_of, register_name}
 
 def member?(list : Array(Int32), x : Int32) : Bool
   list.each do |y|
@@ -418,7 +418,7 @@ end
 def drop_spill_stores(fn : MFunction) : Nil
   drop_dead_spill_stores(fn)
   drop_overwritten_spill_stores(fn)
-  drop_redundant_spill_stores(fn)
+  drop_dead_spill_stores(fn) if drop_redundant_spill_stores(fn) # forwarded-slot-dead
 end
 
 # The physical register an operand is, once the homes are chosen: itself, or its value's home. -1 for a spilled value.
@@ -432,13 +432,16 @@ end
 # neither has changed since: a loop's back edge reloads the values the iteration left alone and stores them back. A copy
 # of the register holds the slot as well. A register is forgotten when anything else writes it, a call or an asm statement
 # clobbers it, and a slot when anything but a spill store names it (a read-modify-write instruction on the slot). Only the
-# allocator's own slots are tracked.
-pub def drop_redundant_spill_stores(fn : MFunction) : Nil
+# allocator's own slots are tracked. On x86-64 a load of a slot a general register is known to equal is a copy of that
+# register, or nothing where it is the register loaded. Answers whether a load was left out.
+pub def drop_redundant_spill_stores(fn : MFunction) : Bool
   top = -1
   fn.vreg_slot.each do |slot|
     top = slot if slot > top
   end
-  return nil if top < 0
+  return false if top < 0
+  forwarded = false
+  forwards = fn.isa == isa_amd64
   spill = bool_row(top + 1)
   fn.vreg_home.each_with_index do |home, v|
     spill[fn.vreg_slot[v]] = true if home < 0 && fn.vreg_slot[v] >= 0
@@ -478,8 +481,28 @@ pub def drop_redundant_spill_stores(fn : MFunction) : Nil
         r = register_of(fn, inst.defs[0])
         if r >= 0 && r < 64
           bit = 1_u64 << r
-          forget_registers(holders, held, bit) if (known & bit) != 0_u64
           slot = inst.uses[0].reg
+          general = forwards && inst.size == 64 && !inst.fp && r < 32 ? holders[slot] & 4294967295_u64 : 0_u64
+          if general != 0_u64
+            if (general & bit) != 0_u64 # reload-held
+              rows = gone
+              if rows.nil?
+                rows = Array(Bool).new(insts.size, false)
+                gone = rows
+              end
+              rows[k] = true
+            else
+              copy = new_general_copy(fn.isa)
+              copy.size = 64
+              copy.defs << Operand.new(OperandKind::Physical, r)
+              copy.uses << Operand.new(OperandKind::Physical, low_bit(general))
+              insts[k] = copy # reload-copied
+            end
+            forwarded = true
+          end
+          if general == 0_u64 || (general & bit) == 0_u64
+            forget_registers(holders, held, bit) if (known & bit) != 0_u64
+          end
           held << slot if holders[slot] == 0_u64
           holders[slot] = holders[slot] | bit
           known = known | bit
@@ -499,7 +522,7 @@ pub def drop_redundant_spill_stores(fn : MFunction) : Nil
           written = written | (1_u64 << r) if r >= 0 && r < 64
         end
         inst.clobbers.each { |r| written = written | (1_u64 << r) if r >= 0 && r < 64 }
-        if inst.call || !inst.asm.nil?
+        if !inst.asm.nil? || (inst.call && (!forwards || !block.eh_succs.empty?))
           held.each { |s| holders[s] = 0_u64 }
           held.clear
           known = 0_u64
@@ -524,7 +547,7 @@ pub def drop_redundant_spill_stores(fn : MFunction) : Nil
       block.insts = kept
     end
   end
-  nil
+  forwarded
 end
 
 # The registers of *mask* are known to equal none of the slots in *held* any more; a slot no register equals leaves it.
@@ -1340,6 +1363,7 @@ class LinearScan
   def run : Nil
     write_through
     keep_in_loops
+    keep_in_blocks
     finish_frame
   end
 
@@ -2380,6 +2404,197 @@ class LinearScan
     spilled.each { |v| loops.settle(v, fresh) }
   end
 
+  # A value without a register that a stretch of code reads again is kept in a register free over that stretch: read
+  # from its slot once, ahead of the first reader, or put in the register by the instruction that makes it, with the slot
+  # written behind every write (the loop reloads' rule, LoopReloads). A stretch is a run of blocks each entered only by
+  # way of the whole of the one before; a call ends it for a register calls clobber.
+  def keep_in_blocks : Nil
+    return unless @fn.eh.nil? && @fn.blocks.all? { |block| block.eh_succs.empty? }
+    wanted = bool_row(@vcount)
+    any = false
+    v = 0
+    while v < @vcount
+      if live?(v) && @homes[v] < 0 && !@fn.vreg_rematerializable[v] && !@fn.vreg_wide[v] && !@fn.arrival?(v) # block-arrival
+        wanted[v] = true
+        any = true
+      end
+      v = v + 1
+    end
+    return unless any
+    from = sole_predecessors(@fn)
+    accesses = Array(Array(BlockAccess)?).new(@vcount, nil)
+    touched = [] of Int32
+    b = 0
+    while b < @fn.blocks.size
+      touched.clear
+      last = b
+      while true
+        insts = @fn.blocks[last].insts
+        i = 0
+        while i < insts.size
+          inst = insts[i]
+          note_access(accesses, touched, wanted, inst, last, i)
+          i = i + 1
+        end
+        break unless last + 1 < @fn.blocks.size && from[last + 1] == last && entered_at_end?(last)
+        last = last + 1
+      end
+      touched.each do |t|
+        keep_through(t, accesses[t].as(Array(BlockAccess)), b, last)
+        accesses[t] = nil
+      end
+      b = last + 1
+    end
+    nil
+  end
+
+  # Writes down each instruction of the block that names a value asked about. A write a loop's register makes (LoopReloads)
+  # leaves any other register that held the value with an old one.
+  def note_access(accesses : Array(Array(BlockAccess)?), touched : Array(Int32), wanted : Array(Bool), inst : MInst, b : Int32, i : Int32) : Nil
+    k = 0
+    while k < inst.uses.size + inst.defs.size
+      reading = k < inst.uses.size
+      op = reading ? inst.uses[k] : inst.defs[k - inst.uses.size]
+      k = k + 1
+      next unless op.kind == OperandKind::Virtual && wanted[op.reg]
+      elsewhere = op.imm != 0_i64
+      next if elsewhere && reading
+      list = accesses[op.reg]
+      if list.nil?
+        list = [] of BlockAccess
+        accesses[op.reg] = list
+        touched << op.reg
+      end
+      if !list.empty? && list.last.block == b && list.last.index == i
+        next unless elsewhere
+        list.pop
+      end
+      list << BlockAccess.new(b, i, reading, elsewhere)
+    end
+    nil
+  end
+
+  # Whether the block leaves for the one after it by its last instruction or by falling through, and by no other.
+  def entered_at_end?(b : Int32) : Bool
+    insts = @fn.blocks[b].insts
+    i = 0
+    while i < insts.size - 1
+      inst = insts[i]
+      return false if (inst.target == b + 1 && block_branch?(@fn.isa, inst)) || table_branch?(@fn.isa, inst)
+      i = i + 1
+    end
+    true
+  end
+
+  def position_of(a : BlockAccess) : Int32
+    @block_first[a.block] + 2 * a.index
+  end
+
+  # Whether one of the positions, in order, lies from *from* up to, not counting, *to*.
+  def any_between?(positions : Array(Int32), from : Int32, to : Int32) : Bool
+    low = 0
+    high = positions.size
+    while low < high
+      mid = (low + high) // 2
+      if positions[mid] < from
+        low = mid + 1
+      else
+        high = mid
+      end
+    end
+    low < positions.size && positions[low] < to
+  end
+
+  def free_over?(r : Int32, from : Int32, to : Int32) : Bool
+    @busy[r].empty? || !span_taken?(@busy[r], from, to)
+  end
+
+  # Keeps `v` in a register over what of its accesses, in the blocks *head* to *last*, one is free for: from each access
+  # on, the register that saves the most reads before it is another's, a call overwrites it, or a loop's register writes
+  # the value.
+  def keep_through(v : Int32, list : Array(BlockAccess), head : Int32, last : Int32) : Nil
+    return if list.size < 2
+    fp = @fn.vreg_classes[v] == RegClass::Fpr
+    calls = [] of Int32
+    b = head
+    while b <= last
+      insts = @fn.blocks[b].insts
+      i = 0
+      while i < insts.size
+        inst = insts[i]
+        # An asm statement is taken for a call: nothing is said to keep a register calls clobber across one.
+        calls << @block_first[b] + 2 * i if inst.call || inst.clobbers.size > 0 || !inst.asm.nil? # block-call-cuts
+        i = i + 1
+      end
+      b = b + 1
+    end
+    kept = fp ? [] of Int32 : @callee_pool.select { |r| @callee_used[r] }
+    pool = (fp ? fp_allocatable_pool(regs_of(@fn)) : @caller_pool) + kept
+    s = 0
+    while s < list.size - 1
+      if list[s].elsewhere
+        s = s + 1
+        next
+      end
+      from = position_of(list[s])
+      found = -1
+      stop = s + 1
+      best = 0
+      pool.each do |r|
+        next unless free_over?(r, from, from + 1)
+        clobbered = !member?(kept, r)
+        e = s + 1
+        saved = 0
+        while e < list.size
+          before = position_of(list[e - 1])
+          here = position_of(list[e])
+          break if list[e].elsewhere || (clobbered && any_between?(calls, before, here)) || !free_over?(r, before, here + 1) # block-stretch-ends
+          saved = saved + 1 if list[e].reading
+          e = e + 1
+        end
+        if saved > best
+          best = saved
+          found = r
+          stop = e
+        end
+      end
+      if found < 0
+        s = s + 1
+        next
+      end
+      keep_stretch(v, found, list, s, stop)
+      s = stop
+    end
+    nil
+  end
+
+  # Marks the accesses *s* up to *e* of the list as register *r*'s, and takes it for them.
+  def keep_stretch(v : Int32, r : Int32, list : Array(BlockAccess), s : Int32, e : Int32) : Nil
+    take_span(r, position_of(list[s]), position_of(list[e - 1]) + 1)
+    use_in_loops(r)
+    head = list[s]
+    @loop_loads << LoopLoad.new(v, r, head.block, head.index) if head.reading
+    k = s
+    while k < e
+      inst = @fn.blocks[list[k].block].insts[list[k].index]
+      @fn.loop_copies << {v, r} if inst.defs.any? { |d| d.kind == OperandKind::Virtual && d.reg == v }
+      j = 0
+      while j < inst.uses.size
+        op = inst.uses[j]
+        inst.uses[j] = Operand.new(OperandKind::Virtual, v, (r + 1).to_i64) if op.kind == OperandKind::Virtual && op.reg == v
+        j = j + 1
+      end
+      j = 0
+      while j < inst.defs.size
+        op = inst.defs[j]
+        inst.defs[j] = Operand.new(OperandKind::Virtual, v, (r + 1).to_i64) if op.kind == OperandKind::Virtual && op.reg == v
+        j = j + 1
+      end
+      k = k + 1
+    end
+    nil
+  end
+
   # How many values a function's loops are asked about: each is tried against every register.
   def loop_values_limit : Int32
     192
@@ -2538,54 +2753,120 @@ class LinearScan
   # edges keeps a slot per value: the unwinder resumes it at a block the positions do not order.
   def share_spill_slots : Array(Int32)
     slots = int_row(@vcount, -1)
-    starts = Array(Int64).new(@vcount, 0_i64)
-    ends = Array(Int64).new(@vcount, 0_i64)
     kept = [] of Int32
     v = 0
     while v < @vcount
       if (@homes[v] == -1 && live?(v) && !@fn.vreg_rematerializable[v] && !@fn.arrival?(v)) || (@saver[v] && @homes[v] >= 0)
         kept << v
-        k = @seg_head[v]
-        starts[v] = 0_i64 - @seg_lo[k].to_i64
-        while k >= 0
-          ends[v] = 0_i64 - @seg_hi[k].to_i64
-          k = @seg_next[k]
-        end
       end
       v = v + 1
     end
     return slots if kept.empty?
     alone = !@fn.eh.nil? || @fn.blocks.any? { |block| !block.eh_succs.empty? } # spill-share-unwind
-    # Values joined take one slot, from the first position any of them is live at to the last.
+    # Values joined take one slot, live where any of them is.
     leader = alone ? nil : join_spilled(kept)
-    whole = kept
-    unless leader.nil?
-      whole = [] of Int32
-      kept.each do |iv|
-        to = leader[iv]
-        if to == iv
-          whole << iv
-        else
-          starts[to] = starts[iv] if starts[iv] > starts[to]
-          ends[to] = ends[iv] if ends[iv] < ends[to]
-        end
+    spans = Array(Array(Int32)?).new(@vcount, nil)
+    named = long_row(@vcount)
+    @fn.blocks.each do |block|
+      block.insts.each do |inst|
+        inst.uses.each { |op| named[op.reg] = named[op.reg] + 1_i64 if op.kind == OperandKind::Virtual }
+        inst.defs.each { |op| named[op.reg] = named[op.reg] + 1_i64 if op.kind == OperandKind::Virtual }
       end
     end
-    # The earliest first: the keys are the positions below zero.
-    ending = sort_by_key(whole, ends)
-    free = [] of Int32
-    done = 0
-    sort_by_key(whole, starts).each do |iv|
-      while !alone && ends[ending[done]] > starts[iv] # spill-share-disjoint
-        free << slots[ending[done]] unless @fn.vreg_wide[ending[done]]
-        done = done + 1
+    whole = [] of Int32
+    kept.each do |iv|
+      to = leader.nil? ? iv : leader[iv]
+      mine = spans_of(iv)
+      held = spans[to]
+      if held.nil?
+        spans[to] = mine
+        whole << to
+      else
+        spans[to] = spans_joined(held, mine)
       end
-      slots[iv] = free.empty? || @fn.vreg_wide[iv] ? @fn.frame.add_slot(spill_slot_size(@fn, iv), 8) : free.pop
+      named[to] = named[to] + named[iv] if to != iv
+    end
+    # The most named first: they share the fewest slots, which lie where an offset is one byte (frame layout).
+    keys = long_row(@vcount)
+    whole.each { |iv| keys[iv] = 0_i64 - named[iv] }
+    taken = [] of Array(Int32)
+    homes = [] of Int32
+    sort_by_key(whole, keys).each do |iv|
+      if alone || @fn.vreg_wide[iv]
+        slots[iv] = @fn.frame.add_slot(spill_slot_size(@fn, iv), 8)
+        next
+      end
+      mine = spans[iv].as(Array(Int32))
+      found = -1
+      k = 0
+      while k < taken.size && k < slot_tries
+        if !spans_meet?(taken[k], mine) # spill-share-disjoint
+          found = k
+          break
+        end
+        k = k + 1
+      end
+      if found < 0
+        taken << mine
+        homes << @fn.frame.add_slot(spill_slot_size(@fn, iv), 8)
+        found = taken.size - 1
+      else
+        taken[found] = spans_joined(taken[found], mine)
+      end
+      slots[iv] = homes[found]
     end
     unless leader.nil?
       kept.each { |iv| slots[iv] = slots[leader[iv]] }
     end
     slots
+  end
+
+  # How many slots a value is tried against before it takes one of its own.
+  def slot_tries : Int32
+    256
+  end
+
+  # Whether a span of *b* meets one of *a*, both lists of first and last positions in order, no two of one list meeting.
+  def spans_meet?(a : Array(Int32), b : Array(Int32)) : Bool
+    j = 0
+    while j < b.size
+      lo = b[j]
+      hi = b[j + 1]
+      # The first span of a that ends at lo or behind it.
+      low = 0
+      high = a.size // 2
+      while low < high
+        mid = (low + high) // 2
+        if a[2 * mid + 1] < lo
+          low = mid + 1
+        else
+          high = mid
+        end
+      end
+      return true if 2 * low < a.size && a[2 * low] <= hi
+      j = j + 2
+    end
+    false
+  end
+
+  # Both lists of spans as one, whether they meet or not.
+  def spans_joined(a : Array(Int32), b : Array(Int32)) : Array(Int32)
+    acc = Array(Int32).new(a.size + b.size)
+    i = 0
+    j = 0
+    while i < a.size || j < b.size
+      first = j >= b.size || (i < a.size && a[i] <= b[j])
+      lo = first ? a[i] : b[j]
+      hi = first ? a[i + 1] : b[j + 1]
+      first ? (i += 2) : (j += 2)
+      if !acc.empty? && lo <= acc[acc.size - 1]
+        acc[acc.size - 1] = hi if hi > acc[acc.size - 1]
+      else
+        acc << lo
+        acc << hi
+      end
+    end
+    acc
   end
 
   # Spilled values a copy joins, as a phi and what enters it are, join one another where their spans never meet: they
@@ -2718,6 +2999,18 @@ class LinearScan
     end
     @loop_loads.each { |load| @fn.loop_copies << {load.value, load.reg} }
     nil
+  end
+end
+
+# An instruction of a block that names a value, and whether it reads it (keep_in_blocks).
+struct BlockAccess
+  getter block : Int32
+  getter index : Int32
+  getter reading : Bool
+  # Whether the access is a write another register makes, which a loop keeps the value in.
+  getter elsewhere : Bool
+
+  def initialize(@block : Int32, @index : Int32, @reading : Bool, @elsewhere : Bool)
   end
 end
 

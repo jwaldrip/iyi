@@ -97,21 +97,25 @@ def joined(amd64 : Bool) : String
   slots = Array(Int64).new(fn.frame.slots.size + 1, -1_i64)
   wrong = 0
   moved = 0
-  last = -1
+  # The slot each register was last read from, through any copies, or -1: a store of it into another slot is a copy
+  # between slots that was left in.
+  read_from = Array(Int32).new(64, -1)
   block.insts.each do |inst|
     if is_role?(fn.isa, inst, Role::SlotStore)
       slots[inst.uses[1].reg] = registers[inst.uses[0].reg]
-      moved = moved + 1 if last == inst.uses[0].reg
+      moved = moved + 1 if read_from[inst.uses[0].reg] >= 0 && read_from[inst.uses[0].reg] != inst.uses[1].reg
     elsif is_role?(fn.isa, inst, Role::SlotLoad)
       registers[inst.defs[0].reg] = slots[inst.uses[0].reg]
+      read_from[inst.defs[0].reg] = inst.uses[0].reg
     elsif inst.opcode == movimm
       registers[inst.defs[0].reg] = inst.imm
+      read_from[inst.defs[0].reg] = -1
     elsif inst.opcode == cmpimm
       wrong = wrong + 1 if registers[inst.uses[0].reg] != inst.imm
     elsif inst.opcode == mov
       registers[inst.defs[0].reg] = registers[inst.uses[0].reg]
+      read_from[inst.defs[0].reg] = read_from[inst.uses[0].reg]
     end
-    last = is_role?(fn.isa, inst, Role::SlotLoad) ? inst.defs[0].reg : -1
   end
   "#{wrong} #{moved}"
 end

@@ -482,6 +482,18 @@ end
 
 # Whether the instruction can take the value from the frame itself, so that a register that already holds it saves nothing:
 # the second operand of an operation or a compare, and the one operand of either with an immediate.
+# The bytes an instruction takes of an epilogue, about: 0 for one that is no part of one. A restore of a callee-saved
+# register, the release of the frame and the pops, ahead of a `ret` or a tail `jmp`.
+pub def amd64_epilogue_bytes(inst : MInst) : Int32
+  case amd64_op(inst.opcode)
+  when XOp::SpLoad    then 6
+  when XOp::SpAdjust  then inst.imm > 0_i64 ? 4 : 0
+  when XOp::Pop       then 1
+  when XOp::PopFp     then 1
+  else                     0
+  end
+end
+
 pub def amd64_reads_frame?(inst : MInst, v : Int32) : Bool
   return false if inst.fp || inst.size < 32 || inst.uses.empty? || !inst.asm.nil?
   op = amd64_op(inst.opcode)
