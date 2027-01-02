@@ -1,0 +1,54 @@
+# Probe, not for merging: the gates that failed, on the slice and on its base.
+name: x86-spillcut-compare
+
+on:
+  push:
+    branches: ["probe/spillcut-compare"]
+
+concurrency:
+  group: x86-spillcut-compare-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  gates:
+    name: ${{ matrix.gate }} ${{ matrix.arm }}
+    strategy:
+      fail-fast: false
+      matrix:
+        gate: [native_release_diff_exercise]
+        arm: [slice]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 170
+    env:
+      SELFHOST_HOST: linux-x86_64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ matrix.arm == 'slice' && '1e7a5380ecc8e5e6aa6392b557060191d0c1e0b9' || '1eb3e04920e986d26ff1c84af74d682561b573e9' }}
+          persist-credentials: false
+
+      - name: Compiler from the 0.23.0-rc1 seed
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq llvm >/dev/null
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/rel"
+          asset=iyi-0.23.0-rc1-linux-x86_64.tar.gz
+          gh release download v0.23.0-rc1 -R iyilang/iyi -p "$asset" -p SHA256SUMS -D "$RUNNER_TEMP/dl"
+          (cd "$RUNNER_TEMP/dl" && sha256sum -c --ignore-missing SHA256SUMS)
+          tar -xzf "$RUNNER_TEMP/dl/$asset" -C "$RUNNER_TEMP/rel"
+          seed=$(find "$RUNNER_TEMP/rel" -type f -path "*/bin/iyi")
+          make seed="$seed" < /dev/null
+          echo "IYI_COMPILER=$PWD/.build/iyi" >> "$GITHUB_ENV"
+
+      - name: gate
+        shell: bash
+        run: |
+          # Only the mutation this probe asks about.
+          perl -0pi -e 's/^mutation\(\) \{\n/mutation() {\n  case "\$1" in *"a spilled float goes into a register an asm names"*) ;; *) return 0 ;; esac\n/m' bench/native_release_diff_exercise.sh
+          bash bench/${{ matrix.gate }}.sh
