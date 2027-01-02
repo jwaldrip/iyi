@@ -879,6 +879,15 @@ check_asm_rt() { check_twin "$1" asm_rt "$WORK/asm_rt_twin"; }
 # check_asm_rt_pin DRV: check_asm_rt under the reference allocator, for a mutant only pin shows.
 check_asm_rt_pin() { IYI_NATIVE_REGALLOC=pin check_asm_rt "$1"; }
 check_fpint() { check_twin "$1" fpint "$WORK/fpint_twin" -lm; }
+# check_schedule DRV: schedule.ir prints what its C twin prints, and under the default allocator the scheduler moved
+# something in it: the object is not the one it writes with the pass off. Under pin every value lives in a frame slot,
+# and no run has two float operations to order.
+check_schedule() {
+  check_twin "$1" schedule "$WORK/schedule_twin" || return $?
+  [ "${IYI_NATIVE_REGALLOC:-linear}" != pin ] || return 0
+  IYI_NATIVE_SCHEDULE=0 "$1" obj "$(native_path "$XFIX/schedule.ir")" "$(native_path "$WORK/t.schedule.off.o")" >"$WORK/t.schedule.off.log" 2>&1 || return 124
+  ! cmp -s "$WORK/t.schedule.o" "$WORK/t.schedule.off.o"
+}
 # elf_equal NAME REFERENCE: the object check_twin left for NAME, linked by the ELF executable linker with the native
 # start code and the freestanding runtime, prints what the reference printed too. Returns as a detector does.
 elf_equal() {
@@ -1120,9 +1129,11 @@ if [ "$runs" -eq 1 ]; then
       && cc -O1 -fwrapv "$XFIX/hazards_twin.c" -o "$WORK/hazards_twin.bin" >"$WORK/hazards_twin.log" 2>&1 \
       && run_program "$WORK/hazards_twin.bin" "$WORK/hazards_twin" && [ "$(cat "$WORK/hazards_twin.status")" = 0 ] \
       && cc -O1 "$XFIX/wide_move_twin.c" "$XFIX/wide_move_c.c" -o "$WORK/wide_move_twin.bin" >"$WORK/wide_move_twin.log" 2>&1 \
-      && run_program "$WORK/wide_move_twin.bin" "$WORK/wide_move_twin" && [ "$(cat "$WORK/wide_move_twin.status")" = 0 ]; then
+      && run_program "$WORK/wide_move_twin.bin" "$WORK/wide_move_twin" && [ "$(cat "$WORK/wide_move_twin.status")" = 0 ] \
+      && cc -O1 -ffp-contract=off "$XFIX/schedule_twin.c" -o "$WORK/schedule_twin.bin" >"$WORK/schedule_twin.log" 2>&1 \
+      && run_program "$WORK/schedule_twin.bin" "$WORK/schedule_twin" && [ "$(cat "$WORK/schedule_twin.status")" = 0 ]; then
     for allocator in linear pin; do
-      for check in check_abi check_wide_abi check_wide_ops check_atomic check_tls_abi check_asm_rt check_fpint check_hazards check_wide_move; do
+      for check in check_abi check_wide_abi check_wide_ops check_atomic check_tls_abi check_asm_rt check_fpint check_hazards check_wide_move check_schedule; do
         if IYI_NATIVE_REGALLOC=$allocator "$check" "$DRV" >"$WORK/$check.$allocator.log" 2>&1; then
           echo "$check under $allocator: $(wc -l <"$WORK/${check#check_}_twin.out" | tr -d ' ') lines equal"
         else
@@ -1132,7 +1143,7 @@ if [ "$runs" -eq 1 ]; then
       done
     done
   else
-    cat "$WORK/abi_twin.log" "$WORK/wide_abi_twin.log" "$WORK/wide_ops_twin.log" "$WORK/atomic_twin.log" "$WORK/tls_abi_twin.log" "$WORK/hazards_twin.log" "$WORK/wide_move_twin.log" 2>/dev/null
+    cat "$WORK/abi_twin.log" "$WORK/wide_abi_twin.log" "$WORK/wide_ops_twin.log" "$WORK/atomic_twin.log" "$WORK/tls_abi_twin.log" "$WORK/hazards_twin.log" "$WORK/wide_move_twin.log" "$WORK/schedule_twin.log" 2>/dev/null
     fail "the C twins do not build and run"
   fi
 
@@ -1401,6 +1412,19 @@ prove_mutation "flags: a zero is made an xor though the setcc behind it reads th
   '    if reads_flags?(op, inst) || !inst.asm.nil? || op == XOp::JmpInd # flags-read-here' \
   '    if !inst.asm.nil? || op == XOp::JmpInd # flags-read-here' \
   check_hazards
+SCHEDULE=src/compiler/native/amd64/schedule.iyi
+prove_mutation "schedule: a register is written before its reader has run" "$SCHEDULE" \
+  '      elsif (reads[i] & writes[j]) != 0_u64 || (writes[i] & writes[j]) != 0_u64 ||' \
+  '      elsif (writes[i] & writes[j]) != 0_u64 ||' \
+  check_schedule
+prove_mutation "schedule: a result is read before it is written" "$SCHEDULE" \
+  '      if (writes[i] & reads[j]) != 0_u64 || (sets[i] && takes[j])' \
+  '      if sets[i] && takes[j]' \
+  check_schedule
+prove_mutation "schedule: a select runs before the compare whose flags it reads" "$SCHEDULE" \
+  '      if (writes[i] & reads[j]) != 0_u64 || (sets[i] && takes[j])' \
+  '      if (writes[i] & reads[j]) != 0_u64' \
+  check_schedule
 prove_mutation "rip-relative: an address inside a global is the global's first byte" "$ISEL" \
   '    m.imm = off # near-addend' \
   '    m.imm = 0_i64 # near-addend' \
@@ -2054,11 +2078,11 @@ prove_mutation "dead constants: what a written constant names is not, so a strin
   '      todo << at if r.symbol < 0' \
   check_dead_constants
 printf 'mutations: %s total, %s caught, %s host-limited\n' "$mutation_total" "$mutation_caught" "$mutation_limited"
-[ "$mutation_total" -eq 161 ] || fail "the mutation inventory is not 161"
+[ "$mutation_total" -eq 164 ] || fail "the mutation inventory is not 164"
 if [ "$runs" -eq 1 ]; then
-  [ "$mutation_caught" -eq 161 ] || fail "not every mutation was caught"
+  [ "$mutation_caught" -eq 164 ] || fail "not every mutation was caught"
 else
-  [ "$mutation_limited" -eq 161 ] || fail "the host-limited mutation inventory is incomplete"
+  [ "$mutation_limited" -eq 164 ] || fail "the host-limited mutation inventory is incomplete"
 fi
 
 echo

@@ -24,6 +24,13 @@ the answer.
 [Moving from 0.22.0](doc/migrating-0.23.0.md) has every case with the line to
 write, what answers differently, what is left out, and the known faults.
 
+**Float arithmetic in the order its results are waited for.** A `--release`
+build for x86-64 reorders each straight run of register work with floating-point
+operations in it, so that the instruction with the longest chain behind it goes
+first; what each instruction reads, and so every result, is as before (metric's
+Mandelbrot on a Zen 4 runner 5% faster than in the source's order).
+`IYI_NATIVE_SCHEDULE=0` keeps the source's order.
+
 **A counted loop's limit waits for less.** Where `--release` runs a loop up to
 the nearest of several limits, it chooses the limit by branches, so the loop's
 test no longer waits for the limits that do not bind (metric's Fannkuchredux on

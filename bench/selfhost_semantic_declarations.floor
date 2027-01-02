@@ -136,7 +136,7 @@ src/compiler/ir/numbers.iyi 23
 src/compiler/ir/opt/analysis.iyi 155
 src/compiler/ir/opt/barrier.iyi 96
 src/compiler/ir/opt/between.iyi 15
-src/compiler/ir/opt/bounds.iyi 158
+src/compiler/ir/opt/bounds.iyi 166
 src/compiler/ir/opt/bytes.iyi 40
 src/compiler/ir/opt/callgraph.iyi 21
 src/compiler/ir/opt/cfg_simplify.iyi 82
@@ -326,6 +326,7 @@ src/compiler/native/amd64/isel.iyi 363
 src/compiler/native/amd64/opcodes.iyi 157
 src/compiler/native/amd64/peephole.iyi 89
 src/compiler/native/amd64/regs.iyi 40
+src/compiler/native/amd64/schedule.iyi 12
 # file shrank: the file holds 18 declarations and every one agrees; this row was 19 while the file held more
 src/compiler/native/amd64/win64.iyi 24
 src/compiler/native/amd64/win64_eh.iyi 74
