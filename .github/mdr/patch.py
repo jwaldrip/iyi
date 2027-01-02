@@ -7,8 +7,9 @@ def sub(path, old, new):
 
 t = "kilim/bench/timing.iyi"
 sub(t, "-> Nil) : Nil\n  2.times { work.call }\n",
-    "-> Nil) : Nil\n  only = ENV[\"CASE\"]?\n  return if only && only != \"#{name}|#{rows}\"\n"
-    "  budget = only ? 4000.0 : budget_ms\n  most = only ? 100000000 : 200\n  2.times { work.call }\n")
+    "-> Nil) : Nil\n  only = ENV[\"CASE\"]?\n  return if only && !(name.starts_with?(\"Markdown\") && only == \"#{rows}\")\n"
+    "  long = only && name == \"Markdown relayout after resize\"\n"
+    "  budget = long ? 4000.0 : budget_ms\n  most = long ? 100000000 : 200\n  2.times { work.call }\n")
 sub(t, "spent < budget_ms && samples.size < 200", "spent < budget && samples.size < most")
 
 core = "kilim/bench/core.iyi"
