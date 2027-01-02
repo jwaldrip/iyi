@@ -1446,6 +1446,10 @@ pub def codegen_var(low : Lowerer, node : Var) : Nil
     lower_untyped_expression(low, node)
     return
   end
+  if read_type.is_a?(VoidType)
+    low.last = llvm_nil(low)
+    return
+  end
   var = low.current_context.vars[node.name]?
   if var.nil?
     if node.name == "self"
@@ -1518,6 +1522,12 @@ pub def codegen_assign(low : Lowerer, node : Assign) : Nil
     if param.as(LowerVar).already_loaded
       raise "BUG: Assign to already_loaded parameter #{target.name} (hosted fun.cr: create_local_copy_of_arg)"
     end
+  end
+  # A Void variable has no storage; its value is still evaluated.
+  if variable_storage_type(low, target).is_a?(VoidType)
+    codegen_node(low, node.value)
+    low.last = llvm_nil(low) unless block_ended?(low)
+    return
   end
   # The hosted codegen_assign declares the variable before it visits the value, so its alloca comes first.
   if low.current_context.vars[target.name]?.nil?

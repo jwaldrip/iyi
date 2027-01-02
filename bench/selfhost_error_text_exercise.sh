@@ -267,6 +267,10 @@ prove_mutation "a fun is not asked what its returns give" "$SEMANTIC/main_visito
   'merge_jump_values(child_type(body), @return_types)' \
   'child_type(body)' \
   -- told_only fun_returns fun_return_value || status=1
+prove_mutation "the value of an asm cannot be widened to nil" "$REPO/src/compiler/lower/cast.iyi" \
+  'return llvm_nil(low) if t.is_a?(VoidType) || (f.is_a?(VoidType) && t.is_a?(NilType))' \
+  'return llvm_nil(low) if t.is_a?(VoidType)' \
+  -- told_only asm_value accept_asm_value || status=1
 prove_mutation "a cast of a local a block assigns is told as a fault of the compiler" "$REPO/src/compiler/lower/lower.iyi" \
   '(message = low.analysed.impossible_cast_message(node, false))' \
   '(message = nil)' \

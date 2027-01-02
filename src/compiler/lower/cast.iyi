@@ -370,6 +370,8 @@ def assign_unbarriered(low : Lowerer, pointer : Value, target : Type, value_type
   return if at_terminator?(low) || TypeQueries.no_return?(value_type)
   target = specialize_mixed_union(TypeIndirection.remove_indirection(target))
   value_type = specialize_mixed_union(TypeIndirection.remove_indirection(value_type))
+  # A Void place holds nothing.
+  return if target.is_a?(VoidType)
   if TypeIndirection.one_form?(target, value_type)
     return if target.nil_type?
     # Hosted store_value: a value passed indirectly is copied from memory to memory (store_indirect_value names a
@@ -383,7 +385,10 @@ def assign_unbarriered(low : Lowerer, pointer : Value, target : Type, value_type
     clear_value_holes(low, pointer, target)
     return
   end
+  # A Void is the value of an `asm` with no output: a union takes its type id (hosted store_void_in_union), and every
+  # other place takes nothing.
   if value_type.is_a?(VoidType)
+    store_in_union(low, target, pointer, value_type, value) if target.is_a?(MixedUnionType)
     return
   end
   # The hosted `assign_distinct(NilableReferenceUnionType, _)` (cast.cr:120) and the nil case of `upcast_distinct` (cast.cr:561):
@@ -710,7 +715,7 @@ pub def store_in_union(low : Lowerer, union_type : Type, union_pointer : Value, 
   area = mixed_union_value_area(struct_ir)
   store_aligned(low, nonmixed_type_id_of_value(low, value, value_type), union_type_id_ptr(low, struct_ir, union_pointer))
   kind = primitive_kind(value_type)
-  if value_type.is_a?(NilType)
+  if value_type.is_a?(NilType) || value_type.is_a?(VoidType)
     if low.typer.moved_whole?(area)
       clear_union_holes(low, struct_ir, union_pointer, 0_i64)
       return
@@ -805,6 +810,12 @@ pub def upcast(low : Lowerer, value : Value, from : Type, to : Type) : Value
   t = specialize_mixed_union(TypeIndirection.remove_indirection(to))
   return value if TypeIndirection.one_form?(f, t)
   refuse_union_metaclass_widening(f, t)
+  return llvm_nil(low) if t.is_a?(VoidType) || (f.is_a?(VoidType) && t.is_a?(NilType))
+  # A Void widens into a nilable as nil does.
+  if f.is_a?(VoidType)
+    return low.builder.const_null(low.typer.llvm_type(t)) if t.is_a?(NilableType) || t.is_a?(NilableReferenceUnionType)
+    return make_nilable_fun(low, t.as(NilableProcType).proc_type) if t.is_a?(NilableProcType)
+  end
   if t.is_a?(MetaclassType) || t.is_a?(VirtualMetaclassType) || t.is_a?(VirtualType) || t.is_a?(ReferenceUnionType)
     return value
   end

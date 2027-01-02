@@ -1,0 +1,47 @@
+# The value of an `asm` with no output is a Void. Each place such a value can go: a variable, a def's result, a branch
+# joined with nil or with another type, and a block's result.
+@[Unsafe("the fixture holds inline asm statements")]
+module accept_asm_value
+
+def relax : Nil
+  asm("nop" :::: "volatile")
+end
+
+def spin
+  asm("nop" :::: "volatile")
+end
+
+def backoff(n : Int32)
+  if n > 0
+    asm("nop" :::: "volatile")
+  else
+    nil
+  end
+end
+
+def word(n : Int32)
+  n > 0 ? "text" : asm("nop" :::: "volatile")
+end
+
+def number(n : Int32)
+  n > 0 ? 5 : asm("nop" :::: "volatile")
+end
+
+def twice(&)
+  yield
+  yield
+end
+
+x = asm("nop" :::: "volatile")
+y = spin
+backoff(1)
+backoff(0)
+relax
+puts word(1).to_s
+puts word(0).is_a?(String).to_s
+puts number(1).to_s
+puts number(0).is_a?(Int32).to_s
+z = twice do
+  asm("nop" :::: "volatile")
+end
+puts "done"

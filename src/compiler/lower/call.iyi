@@ -1562,9 +1562,6 @@ pub def codegen_call_with_block(low : Lowerer, node : Compiler::Syntax::Ast::Cal
   if def_node.uses_block_arg?
     pending_visit_node("a call to a def with a &block parameter (hosted call.cr: codegen_call_with_block_as_fun_literal, closures)")
   end
-  if ret.is_a?(VoidType)
-    pending_visit_node("a block call of type void (hosted codegen_call_with_block, the void result)")
-  end
   body_t = low.analysed.type_of?(def_node.body)
   if body_t.nil? && (low.analysed.leaf_call_below?(block.body) || reads_untyped_local?(low, block.body))
     # The block ends in a call on an abstract type no concrete class descends from, or in a variable the tests around it
