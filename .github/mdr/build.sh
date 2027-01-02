@@ -44,5 +44,13 @@ while read -r name ref rest; do
   esac
   (cd kilim && IYI_CACHE_DIR=$(mktemp -d) "$iyi" build --release -o "$OLDPWD/out/core-$name$exe" bench/core.iyi)
   echo "$name" >> out/arms
+  if [ "$name" = base ]; then
+    # The same compiler with wrap_row copied into wrap, as LLVM did it.
+    cp -r kilim kilim-inl
+    sed -i 's/^  def wrap_row(/  @[AlwaysInline]\n  def wrap_row(/' kilim-inl/kilim/markdown_view.iyi
+    grep -q -A1 'AlwaysInline' kilim-inl/kilim/markdown_view.iyi
+    (cd kilim-inl && IYI_CACHE_DIR=$(mktemp -d) "$iyi" build --release -o "$OLDPWD/out/core-rowinl$exe" bench/core.iyi)
+    echo rowinl >> out/arms
+  fi
 done < probe/.github/mdr/arms.txt
 ls -l out
