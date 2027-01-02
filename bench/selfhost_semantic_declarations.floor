@@ -455,7 +455,7 @@ src/compiler/semantic/macro_bindings.iyi 34
 # t13 batch + allocate: 812 -> 813 measured; expected 811 (master 809 + allocate 2); the extra +2 is from the batch branches' main_visitor declarations whose own floors were not raised (not attributed per branch)
 # 1410 -> 1401: what a block typed twice kept is taken back (c44c84f59b): the file went from 1428 to 1419 declarations, and 18 differ as before
 # 0.23.0-rc1: what the proof mends deleted was one matched declaration (1639 to 1638), and 18 differ as before
-src/compiler/semantic/main_visitor.iyi 1738
+src/compiler/semantic/main_visitor.iyi 1739
 # file shrank: the file holds 117 declarations and every one agrees; this row was 119 while the file held more
 src/compiler/semantic/match.iyi 117
 # file shrank: the file holds 64 declarations and every one agrees; this row was 67 while the file held more
@@ -484,7 +484,7 @@ src/compiler/semantic/thread_locals.iyi 13
 # t17 batch: 1205 measured with the lowering's impossible-cast table; dropping SemanticProgram#impossible_casts (one declaration that agreed) = 1204, measured 1204 of 1205 (the one that differs is the std Enumerable panic, as on t16-batch)
 src/compiler/semantic/top_level.iyi 1802
 # file shrank: the file holds 19 declarations and every one agrees; this row was 20 while the file held more
-src/compiler/semantic/type_node_host.iyi 20
+src/compiler/semantic/type_node_host.iyi 21
 # file shrank: the file holds 32 declarations and every one agrees; this row was 33 while the file held more
 src/compiler/semantic/type_nodes.iyi 36
 src/compiler/semantic/typed.iyi 197
@@ -547,13 +547,13 @@ src/compiler/types/types.iyi 377
 src/compiler/types/unification.iyi 8
 src/iyi/array.iyi 113
 src/iyi/atomic.iyi 11
-src/iyi/chaos.iyi 81
+src/iyi/chaos.iyi 84
 src/iyi/chaos_points.iyi 7
 src/iyi/concurrency.iyi 641
 # Windows takes the `{% if flag?(:win32) %}` arm of IyiSchedulerState that declares
 # `@deadline_timer` and `stdin_waiter`: two more instance variables, both agreeing.
 # CI's Windows host (x86-64) measures 623 of 623 (Tuntii/iyi run 51010633848).
-src/iyi/concurrency.iyi@windows 630
+src/iyi/concurrency.iyi@windows 643
 # A Windows host (x86-64) measures 614 of 614 (tssh, 5df79f79e4).
 src/iyi/enum.iyi 16
 src/iyi/file.iyi 9

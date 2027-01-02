@@ -457,7 +457,7 @@ src/compiler/semantic/local_flow.iyi 104
 src/compiler/semantic/local_table.iyi 58
 # file shrank: the file holds 33 declarations and every one agrees; this row was 34 while the file held more
 src/compiler/semantic/macro_bindings.iyi 33
-src/compiler/semantic/main_visitor.iyi 1758
+src/compiler/semantic/main_visitor.iyi 1759
 # file shrank: the file holds 119 declarations and every one agrees; this row was 121 while the file held more
 src/compiler/semantic/match.iyi 119
 # file shrank: the file holds 63 declarations and every one agrees; this row was 66 while the file held more
@@ -485,7 +485,7 @@ src/compiler/semantic/std_hints.iyi 24
 src/compiler/semantic/thread_locals.iyi 10
 src/compiler/semantic/top_level.iyi 1780
 # file shrank: the file holds 19 declarations and every one agrees; this row was 20 while the file held more
-src/compiler/semantic/type_node_host.iyi 20
+src/compiler/semantic/type_node_host.iyi 21
 # file shrank: the file holds 32 declarations and every one agrees; this row was 33 while the file held more
 src/compiler/semantic/type_nodes.iyi 36
 src/compiler/semantic/typed.iyi 197
@@ -549,7 +549,7 @@ src/compiler/types/types.iyi 351
 src/compiler/types/unification.iyi 8
 src/iyi/array.iyi 109
 src/iyi/atomic.iyi 9
-src/iyi/chaos.iyi 65
+src/iyi/chaos.iyi 68
 src/iyi/chaos_points.iyi 7
 src/iyi/concurrency.iyi 764
 src/iyi/concurrency.iyi@darwin 764
