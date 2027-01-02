@@ -2263,6 +2263,20 @@ if [ "$CAN_RUN_MACHO" -eq 1 ] || [ "$CAN_RUN_ELF" -eq 1 ]; then
     "$REPO/src/compiler/semantic/main_visitor.iyi" \
     '    !locals.nil? && locals.includes?(name)' '    false' -- \
     closure_run_refusal_check pipeline_closure_defer_own || status=1
+  # A declaration a macro's write widens, in a def whose closured variable is typed again on the spot: the refusal the
+  # probe raises was taken for one no other typing takes back, and the declaration was never typed again ("local 'v' is
+  # read as Int32 before a write the port met only while typing widens it").
+  if closure_run_check "$WORK/tool$EXE" pipeline_closure_macro_widen; then
+    echo "  pipeline_closure_macro_widen runs as hosted's: $(tr '\n' ' ' < "$WORK/pipeline_closure_macro_widen.runcheck.typed.out")"
+  else
+    echo "  FAIL: pipeline_closure_macro_widen does not run as hosted's"
+    status=1
+  fi
+  prove_mutation "a declaration a macro's write widened is not typed again after a body typed on the spot" \
+    "$REPO/src/compiler/compiler.iyi" \
+    '      if ClosuredHints.in_place_used? && ClosuredHints.certain? && !ClosuredHints.declared_noted? && !retyped && !LateInstances.typed_again? && !LateInstances.discovering? && !LateInstances.unsettled?' \
+    '      if ClosuredHints.in_place_used? && ClosuredHints.certain? && !retyped && !LateInstances.typed_again? && !LateInstances.discovering? && !LateInstances.unsettled?' -- \
+    closure_run_refusal_check pipeline_closure_macro_widen || status=1
   # A read hosted leaves unbound: a proc closes over `x`, `[x].class` is read, and a block (not a closure) then assigns it
   # again, so hosted marks the variable mutably closured without binding that read, and prints Int32 for it, not the
   # union its slot holds. The walk tells the reads hosted binds from the ones it leaves unbound; the program was refused by

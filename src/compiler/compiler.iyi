@@ -316,7 +316,7 @@ pub class Compiler
       # Another run does not take back a type that grows without end.
       break if first && (ClosuredHints.endless?(first) || @probe_errors.any? { |said| ClosuredHints.endless?(said) })
       retyped = first == RETYPED
-      if ClosuredHints.in_place_used? && ClosuredHints.certain? && !retyped && !LateInstances.typed_again? && !LateInstances.discovering? && !LateInstances.unsettled?
+      if ClosuredHints.in_place_used? && ClosuredHints.certain? && !ClosuredHints.declared_noted? && !retyped && !LateInstances.typed_again? && !LateInstances.discovering? && !LateInstances.unsettled?
         # No body typed on the spot led to what is wrong.
         break
       elsif ClosuredHints.in_place_used? && !retyped
