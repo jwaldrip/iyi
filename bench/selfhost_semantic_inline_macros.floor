@@ -641,6 +641,8 @@ src/std/http3.iyi 119
 src/std/http3_frame.iyi 98
 src/std/http3_session.iyi 186
 src/std/http_proxy.iyi 7
+src/std/icmp.iyi 23
+src/std/icmp.iyi@windows 42
 src/std/idna.iyi 56
 src/std/indexable.iyi 58
 src/std/ini.iyi 14

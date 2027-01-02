@@ -14,7 +14,7 @@ post-quantum signatures and key exchange, Merkle Tree Certificates,
 `std/region`, `iyi test --list` and test receipts, `iyi perf`, and large parts
 of the optimizer, the back ends and the collector. Also in this release: work by
 @Tuntii, @MrSpy00, @xRookieFight, Mahir Gul, Onurcan Genç, Caner Mastan,
-@nejdetkadir, @stevegeek, @hahwul and @devmdeniz.
+@nejdetkadir, @stevegeek, @hahwul, Ahmet Özdemir (@ahmtozdmr) and @devmdeniz.
 
 **What a user must change.** Most programs nothing: of 27 public projects that
 build with 0.22.0, 20 build as they are. `iyi check` names the lines of the
@@ -102,6 +102,15 @@ repaired (see Fixed).
   (draft-ietf-plants-merkle-tree-certs-09), verified by `std/x509` and
   negotiated by `std/tls`.
 - **Property tests and allocation budgets**, `std/property` and `std/budget`.
+- **`std/icmp`, ping a host** (#468, @ahmtozdmr): `Icmp.ping(host,
+  timeout_ms:, size:)` sends one ICMP echo request over IPv4 or IPv6 and
+  answers a `PingReply` (who answered, how many bytes, how long it took), a
+  `SocketError` (timed out, no route, name not found, not permitted) or
+  `Cancelled`. The wait parks the task, and only a message that echoes the
+  whole request, random bytes first, counts as the reply. Linux and macOS use
+  a datagram ICMP socket, and Linux a raw one where that is refused; Windows
+  uses iphlpapi's `IcmpSendEcho2`, which needs no administrator and adds
+  `iphlpapi.dll` to the DLLs a program may import.
 - **`std/region`**, raw bytes bump-allocated and freed all at once,
   `@[Unsafe]` (#431, @jwaldrip).
 - **`T.as_written(node)` in a macro** writes a type, default value or annotation
