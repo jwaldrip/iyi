@@ -89,35 +89,180 @@ sdone:
   ret void
 }
 
-; Unsigned 128-bit division by restoring shift and subtract, from bit 127 down to bit 0. The result is the quotient
-; when want is 0 and the remainder otherwise.
+; The zero bits above the top set one of a word that is not zero, by halves.
+define internal i64 @iyi_native_clz(i64 %v) {
+entry:
+  %c32 = icmp ult i64 %v, 4294967296
+  %s32 = select i1 %c32, i64 32, i64 0
+  %v32 = shl i64 %v, %s32
+  %c16 = icmp ult i64 %v32, 281474976710656
+  %s16 = select i1 %c16, i64 16, i64 0
+  %v16 = shl i64 %v32, %s16
+  %n16 = add i64 %s32, %s16
+  %c8 = icmp ult i64 %v16, 72057594037927936
+  %s8 = select i1 %c8, i64 8, i64 0
+  %v8 = shl i64 %v16, %s8
+  %n8 = add i64 %n16, %s8
+  %c4 = icmp ult i64 %v8, 1152921504606846976
+  %s4 = select i1 %c4, i64 4, i64 0
+  %v4 = shl i64 %v8, %s4
+  %n4 = add i64 %n8, %s4
+  %c2 = icmp ult i64 %v4, 4611686018427387904
+  %s2 = select i1 %c2, i64 2, i64 0
+  %v2 = shl i64 %v4, %s2
+  %n2 = add i64 %n4, %s2
+  %c1 = icmp ult i64 %v2, 9223372036854775808
+  %s1 = select i1 %c1, i64 1, i64 0
+  %n1 = add i64 %n2, %s1
+  ret i64 %n1
+}
+
+; The quotient of the 128 bits u1:u0 by v, and the remainder, as q | r << 64, where u1 is less than v (Hacker's Delight
+; 9-4, divlu: two digits of 32 bits, each one 64-bit division and at most two corrections).
+define internal i128 @iyi_native_divlu(i64 %u1, i64 %u0, i64 %v) {
+entry:
+  %s = call i64 (i64) @iyi_native_clz(i64 %v)
+  %vs = shl i64 %v, %s
+  %vn1 = lshr i64 %vs, 32
+  %vn0 = and i64 %vs, 4294967295
+  %back = sub i64 63, %s
+  %low1 = lshr i64 %u0, 1
+  %carried = lshr i64 %low1, %back
+  %high = shl i64 %u1, %s
+  %un32 = or i64 %high, %carried
+  %un10 = shl i64 %u0, %s
+  %un1 = lshr i64 %un10, 32
+  %un0 = and i64 %un10, 4294967295
+  %g1 = udiv i64 %un32, %vn1
+  %g1v = mul i64 %g1, %vn1
+  %h1 = sub i64 %un32, %g1v
+  br label %fix1
+fix1:
+  %q1 = phi i64 [ %g1, label %entry ], [ %q1less, label %less1 ]
+  %r1 = phi i64 [ %h1, label %entry ], [ %r1more, label %less1 ]
+  %big1 = icmp uge i64 %q1, 4294967296
+  br i1 %big1, label %less1, label %check1
+check1:
+  %l1 = mul i64 %q1, %vn0
+  %s1 = shl i64 %r1, 32
+  %t1 = or i64 %s1, %un1
+  %over1 = icmp ugt i64 %l1, %t1
+  br i1 %over1, label %less1, label %second
+less1:
+  %q1less = sub i64 %q1, 1
+  %r1more = add i64 %r1, %vn1
+  %small1 = icmp ult i64 %r1more, 4294967296
+  br i1 %small1, label %fix1, label %second
+second:
+  %d1 = phi i64 [ %q1, label %check1 ], [ %q1less, label %less1 ]
+  %un32s = shl i64 %un32, 32
+  %mid = or i64 %un32s, %un1
+  %d1v = mul i64 %d1, %vs
+  %un21 = sub i64 %mid, %d1v
+  %g0 = udiv i64 %un21, %vn1
+  %g0v = mul i64 %g0, %vn1
+  %h0 = sub i64 %un21, %g0v
+  br label %fix0
+fix0:
+  %q0 = phi i64 [ %g0, label %second ], [ %q0less, label %less0 ]
+  %r0 = phi i64 [ %h0, label %second ], [ %r0more, label %less0 ]
+  %big0 = icmp uge i64 %q0, 4294967296
+  br i1 %big0, label %less0, label %check0
+check0:
+  %l0 = mul i64 %q0, %vn0
+  %s0 = shl i64 %r0, 32
+  %t0 = or i64 %s0, %un0
+  %over0 = icmp ugt i64 %l0, %t0
+  br i1 %over0, label %less0, label %done
+less0:
+  %q0less = sub i64 %q0, 1
+  %r0more = add i64 %r0, %vn1
+  %small0 = icmp ult i64 %r0more, 4294967296
+  br i1 %small0, label %fix0, label %done
+done:
+  %d0 = phi i64 [ %q0, label %check0 ], [ %q0less, label %less0 ]
+  %un21s = shl i64 %un21, 32
+  %last = or i64 %un21s, %un0
+  %d0v = mul i64 %d0, %vs
+  %rs = sub i64 %last, %d0v
+  %rem = lshr i64 %rs, %s
+  %d1s = shl i64 %d1, 32
+  %q = or i64 %d1s, %d0
+  %qw = zext i64 %q to i128
+  %remw = zext i64 %rem to i128
+  %remh = shl i128 %remw, 64
+  %out = or i128 %remh, %qw
+  ret i128 %out
+}
+
+; Unsigned 128-bit division. The result is the quotient when want is 0 and the remainder otherwise, and zero for a zero
+; divisor. A divisor of 64 bits divides the dividend's two words in turn; a wider one leaves a quotient of 64 bits at
+; most, which the divisor's top 64 bits tell to within one (Hacker's Delight 9-5).
 define internal i128 @iyi_native_udivmod(i128 %a, i128 %b, i128 %want) {
 entry:
-  %bz = icmp eq i128 %b, 0
+  %al = trunc i128 %a to i64
+  %atop = lshr i128 %a, 64
+  %ah = trunc i128 %atop to i64
+  %bl = trunc i128 %b to i64
+  %btop = lshr i128 %b, 64
+  %bh = trunc i128 %btop to i64
   %wr = icmp ne i128 %want, 0
-  br i1 %bz, label %zero, label %head
+  %narrow = icmp eq i64 %bh, 0
+  br i1 %narrow, label %by64, label %by128
+by64:
+  %bz = icmp eq i64 %bl, 0
+  br i1 %bz, label %zero, label %nonzero
 zero:
   ret i128 0
-head:
-  %i = phi i128 [ 127, label %entry ], [ %i2, label %body ]
-  %q = phi i128 [ 0, label %entry ], [ %q2, label %body ]
-  %r = phi i128 [ 0, label %entry ], [ %r2, label %body ]
-  %more = icmp sge i128 %i, 0
-  br i1 %more, label %body, label %exit
-body:
-  %sh = lshr i128 %a, %i
-  %bit = and i128 %sh, 1
-  %r1 = shl i128 %r, 1
-  %r1b = or i128 %r1, %bit
-  %ge = icmp uge i128 %r1b, %b
-  %rs = sub i128 %r1b, %b
-  %r2 = select i1 %ge, i128 %rs, i128 %r1b
-  %qb = shl i128 1, %i
-  %qo = or i128 %q, %qb
-  %q2 = select i1 %ge, i128 %qo, i128 %q
-  %i2 = sub i128 %i, 1
-  br label %head
-exit:
+nonzero:
+  %short = icmp eq i64 %ah, 0
+  br i1 %short, label %words, label %long
+words:
+  %wq = udiv i64 %al, %bl
+  %wqb = mul i64 %wq, %bl
+  %wrem = sub i64 %al, %wqb
+  %wqw = zext i64 %wq to i128
+  %wremw = zext i64 %wrem to i128
+  %wout = select i1 %wr, i128 %wremw, i128 %wqw
+  ret i128 %wout
+long:
+  %qh = udiv i64 %ah, %bl
+  %qhb = mul i64 %qh, %bl
+  %rh = sub i64 %ah, %qhb
+  %low = call i128 (i64, i64, i64) @iyi_native_divlu(i64 %rh, i64 %al, i64 %bl)
+  %ql = trunc i128 %low to i64
+  %lrem = lshr i128 %low, 64
+  %qlw = zext i64 %ql to i128
+  %qhw = zext i64 %qh to i128
+  %qhs = shl i128 %qhw, 64
+  %lq = or i128 %qhs, %qlw
+  %lout = select i1 %wr, i128 %lrem, i128 %lq
+  ret i128 %lout
+by128:
+  %n = call i64 (i64) @iyi_native_clz(i64 %bh)
+  %back = sub i64 63, %n
+  %bhs = shl i64 %bh, %n
+  %bl1 = lshr i64 %bl, 1
+  %blc = lshr i64 %bl1, %back
+  %vtop = or i64 %bhs, %blc
+  %half = lshr i128 %a, 1
+  %halfl = trunc i128 %half to i64
+  %halftop = lshr i128 %half, 64
+  %halfh = trunc i128 %halftop to i64
+  %t = call i128 (i64, i64, i64) @iyi_native_divlu(i64 %halfh, i64 %halfl, i64 %vtop)
+  %tq = trunc i128 %t to i64
+  %est = lshr i64 %tq, %back
+  %some = icmp ne i64 %est, 0
+  %dec = zext i1 %some to i64
+  %under = sub i64 %est, %dec
+  %underw = zext i64 %under to i128
+  %prod = mul i128 %underw, %b
+  %rest = sub i128 %a, %prod
+  %more = icmp uge i128 %rest, %b
+  %inc = zext i1 %more to i128
+  %q = add i128 %underw, %inc
+  %restless = sub i128 %rest, %b
+  %r = select i1 %more, i128 %restless, i128 %rest
   %out = select i1 %wr, i128 %r, i128 %q
   ret i128 %out
 }

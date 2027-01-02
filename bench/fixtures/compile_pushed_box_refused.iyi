@@ -1,0 +1,14 @@
+# `Array#<<` given a box of one type where another is held: a restriction lets it through, and the store refuses it.
+class Box(T)
+  def initialize(@v : T)
+  end
+
+  def v : T
+    @v
+  end
+end
+
+a = [] of Box(Int32 | String) | Nil
+a << Box(String).new("hello")
+x = a[0]
+puts x.v if x

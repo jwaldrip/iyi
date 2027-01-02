@@ -1843,6 +1843,26 @@ print("copy renaming: a copy whose source dies merges; the copy whose source is 
 PY
 }
 
+# One register two copies write, as a loop's phi: a source that lives on while it is written again keeps the first copy,
+# and the second merges all the same.
+check_copy_phi() {
+  local ignored=$1 exe="$WORK/copy-phi-$RANDOM$EXE" out="$WORK/copy-phi.out"
+  if ! ./bin/iyi build -o "$(native_path "$exe")" "$(native_path "$FIX_RA/copy_phi.iyi")" >"$WORK/copy-phi.log" 2>&1; then
+    cat "$WORK/copy-phi.log"
+    return 2
+  fi
+  if ! "$exe" >"$out" 2>&1; then
+    echo "copy phi fixture could not run"
+    return 2
+  fi
+  if [ "$(head -n 1 "$out" | tr -d '\r')" != "merged 1" ] || [ "$(grep -c '^  Mov/64' "$out")" -ne 1 ]; then
+    echo "a register written by two copies (one merge, one copy left):"
+    cat "$out"
+    return 1
+  fi
+  echo "a register two copies write: the copy from a value that lives on stays, the other merges"
+}
+
 # A copy on a way seldom taken, between a value that lives across a call and one that lives across none, is left as it is.
 check_copy_rare() {
   local ignored=$1 exe="$WORK/copy-rare-$RANDOM$EXE" out="$WORK/copy-rare.out"
@@ -1972,6 +1992,13 @@ if check_copy_rename "$DRV" >"$WORK/copy_rename.pristine.log" 2>&1; then
 else
   cat "$WORK/copy_rename.pristine.log"
   fail "copy renaming fixture"
+fi
+
+if check_copy_phi "$DRV" >"$WORK/copy_phi.pristine.log" 2>&1; then
+  cat "$WORK/copy_phi.pristine.log"
+else
+  cat "$WORK/copy_phi.pristine.log"
+  fail "copy phi fixture"
 fi
 
 if check_copy_rare "$DRV" >"$WORK/copy_rare.pristine.log" 2>&1; then
@@ -2401,8 +2428,8 @@ prove_mutation "coalescing: merge a general value with a floating-point one" \
   '      nil'
 prove_mutation "coalescing: a destination redefined while its source lives is merged with it" \
   src/compiler/native/regalloc_linear.iyi check_copy_redefined \
-  '        conflict[d_k] = true if d_k >= 0 && !own && bit?(live, cand_src[d_k])' \
-  '        conflict[d_k] = false if d_k >= 0 && !own && bit?(live, cand_src[d_k])'
+  '          conflict[d_k] = true if !own && bit?(live, cand_src[d_k])' \
+  '          conflict[d_k] = false if !own && bit?(live, cand_src[d_k])'
 prove_mutation "caller-saved crossing: the values a call crosses in caller-saved registers are not saved" \
   src/compiler/native/regalloc_linear.iyi check_caller_saved_cross \
   '  scan.insert_call_saves
@@ -2719,6 +2746,10 @@ prove_mutation "set aside: a value is not read again where the rare way ends" \
   src/compiler/native/regalloc_linear.iyi check_set_aside \
   '          behind[b] << access(true, v, slot)' \
   '          nil'
+prove_mutation "copy merge: a register two copies write is asked of its first source alone" \
+  src/compiler/native/regalloc_linear.iyi check_copy_phi \
+  '      next unless k < 0 && sources < sources_most # coalesce-once' \
+  '      next unless dst_head[d] < 0 # coalesce-once'
 prove_mutation "rare copy: a value across a call is merged with one that is across none on a way seldom taken" \
   src/compiler/native/regalloc_linear.iyi check_copy_rare \
   '      apart = bit?(across, d) != bit?(across, s) && (cold ||= block_coldness(fn, scan.succs, scan.loops.depth))[cand_at[k]] > 0 # coalesce-rare-copy' \

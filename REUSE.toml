@@ -88,6 +88,15 @@ precedence = "override"
 SPDX-FileCopyrightText = "National Institute of Standards and Technology"
 SPDX-License-Identifier = "LicenseRef-NIST-Software"
 
+# iyi: a subset of NIST's ACVP vectors for SLH-DSA key generation, which
+# `bench/std_slhdsa_exercise.sh` checks std/slhdsa against; NIST's notice,
+# the source and what was changed are in the NOTICE beside them.
+[[annotations]]
+path = ["bench/std_slhdsa_fixture/slhdsa_acvp_keygen.tsv", "bench/std_slhdsa_fixture/NOTICE"]
+precedence = "override"
+SPDX-FileCopyrightText = "National Institute of Standards and Technology"
+SPDX-License-Identifier = "LicenseRef-NIST-Software"
+
 # The IETF PLANTS MTC demo's generated certificate fixtures and keys.
 [[annotations]]
 path = ["bench/std_mtc_fixture/**"]

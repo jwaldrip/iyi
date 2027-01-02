@@ -14,7 +14,7 @@ post-quantum signatures and key exchange, Merkle Tree Certificates,
 `std/region`, `iyi test --list` and test receipts, `iyi perf`, and large parts
 of the optimizer, the back ends and the collector. Also in this release: work by
 @Tuntii, @MrSpy00, @xRookieFight, Mahir Gul, Onurcan Genç, Caner Mastan,
-@nejdetkadir and @stevegeek.
+@nejdetkadir, @stevegeek, @hahwul, Ahmet Özdemir (@ahmtozdmr) and @devmdeniz.
 
 **What a user must change.** Most programs nothing: of 27 public projects that
 build with 0.22.0, 20 build as they are. `iyi check` names the lines of the
@@ -101,7 +101,21 @@ repaired (see Fixed).
 - **`std/mtc`** (#305, @jwaldrip): Merkle Tree Certificates
   (draft-ietf-plants-merkle-tree-certs-09), verified by `std/x509` and
   negotiated by `std/tls`.
+- **`std/slhdsa`** (#465, @onurcangnc): SLH-DSA (FIPS 205), the hash-based
+  signature, in its twelve parameter sets (SHA2 and SHAKE; 128, 192 and 256;
+  `s` and `f`), the pure mode with a context, hedged or deterministic. It is
+  not in `std/x509` or `std/tls` and has not been audited. Signing with an `s`
+  set takes 5 to 30 seconds.
 - **Property tests and allocation budgets**, `std/property` and `std/budget`.
+- **`std/icmp`, ping a host** (#468, @ahmtozdmr): `Icmp.ping(host,
+  timeout_ms:, size:)` sends one ICMP echo request over IPv4 or IPv6 and
+  answers a `PingReply` (who answered, how many bytes, how long it took), a
+  `SocketError` (timed out, no route, name not found, not permitted) or
+  `Cancelled`. The wait parks the task, and only a message that echoes the
+  whole request, random bytes first, counts as the reply. Linux and macOS use
+  a datagram ICMP socket, and Linux a raw one where that is refused; Windows
+  uses iphlpapi's `IcmpSendEcho2`, which needs no administrator and adds
+  `iphlpapi.dll` to the DLLs a program may import.
 - **`std/region`**, raw bytes bump-allocated and freed all at once,
   `@[Unsafe]` (#431, @jwaldrip).
 - **`T.as_written(node)` in a macro** writes a type, default value or annotation
@@ -114,6 +128,8 @@ repaired (see Fixed).
 - **`iyi perf FILE`** builds a program that counts its allocations, runs it and
   reports what it cost; `--save` keeps that as a baseline, and `--compare` fails
   a change that allocates more (#445, @jwaldrip).
+- **The VS Code extension shows the iyi logo on `.iyi` files** (#480, Mehmet
+  Deniz Kumcu, @devmdeniz).
 - **`iyi lsp`** in one process: references, renames and calls through a whole
   workspace while hover and completion go on.
 - **`--debug` together with `--release`**, on three systems.
@@ -125,6 +141,10 @@ repaired (see Fixed).
 
 ### Changed
 
+- **`--release` on x86-64 divides once for a quotient and a remainder** of the
+  same two numbers, where it divided twice. Writing a `Float64` as text takes
+  one such pair for each digit before its point (#490,
+  @jwaldrip).
 - **The collector does less for the same program.** A mark that runs alone asks
   for an object's memory eight objects before it scans it (a binary-trees run on
   one core pauses about 8% less), an object's layout is read from an index by
@@ -132,6 +152,11 @@ repaired (see Fixed).
   words at a time, and a warm run taken off an arena is walked no further than
   it is cut. The compiler, built with this runtime, runs 9% fewer instructions
   building a small program.
+- **`Base64.encode` and `Base64.decode` in `--release` are faster than 0.22.0's
+  on x86-64.** Their loops were written for LLVM; the native back end made them
+  1.10 and 1.08 times 0.22.0's time on Linux. `decode` reads each character's
+  value already shifted into its place, and `encode` stores its character pairs
+  as it reads them (#495, @jwaldrip).
 - **A shift by a variable count is copied into its caller.** `<<` and `>>` did a
   negative count by calling each other, so neither was; each does both itself
   now. The answers are the same for every width and count.
@@ -180,7 +205,7 @@ repaired (see Fixed).
   Windows the code those sites take is 73% smaller in kilim's `bench/core` and
   63% smaller in iyi-metric.
   A program carries the class names a failed `.as` can print, those its source
-  types allow, and no longer every type's (#486, @jwaldrip).
+  types allow, and no longer every type's (#486 and #484, @jwaldrip).
 - **A `--release` build after an edit that changes no code takes a third to
   two thirds less.** An unused constant, or any edit that leaves the lowered
   program as it was, writes the last build's executable again instead of
@@ -206,6 +231,15 @@ repaired (see Fixed).
   `/agggtaaa|tttaccct/` and its like carry their state over two bytes at once,
   three instructions waiting on the turn before where six did, and read their
   256 masks with no bounds check.
+- **An element of an array that is read and written is named by each access on
+  x86-64**, base, index and size, where a `lea` made its address first: a swap's
+  loop reads each element one instruction sooner (#490, @jwaldrip).
+- **A `--release` loop that carries a borrow is shorter.** Where a branch picks
+  a number and the opposite of its test, as a subtraction of long numbers does
+  for the borrow, the test is compared again with the opposite predicate
+  instead of keeping its first answer in a register and flipping it: the
+  per-limb loops of `BigInt`'s subtraction and division wait 3 instructions for
+  the borrow of the limb before, where they waited 5 (#490, @jwaldrip).
 - **Reversing and translating ASCII text is faster** (#485, @jwaldrip): `String#reverse` copies an
   ASCII byte without looking back for the character it ends, and `tr` with two
   ASCII sets reads each byte through a table of bytes.
@@ -213,14 +247,16 @@ repaired (see Fixed).
   one has not, unless it has exception funclets, reads an argument from the
   stack or asks for `"frame-pointer"="all"`: no `push rbp`, `lea rbp` or
   `pop rbp`, and rbp holds values. Its unwind data describes it without them and
-  CodeView finds its variables from rsp. iyi-metric's Threadring takes about 6%
-  less time on Windows.
+  CodeView finds its variables from rsp, a fifth argument left on the stack
+  among them (#484, @jwaldrip). iyi-metric's Threadring takes about 6% less time
+  on Windows.
 - **Smaller code on x86-64.** A register is zeroed with `xor` wherever nothing
   reads the flags afterwards (#486, @jwaldrip), and only a register that may have held an address is
   emptied when its value dies. On Windows iyi-metric's code is 31 KB smaller (5%)
   and kilim's `bench/core` 61 KB smaller (5%). An address a fixed distance into a
   global, as a string literal's bytes are, is one instruction, for another 12 KB
-  and 19 KB (2%).
+  and 19 KB (2%); an address outside the global is added in a register, which
+  every distance reaches (#484, @jwaldrip).
 - **Faster library**: `to_s` of integers, comparing, copying and trimming
   strings, `StaticArray`, `Hash#dup` (@jwaldrip), and a collector that asks for
   fewer helper threads.
@@ -274,6 +310,17 @@ repaired (see Fixed).
   `llvm.bitreverse` swaps the bytes first. `std/aead`'s GHASH reverses its words
   with it: `std/tls`'s ciphers (`bench/tls_speed`) take 1.12 times 0.22.0's
   instructions, where they took 1.23.
+- **`--release` keeps what a loop carries in one place.** A loop that mixes many
+  words a turn, as Salsa20 does, no longer moves each to another register or to
+  the stack at the end of the turn: `std/password`'s scrypt takes 17% fewer
+  instructions. Loops of a few turns are written out up to 500 instructions, so
+  Blowfish's sixteen rounds are: `std/password`'s checks take a further 8%
+  fewer.
+- **128-bit `//` and `%` take a few instructions.** They took a loop of 128
+  steps: `std/int`'s checks ran a twentieth of the instructions in them after.
+- **`"ab" * n` copies what it has written, doubling, instead of one piece a
+  turn.** `std/hpack`'s checks take 1.09 G instructions with `--release` where
+  they took 2.74 G.
 - **JSON numbers of 16 to 18 digits are read without a copy of their text.** A
   double written in full has seventeen: reading such a document with
   `PullParser` or `from_json` takes a fifth fewer instructions, and nothing is
@@ -287,6 +334,15 @@ repaired (see Fixed).
   allocation entry of its own, its size class worked out while the program is
   compiled, and a chunk taken back off a list is cleared two words at a time
   (#485, @jwaldrip).
+- **A `String::Builder` writes a `UInt64` in place**, as it does an `Int32`: a
+  key made of `object_id`s allocated a string for every id in it (#489, @jwaldrip).
+- **`--release` copies `Math.fma` into its callers on x86-64**, and the small
+  steps of `sin` and `cos`: the question whether the processor fuses and the
+  software arm are out of line, so what is left is a test and one instruction
+  (#489, @jwaldrip).
+- **Appending a character or a few bytes to a `String::Builder` is copied into
+  its caller**: the path with room in the buffer and an ASCII character is a few
+  instructions, and growing and encoding are out of line (#489, @jwaldrip).
 - **The compiler takes less time and memory**: `iyi check` of an application does
   a twentieth less work, a quarter less on kilim's `smoke_access`, and a build
   without a flag of a 618-line program peaks at two thirds of the memory.
@@ -302,6 +358,22 @@ repaired (see Fixed).
 
 ### Fixed
 
+- **`out` is an ordinary name unless an out argument follows it on the same
+  line** (#479, Onurcan Genç, @onurcangnc). `puts out`, `puts out if true`,
+  `puts out.size` and `foo(out, 2)` took what came next for the argument and
+  were refused, mostly with a missing `end`. `out x`, `out @x`, `out _` and
+  `f(z: out x)` are out arguments as before. A name on the line after `out`,
+  or a keyword no local can be read by (`out end`), is no longer taken as one.
+- **A pointer stores only what its element type holds, as in 0.22.0.** In a
+  build of the release candidates, `a << Box(String).new("x")` on an
+  `Array(Box(Int32 | String) | Nil)` compiled, and reading the element ended the
+  program with an illegal instruction. It is refused again: `type must be
+  (Box(Int32 | String) | Nil), not Box(String)`.
+- **Programs 0.22.0 builds are no longer refused by a fault of the compiler's
+  own.** `nil` assigned two blocks below where a local of a class hierarchy is
+  first written, beside another branch that assigns the same name; a task whose
+  value got a wider type in a later round of a loop; and a `spawn` through a
+  helper, written in a `->` inside a block that is yielded values of two types.
 - **std's parsers no longer panic, end the process or stall on input someone
   else wrote** (all of these 0.22.0 has too). `YAML.parse?` on `"\U94775808"`
   and `Mail.parse_date` on a year such as `2399999900` panicked;
@@ -312,6 +384,11 @@ repaired (see Fixed).
   prerelease identifiers took seconds. A `Regex` now refuses a pattern past
   1,048,576 states, 16,777,216 states times capture positions or 4,194,304
   class ranges, and an `XPath` one nested more than 64 deep.
+- **`--release` keeps a recursion that no return ends.** A method that adds to,
+  or xors with, what its own call answers, and returns by no way without that
+  call, was made a loop, as 0.22.0's `--release` makes it: it ran on until its
+  argument overflowed, or for ever, instead of stopping with "stack overflow"
+  as a build without a flag does (#488, @jwaldrip).
 - **A task that had not started could wait for ever on a busy worker.** A
   worker looked at the queues of unstarted tasks and of tasks woken from the
   main thread only once its own run queue was empty, and it is never empty
@@ -376,6 +453,8 @@ repaired (see Fixed).
   make them panic** (#469 and #470, Mahir Gul).
 - **A Windows program no longer commits 16 MB for the collector's directory**
   (#466).
+- **Memory a Windows program's collector hands back is no longer charged to
+  it** (#390, @Tuntii).
 - **An array and a table let go of what was taken out of them** (#439).
 - **A macro's pattern reads a POSIX class** (`[[:alpha:]]`) as one; 0.22.0
   did not.
@@ -391,6 +470,11 @@ repaired (see Fixed).
 - **A module's `lib ::X` can be used from its artifact.** The artifact did not
   hold it ("undefined constant"), nor a lib's `type`, and a lib with a constant
   was refused when read. 0.22.0 cannot read such a module back either.
+
+- **Builds at once into a cold module cache both finish.** One could stop with
+  "cannot read .../mod/cache/vcs/.../iyi.mod: no such file or directory" when
+  another took the clone it had made to read a manifest (`iyi test -p` on a
+  fresh machine). 0.22.0 fails there too, with "Directory not empty".
 
 ### Known
 
@@ -2650,7 +2734,12 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
   and signs RFC 9881 ML-DSA-44, -65 and -87 certificates and PKCS #8
   private keys. `std/tls` offers and verifies their CertificateVerify
   schemes and presents ML-DSA identities in TLS 1.3, including mutual TLS.
-  ML-DSA is not used in TLS 1.2.
+  ML-DSA is not used in TLS 1.2. **Upgrading:** the public-key union has a
+  fourth type: `Certificate#public_key` and `SigningKey#public_key` are now
+  `RsaPublicKey | EcdsaPublicKey | Ed25519PublicKey | MlDsaCertKey`. An
+  exhaustive `case` over one needs an `in MlDsaCertKey` branch, and a
+  parameter of your own restricted to the three earlier types has to name the
+  fourth; without that the program no longer compiles.
 
 - **std/tls: RFC 10024 P-curve and ML-KEM hybrid groups.**
   TLS 1.3 clients and servers support SecP256r1MLKEM768 and
@@ -2688,6 +2777,15 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
   an arena or a large object first lands in it: 4 KB in a small program,
   and its private bytes fall by 16 MB (#466).
 
+- **Windows: memory the collector hands back is no longer charged** (#390,
+  @Tuntii). The sweep and the idle trim decommitted a run of dead pages and
+  committed it again at once: the memory went back and the charge stayed, so
+  a program's private bytes stood at the most it had held while each arena
+  kept one object alive. A run now stays decommitted until it is used again.
+  Eight tasks that each built 60,000 strings and kept one in 2,000 end at
+  19 MB of private bytes where they held 58. A program whose survivors lie on
+  most pages gains little (the program of #390: 167 MB to 160).
+
 - **`std/zip` refuses a ZIP64 record it cannot hold, instead of panicking**
   (#469, Mahir Gul). A ZIP64 locator in an archive shorter than 76 bytes, or a
   ZIP64 end record with a field past 2^31 - 1 (the disk numbers) or 2^63 - 1
@@ -2715,7 +2813,8 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
 
 - **Property tests: `std/property`.** `for_all "name", Gen.array(Gen.int32) do
   |xs| ... end` is a named test case run on generated values; a failing one is
-  printed with the `iyi test --seed N FILE` that reproduces it, and shrunk to
+  printed with the `iyi test --seed N FILE` that reproduces it, the
+  `--release` and `-D` of the run included (#482, @hahwul), and shrunk to
   the smallest value that still fails. Values come from a seed derived from the
   property's name, so a run repeats, on every system, and its pass can be reused
   by `--cached`. A property whose generator panics, or whose filter refuses the
@@ -33264,7 +33363,7 @@ the same flags.
 
 - **`samples/iyi/calc`: a language, in the language.** Three modules — a
   scanner, a parser and an evaluator — reading a program from standard input,
-  written against iyi's own 39,096-line library and nothing else. Every other
+  written against iyi's own 39,140-line library and nothing else. Every other
   sample is a page long, and a language that has only been used for pages has
   not been used.
 

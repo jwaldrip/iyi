@@ -1,0 +1,32 @@
+module copy_phi
+import compiler/native/mir::{MFunction, MBlock, MInst, MOp, Operand, OperandKind, RegClass}
+import compiler/native/regalloc_linear::{coalesce_copies}
+import compiler/native/driver::{dump_mfunction}
+
+# One register written by two copies, as a loop's phi is from ahead of the loop and from its end. The first source lives
+# on while the register is written again, so that copy stays; the second dies at its copy, and merges.
+def inst_of(op : MOp, def_reg : Int32, use_reg : Int32, imm : Int64) : MInst
+  m = MInst.new(op.value.to_i32)
+  m.imm = imm
+  m.defs << Operand.new(OperandKind::Virtual, def_reg) if def_reg >= 0
+  m.uses << Operand.new(OperandKind::Virtual, use_reg) if use_reg >= 0
+  m
+end
+
+fn = MFunction.new("phi")
+b = MBlock.new(0, "entry")
+fn.blocks << b
+init = fn.new_vreg(RegClass::Gpr)
+phi = fn.new_vreg(RegClass::Gpr)
+step = fn.new_vreg(RegClass::Gpr)
+res1 = fn.new_vreg(RegClass::Gpr)
+res2 = fn.new_vreg(RegClass::Gpr)
+b.insts << inst_of(MOp::MovImm, init, -1, 5_i64)
+b.insts << inst_of(MOp::Mov, phi, init, 0_i64)
+b.insts << inst_of(MOp::AddImm, step, phi, 1_i64)
+b.insts << inst_of(MOp::Mov, phi, step, 0_i64)
+b.insts << inst_of(MOp::AddImm, res1, init, 2_i64)
+b.insts << inst_of(MOp::AddImm, res2, phi, 3_i64)
+merged = coalesce_copies(fn)
+puts "merged #{merged}"
+print dump_mfunction(fn)

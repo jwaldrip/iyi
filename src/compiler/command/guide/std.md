@@ -64,6 +64,7 @@ prints a prelude type's.
 | `std/http`, `std/router`, `std/fileserver`, `std/cookie`, `std/sse`, `std/websocket` | web servers and clients |
 | `std/socket`, `std/udp`, `std/dns`, `std/secure_dns`, `std/netip`, `std/http_proxy` | sockets and names |
 | `std/smtp`, `std/mail`, `std/mime`, `std/hpack`, `std/capsule` | mail and protocol pieces |
+| `std/icmp` | ping over IPv4 and IPv6 |
 | `std/http3`, `std/http3_session`, `std/http3_frame`, `std/qpack`, `std/alt_svc`, `std/alt_svc_client` | HTTP/3, and how a client finds it |
 | `std/quic`, `std/quic_core`, `std/quic_stream`, `std/quic_packet`, `std/quic_params`, `std/quic_recovery`, `std/quic_endpoint` | QUIC |
 
@@ -72,7 +73,7 @@ prints a prelude type's.
 | Module | For |
 | --- | --- |
 | `std/digest`, `std/crypto`, `std/aead`, `std/password`, `std/otp` | hashing and encryption |
-| `std/curve25519`, `std/ecdsa`, `std/p256`, `std/p384`, `std/rsa`, `std/mlkem`, `std/mldsa`, `std/hpke` | keys and signatures |
+| `std/curve25519`, `std/ecdsa`, `std/p256`, `std/p384`, `std/rsa`, `std/mlkem`, `std/mldsa`, `std/slhdsa`, `std/hpke` | keys and signatures |
 | `std/tls`, `std/x509`, `std/mtc`, `std/asn1`, `std/ocsp`, `std/system_roots`, `std/acme`, `std/autocert` | certificates and TLS |
 
 `std/tls` has not been audited.
