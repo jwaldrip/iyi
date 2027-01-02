@@ -1825,10 +1825,6 @@ pub class MainVisitor < TypeNodeHost
   # How many blocks the body being typed is written in (hosted `@block_nest`), and how many `typeof`s it is inside.
   property init_block_depth : Int32 = 0
   @typeof_nest : Int32 = 0
-  # The owners that give an instance variable a value in their body, by name (hosted has_instance_var_initializer?), and
-  # the number of initializers it was made from.
-  @ivar_initializer_owners : Hash(String, Array(ModuleType))? = nil
-  @ivar_initializer_count : Int32 = -1
   property current_block_context_vars : LocalTable?
   property current_yield_nodes : Array(Yield)?
   property total : Bool = false
@@ -4904,29 +4900,15 @@ pub class MainVisitor < TypeNodeHost
 
   # Hosted has_instance_var_initializer?: the type, or one of its ancestors, gives the variable a value in its body.
   def body_gives_ivar_value?(type : Type, name : String) : Bool
-    initializers = @program.instance_var_initializers
-    if @ivar_initializer_count != initializers.size
-      index = Hash(String, Array(ModuleType)).new
-      initializers.each do |entry|
-        if list = index[entry.name]?
-          list << entry.owner
-        else
-          index[entry.name] = [entry.owner]
-        end
-      end
-      @ivar_initializer_owners = index
-      @ivar_initializer_count = initializers.size
-    end
-    index = @ivar_initializer_owners.as(Hash(String, Array(ModuleType)))
-    owners = index[name]?
-    return false if owners.nil?
+    named = @program.initializers_named(name)
+    return false if named.nil?
     base : Type = type
     base = base.as(GenericInstanceType).generic_type if base.is_a?(GenericInstanceType)
     return false unless base.is_a?(ModuleType)
     holder = base.as(ModuleType)
-    owners.each { |owner| return true if owner.object_id == holder.object_id }
+    named.each { |entry| return true if entry.owner.object_id == holder.object_id }
     ancestor_holders(holder, [] of ModuleType).each do |ancestor|
-      owners.each { |owner| return true if owner.object_id == ancestor.object_id }
+      named.each { |entry| return true if entry.owner.object_id == ancestor.object_id }
     end
     false
   end

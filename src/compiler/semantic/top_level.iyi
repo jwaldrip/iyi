@@ -6526,6 +6526,30 @@ pub class SemanticProgram < NonGenericModuleType
   end
 
   getter instance_var_initializers : Array(InstanceVarInitializer)
+  # The same by variable name, each name's in the order written, as far as @initializers_indexed (initializers_named).
+  @initializers_by_name : Hash(String, Array(InstanceVarInitializer)) = Hash(String, Array(InstanceVarInitializer)).new
+  @initializers_indexed : Int32 = 0
+
+  # The initializers written for a variable called *name*, found without a walk of every one the program has.
+  def initializers_named(name : String) : Array(InstanceVarInitializer)?
+    while @initializers_indexed < @instance_var_initializers.size
+      entry = @instance_var_initializers[@initializers_indexed]
+      if list = @initializers_by_name[entry.name]?
+        list << entry
+      else
+        @initializers_by_name[entry.name] = [entry]
+      end
+      @initializers_indexed += 1
+    end
+    @initializers_by_name[name]?
+  end
+
+  def forget_instance_var_initializers : Nil
+    @instance_var_initializers.clear
+    @initializers_by_name = Hash(String, Array(InstanceVarInitializer)).new
+    @initializers_indexed = 0
+  end
+
   getter pending_generic_superclasses : Array(PendingGenericSuperclass)
   getter pending_generic_includes : Array(PendingGenericInclude)
   # The names of the generic types an instance is written of where hosted makes it (note_written_generics).
@@ -6966,6 +6990,8 @@ pub class SemanticProgram < NonGenericModuleType
   # later def, and the later def would read the earlier one's owner, `new` flag or primitive result type. So every
   # def a table records is kept in `@recorded_defs`, and no recorded id can name another object.
   @def_owners : Hash(UInt64, ModuleType)
+  # Each of those defs' place in the order it was first recorded in, which is the order of `@def_owners`.
+  @def_places : Hash(UInt64, Int32) = Hash(UInt64, Int32).new
   # The defs a type was given as copies of what it inherits (record_inherited_copy), by node id.
   @inherited_copies : Set(UInt64) = Set(UInt64).new
   @farther_copies : Set(UInt64) = Set(UInt64).new
@@ -7508,21 +7534,21 @@ pub class SemanticProgram < NonGenericModuleType
 
   def record_def_owner(definition : Def, owner : ModuleType) : Nil
     keep_recorded(definition)
+    @def_places[definition.node_id] = @def_owners.size unless @def_owners.has_key?(definition.node_id)
     @def_owners[definition.node_id] = owner
     nil
   end
 
   # The defs in the order the declaration pass added them (record_def_owner keeps that order).
   def in_added_order(defs : Array(Def)) : Array(Def)
-    wanted = Hash(UInt64, Def).new
-    defs.each { |d| wanted[d.node_id] = d }
-    ordered = [] of Def
-    @def_owners.each do |id, _|
-      if found = wanted[id]?
-        ordered << found
+    # By the defs' places, and not by a walk of every def of the program: a name's defs are a few of tens of thousands.
+    wanted = Hash(Int32, Def).new
+    defs.each do |d|
+      if place = @def_places[d.node_id]?
+        wanted[place] = d
       end
     end
-    ordered
+    wanted.keys.sorted.map { |place| wanted[place] }
   end
 
   def record_generated_new(definition : Def) : Nil

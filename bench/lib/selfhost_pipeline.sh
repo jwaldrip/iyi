@@ -2616,12 +2616,12 @@ if [ "$CAN_RUN_MACHO" -eq 1 ] || [ "$CAN_RUN_ELF" -eq 1 ]; then
     '        found = remove_alias(found)' '        nil' -- \
     closure_run_refusal_check pipeline_macro_annotations || status=1
   prove_mutation "a variable's default value is read from its own class only" "$REPO/src/compiler/semantic/macro_bindings.iyi" \
-    'found = entry.value if found.nil? && entry.name == name && entry.owner.object_id == link.object_id' \
-    'found = entry.value if found.nil? && entry.name == name && entry.owner.object_id == owner.object_id' -- \
+    'found = entry.value if found.nil? && entry.owner.object_id == link.object_id' \
+    'found = entry.value if found.nil? && entry.owner.object_id == owner.object_id' -- \
     closure_run_mutation_check pipeline_macro_annotations || status=1
   prove_mutation "a variable's last initializer is its default value" "$REPO/src/compiler/semantic/macro_bindings.iyi" \
-    'found = entry.value if found.nil? && entry.name == name && entry.owner.object_id == link.object_id' \
-    'found = entry.value if entry.name == name && entry.owner.object_id == link.object_id' -- \
+    'found = entry.value if found.nil? && entry.owner.object_id == link.object_id' \
+    'found = entry.value if entry.owner.object_id == link.object_id' -- \
     closure_run_mutation_check pipeline_macro_annotations || status=1
   LATE_SITES=1
   prove_mutation "a struct's generated initialize is listed at a top-level site" "$REPO/src/compiler/semantic/top_level.iyi" \

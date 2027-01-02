@@ -776,7 +776,9 @@ pub class Compiler
         ClosuredHints.analysis = ClosureProbe.new(typed.visitor)
         type_bodies(typed)
         ClosuredHints.analysis = nil
-        check_unsafe(typed)
+        # A run that is refused below, or one that only finds the generic instances, is not looked over: the run that
+        # follows it is.
+        check_unsafe(typed) if @config.keep_going || (!LateInstances.discovering? && LateInstances.deferred.nil? && typed.visitor.deferred_refusal.nil?)
       end
       task.value
     end
