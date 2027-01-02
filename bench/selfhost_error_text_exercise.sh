@@ -275,6 +275,10 @@ prove_mutation "a float literal is not converted for a C integer parameter" "$RE
   'if (node.kind == NumberKind::F32 || node.kind == NumberKind::F64) && ir.bits <= 64' \
   'if node.kind == NumberKind::F32 && ir.bits <= 64' \
   -- told_only lib_literal_args accept_lib_literal_args || status=1
+prove_mutation "an alias that names itself in its Union is compared for ever" "$SEMANTIC/top_level.iyi" \
+  'union.full_name == "Union"' \
+  'union.full_name == "union"' \
+  -- told_own alias_union alias_in_its_union || status=1
 prove_mutation "a cast of a local a block assigns is told as a fault of the compiler" "$REPO/src/compiler/lower/lower.iyi" \
   '(message = low.analysed.impossible_cast_message(node, false))' \
   '(message = nil)' \

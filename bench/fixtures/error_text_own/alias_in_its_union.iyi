@@ -1,0 +1,12 @@
+# `Union(Int32, U)` is `Int32 | U`: an alias that names itself so has no type. 0.22.0 crashes here.
+alias U = Union(Int32, U)
+
+def g(x : U)
+  1
+end
+
+def g(x)
+  2
+end
+
+g("s")
