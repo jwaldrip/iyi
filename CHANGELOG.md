@@ -269,7 +269,9 @@ repaired (see Fixed).
 - **`--release` keeps what a loop carries in one place.** A loop that mixes many
   words a turn, as Salsa20 does, no longer moves each to another register or to
   the stack at the end of the turn: `std/password`'s scrypt takes 17% fewer
-  instructions.
+  instructions. Loops of a few turns are written out up to 500 instructions, so
+  Blowfish's sixteen rounds are: `std/password`'s checks take a further 8%
+  fewer.
 - **128-bit `//` and `%` take a few instructions.** They took a loop of 128
   steps: `std/int`'s checks ran a twentieth of the instructions in them after.
 - **`"ab" * n` copies what it has written, doubling, instead of one piece a
