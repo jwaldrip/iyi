@@ -14,9 +14,9 @@ for round in 1 2 3 4 5 6 7 8 9; do
   for arm in $arms; do
     if [ "$RUNNER_OS" = Linux ]; then
       /usr/bin/time -f "maxrss_kb=%M cpu_s=%U+%S wall=%e" -o /tmp/t out/bin/mbt-$arm > /tmp/o
-      echo "$arm $(cat /tmp/o) $(cat /tmp/t)" >> out/times/mbt.txt
+      echo "$arm $(tr '\n' ' ' < /tmp/o) $(cat /tmp/t)" >> out/times/mbt.txt
     else
-      echo "$arm $(out/bin/mbt-$arm.exe)" >> out/times/mbt.txt
+      echo "$arm $(out/bin/mbt-$arm.exe | tr '\r\n' '  ')" >> out/times/mbt.txt
     fi
     out/bin/$arm$exe Binarytrees >> out/times/Binarytrees.$arm
   done

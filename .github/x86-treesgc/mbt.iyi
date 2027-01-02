@@ -53,3 +53,4 @@ started = Time.monotonic
 r = run
 ms = (Time.monotonic - started).total_milliseconds.to_i64
 puts "result=#{r} ms=#{ms} collections=#{IyiMark.collections.to_i64} paused_us=#{IyiMark.pause_total_ns.to_i64 // 1000_i64} max_us=#{IyiMark.pause_max_ns.to_i64 // 1000_i64}"
+puts "a=#{IyiStat.get(96_u64)} scanned=#{IyiStat.get(97_u64)} assist_us=#{IyiStat.get(98_u64).unsafe_div(1000_u64)} mark_us=#{IyiStat.get(100_u64).unsafe_div(1000_u64)} helpers=#{IyiStat.get(101_u64)} conc=#{IyiStat.get(61_u64)}"
