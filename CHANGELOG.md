@@ -86,6 +86,10 @@ repaired (see Fixed).
   others reach by its name, a `@[SafeReach]` constant as a field's start value.
 - **A `@[ThreadLocal]` variable may hold no object**, which the collector would
   have missed.
+- **Three library answers changed their type.** `Certificate#public_key` and
+  `SigningKey#public_key` can be an `MlDsaCertKey` (#303); `std/process`'s
+  `Redirect` has a fourth member, `Output`; and an XML `Node`'s `name=`,
+  `prefix=`, `local_name=`, `parent=` and `children=` answer `nil`.
 - **`ldflags:` runs no command.** `pkg_config:` asks for a library's flags.
 - **An `llvm.` name in a `lib` is lowered by this compiler or refused** by
   `iyi check`, which names `asm`: 0.22.0 handed any name to LLVM. Pause, the
@@ -563,6 +567,9 @@ otherwise than with 0.22.0. Each needs an uncommon shape, and there may be more.
   written in a class between, can leave out the field of a class below when the
   object comes out of a generic box, without a word. Write it in the class at
   the top.
+- **A closure that assigns a local that starts as `nil`**, whose value then goes
+  into an array (`c = nil; f = -> { c = 5 }; a = [c] << 5`), is refused. Write
+  the local's type: `c : Int32? = nil`.
 - **`subclasses` of a class object** (`Base.class.subclasses`) is refused in a
   macro where `Base` has a class below it; 0.22.0 lists nothing there. The
   refusal speaks of generic classes even where there is none.

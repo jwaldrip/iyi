@@ -245,7 +245,10 @@ puts port == 443_i64
 
 `g.spawn(unit: :new)` and `IyiThread.start` refuse a class variable that is
 written after its start value, also when it is reached through `self.hit`. Use an
-`Atomic`, or a `Mutex` from `std/mutex`.
+`Atomic`, or a `Mutex` from `std/mutex`. Where the program is safe for a reason
+the compiler cannot see, such as one task that writes a number and a group that
+ends before it is read, a module marked `@[Unsafe("why")]` can say
+`@[UnsafeReach("why")]` above the variable; 0.22.0 takes that too.
 
 The check also looks behind a field typed as a trait or a module now: what the
 block takes along is refused when one of the types that implement the trait holds
@@ -383,6 +386,114 @@ end
 puts LibBits.shl_sat(1000000, 20)
 ```
 
+### Library answers with another type
+
+Three changes in `std/` can stop a program from building. The lines below build
+with both releases.
+
+**A certificate's public key can be ML-DSA.** `Certificate#public_key` and
+`SigningKey#public_key` answer `MlDsaCertKey` too. A `case` over one needs an
+`else`, and a method restricted to the three older types is not given the value
+as it is:
+
+<!-- old: a classic key | new: refused: expected argument #1 to 'kind' -->
+```iyi
+import std/x509::{SigningKey}
+import std/curve25519::{Ed25519PublicKey}
+import std/rsa::{RsaPublicKey}
+import std/ecdsa::{EcdsaPublicKey}
+
+def kind(key : RsaPublicKey | EcdsaPublicKey | Ed25519PublicKey) : String
+  "a classic key"
+end
+
+puts kind(SigningKey.p256.public_key)
+```
+
+Ask which it is first:
+
+<!-- old: a classic key | new: a classic key -->
+```iyi
+import std/x509::{SigningKey}
+import std/curve25519::{Ed25519PublicKey}
+import std/rsa::{RsaPublicKey}
+import std/ecdsa::{EcdsaPublicKey}
+
+def kind(key : RsaPublicKey | EcdsaPublicKey | Ed25519PublicKey) : String
+  "a classic key"
+end
+
+key = SigningKey.p256.public_key
+if key.is_a?(RsaPublicKey | EcdsaPublicKey | Ed25519PublicKey)
+  puts kind(key)
+end
+```
+
+**`std/process`'s `Redirect` has a fourth member, `Output`** (errors go where the
+child's output goes). A `case ... in` that names the other three is no longer
+exhaustive:
+
+<!-- old: null | new: refused: case is not exhaustive for enum -->
+```iyi
+import std/process::{Redirect}
+
+def name(r : Redirect) : String
+  case r
+  in .pipe?    then "pipe"
+  in .inherit? then "inherit"
+  in .null?    then "null"
+  end
+end
+
+puts name(Redirect::Null)
+```
+
+Write `when` and an `else`:
+
+<!-- old: null | new: null -->
+```iyi
+import std/process::{Redirect}
+
+def name(r : Redirect) : String
+  case r
+  when .pipe?    then "pipe"
+  when .inherit? then "inherit"
+  else                "null"
+  end
+end
+
+puts name(Redirect::Null)
+```
+
+**The setters of an XML `Node` that move it (`name=`, `prefix=`, `local_name=`,
+`parent=`, `children=`) answer `nil`,** not the value given:
+
+<!-- old: c | new: refused: must return String -->
+```iyi
+import std/xml::{parse, Node}
+
+def rename(node : Node) : String
+  node.name = "c"
+end
+
+puts rename(parse("<a/>").children[0])
+```
+
+Use the value you gave:
+
+<!-- old: c | new: c -->
+```iyi
+import std/xml::{parse, Node}
+
+def rename(node : Node) : String
+  name = "c"
+  node.name = name
+  name
+end
+
+puts rename(parse("<a/>").children[0])
+```
+
 ### Rarely met
 
 | What | What to write |
@@ -391,6 +502,7 @@ puts LibBits.shl_sat(1000000, 20)
 | `mutex.@value`, or setting a field such as `@size` in a subclass of `Array` | the type's methods, or `@[Unsafe("why")]` above the module |
 | a block that two `yield`s call with different `with` scopes | give the scope as the block's parameter: `yield a` |
 | `JSON.from_json(text, Rec)`, where the alias `Rec` names itself | `JSON.from_json("[" + text + "]", Array(Rec))[0]` |
+| `c = nil`, then a proc assigns `c`, and its value goes into an array (`[c] << 5`) | the local's type: `c : Int32? = nil` |
 | `-> { self.name }` as a constant's value in a class | `-> { Names.name }` |
 | `LIST = [1, 2].map { \|i\| wide(i) }`, where `wide` is written `Int32 \| Nil`, only answers nil, and makes a proc that reads `LIST` | the type at the block's end, `wide(i).as(Int32 \| Nil)`; the message says which |
 | a constant whose value calls a def that reads the constant and has no written answer | the def's answer: `def first(n : Int32) : Int32` |
@@ -666,90 +778,6 @@ Ask for `@type` in a method of its own, which calls no `super`, and call that:
 `--emit-iyimod` refuses this second form in a module of yours, and names the
 class below.
 
-**A method with overloads that asks a macro for `@type`, written again in a class
-between,** can be passed over where a local in the argument is declared with one
-value and given another type below: the class at the top answers.
-
-<!-- old: a dog's number | new: a number for Puppy -->
-```iyi
-class Animal
-  def say(n : Int32) : String
-    "a number for " + {{ @type.name.stringify }}
-  end
-
-  def say(n : Nil) : String
-    "nothing"
-  end
-end
-
-class Dog < Animal
-  def say(n : Int32) : String
-    "a dog's number"
-  end
-end
-
-class Puppy < Dog
-end
-
-def pick(small : Bool) : Animal
-  small ? Puppy.new : Animal.new
-end
-
-def speak(small : Bool) : Nil
-  animal = pick(small)
-  x : Int32 | Nil = nil
-  x = 4 if small
-  puts animal.say(x)
-end
-
-speak(true)
-```
-
-Ask for the type first and call in each branch, and `Dog`'s answers in both
-releases:
-
-<!-- old: a dog's number | new: a dog's number -->
-```iyi
-class Animal
-  def say(n : Int32) : String
-    "a number for " + {{ @type.name.stringify }}
-  end
-
-  def say(n : Nil) : String
-    "nothing"
-  end
-end
-
-class Dog < Animal
-  def say(n : Int32) : String
-    "a dog's number"
-  end
-end
-
-class Puppy < Dog
-end
-
-def pick(small : Bool) : Animal
-  small ? Puppy.new : Animal.new
-end
-
-def speak(small : Bool) : Nil
-  animal = pick(small)
-  x : Int32 | Nil = nil
-  x = 4 if small
-  case x
-  when Int32 then puts animal.say(x)
-  else            puts animal.say(x)
-  end
-end
-
-speak(true)
-```
-
-For the same reason `typeof` of a field, read through the parent of a generic
-class, can name a type that no object has when the class was made with such a
-local.
-
 **`getter` and `property` drop a block** without a word, and the value is `nil`.
 0.22.0 does the same.
 
@@ -790,7 +818,10 @@ generic's instances where the generic has a superclass of its own, is a tuple,
 is abstract or has a class below it; an `import` in a macro that reads a constant
 or `@type` to say what to import (pass the name as the call's argument), or that
 is called with a path, `M.imp`, from a module body or through an import (import
-its name, `import m::{imp}`, and write `imp`).
+its name, `import m::{imp}`, and write `imp`). `subclasses` of a class object,
+`Base.class.subclasses`, where a class is below `Base` (0.22.0 answered an empty
+list; `Base.subclasses` are the classes below), and `subclasses` of a class with
+a generic class below it in some shapes (name the classes the macro is for).
 
 **Very deep recursion that is no loop,** with `--release`: `b(n - 1)` in one
 method and `n &+ a(n - 1)` in the other, or a method that calls itself through a
