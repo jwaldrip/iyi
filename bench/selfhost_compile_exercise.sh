@@ -10244,8 +10244,8 @@ mutate_compiler_source "an argument a macro does not write is taken for a typed 
   -- check_port_fn macro_argument_dropped_port
 mutate_compiler_source "a def of a generic module reads the parameters of its receiver" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
-  '    MacroBindings.of(defining_body_instance(@scope) || @scope, free, written)' \
-  '    MacroBindings.of(@scope, free, written)' \
+  '    seen_by = defining_body_instance(@scope) || (lexical_body? ? nil : @scope)' \
+  '    seen_by = lexical_body? ? nil : @scope' \
   -- check_port_fn macro_parameters_port
 mutate_compiler_source "a macro called in a generic type knows no parameters" \
   "$REPO/src/compiler/semantic/main_visitor.iyi" \
