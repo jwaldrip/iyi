@@ -1,0 +1,39 @@
+# A local declared with a value, which a macro's write, met only while typing, gives another type: the next typing
+# settles the statements from the declaration. The def is typed as a definition's probe, and its closured `x`, of a
+# virtual metaclass, is typed again on the spot; the port then kept the first typing's refusal.
+
+macro setm(n, v)
+  {{n}} = {{v}}
+end
+
+module Widening
+  extend self
+
+  class Up(T)
+  end
+
+  class Low(T) < Up(T)
+  end
+
+  class Last < Low(Int32)
+  end
+
+  def widen(k : Int32, gg : GT) : Nil forall GT
+    if k > 0
+      v : Int32 | String | Nil = 5
+      setm(v, "s2")
+    end
+    x = Low(Int32)
+    g = -> { x = (k == 0 ? Low(Int32) : k == 1 ? Last : Low(Int32)); nil }
+    g.call
+    puts typeof(x) == typeof(Low(Int32)), x.class == Low(Int32).class
+  end
+end
+
+# Called through a def: the probe's.
+def run : Nil
+  Widening.widen(0, 1)
+  Widening.widen(1, 1)
+end
+
+run

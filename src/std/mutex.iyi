@@ -354,7 +354,9 @@ pub class Mutex(T)
   private def await_change(mine : UInt64) : Nil | Cancelled
     {% if (flag?(:linux) && (flag?(:x86_64) || flag?(:aarch64))) || (flag?(:darwin) && flag?(:aarch64)) || (flag?(:win32) && flag?(:x86_64)) %}
       while @changes.get == mine
-        if Mutex.alone?
+        # The count again: a thread may have changed the value and ended
+        # since the look above.
+        if Mutex.alone? && @changes.get == mine
           @change_waiters.sub(1_u64)
           raise "Mutex#wait_for: deadlock: nothing is left to change the value - no other task on this thread, and no other thread"
         end
@@ -429,6 +431,9 @@ pub class Mutex(T)
         end
         IyiScheduler.want_lock(pointerof(@holder)) if IyiScheduler.exiting?
         if Mutex.alone?
+          # A holder on another thread may have let go and ended since the
+          # look above, and then the word has moved.
+          next if @word.get != seen
           @starving.sub(1_u64) if starving
           IyiScheduler.stop_wanting
           raise "Mutex: deadlock: the task holding this lock is parked on this thread, and nothing left on this thread can wake it"

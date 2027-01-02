@@ -33,6 +33,15 @@ import std/levenshtein
 class ConstantHints
   @program : SemanticProgram
 
+  # *hint*, or for a name a macro's text read and nothing has, the one a name written in *program* gets: hosted says
+  # below both the same.
+  def self.asked(message : String, hint : ErrorHint?, program : SemanticProgram?) : ErrorHint?
+    if program && hint.is_a?(MacroTextHint) && message.starts_with?("undefined constant ") && (path = hint.as(MacroTextHint).evaluated).is_a?(Path)
+      return UndefinedConstantHint.new(path, program)
+    end
+    hint
+  end
+
   # *message* with what a hint about a name works out below it; nil when *hint* is of another kind.
   def self.told(message : String, hint : ErrorHint?) : String?
     lines : String? = nil
@@ -299,6 +308,13 @@ pub class ErrorReport
   @body : ASTNode
   # The variables `answers` went through there.
   @followed : Array(String) = [] of String
+  # The program being declared, for what a refusal of the declarations alone is told with (`noted`).
+  @@declaring_program : SemanticProgram? = nil
+
+  def self.declaring_program=(program : SemanticProgram?) : Nil
+    @@declaring_program = program
+    nil
+  end
 
   # *root* is the program's own code; *traced* is whether the errors are written with their full trace.
   def initialize(@visitor : MainVisitor, @program : SemanticProgram, @root : ASTNode, @traced : Bool)
@@ -415,7 +431,7 @@ pub class ErrorReport
       return ErrorReport.macro_raise(raised, ErrorReport.declaring_site)
     end
     if site = ErrorSites.of(message)
-      frame = ErrorFrame.new(ConstantHints.told(message, site.hint) || message, site.location, site.size)
+      frame = ErrorFrame.new(ConstantHints.told(message, ConstantHints.asked(message, site.hint, @@declaring_program)) || message, site.location, site.size)
       frame.edit = site.edit || ErrorReport.offered(site)
       # Hosted types the declared variables once every macro call is expanded, and says which it reads them through.
       return ErrorReport.in_expansions(frame) if ErrorSites.reading.is_a?(TypeDeclaration)
@@ -577,6 +593,7 @@ pub class ErrorReport
 
   # The sentence *message* with what *hint* works out below it.
   private def told(message : String, hint : ErrorHint?) : String
+    hint = ConstantHints.asked(message, hint, @program)
     if hint.is_a?(UndefinedMethodHint)
       return "#{message}#{undefined_method(hint.as(UndefinedMethodHint))}"
     elsif said = ConstantHints.told(message, hint)

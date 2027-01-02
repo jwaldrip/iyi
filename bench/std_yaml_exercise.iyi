@@ -382,6 +382,50 @@ refused("[!!int !!str 1]\n", "a second tag at line 1, column 8")
 refused("[&a &b 1, *a]\n", "a second anchor at line 1, column 5")
 laughs = "a: &a [x,x,x,x,x,x,x,x,x,x]\nb: &b [*a,*a,*a,*a,*a,*a,*a,*a,*a,*a]\nc: &c [*b,*b,*b,*b,*b,*b,*b,*b,*b,*b]\nd: &d [*c,*c,*c,*c,*c,*c,*c,*c,*c,*c]\ne: &e [*d,*d,*d,*d,*d,*d,*d,*d,*d,*d]\nf: &f [*e,*e,*e,*e,*e,*e,*e,*e,*e,*e]\ng: &g [*f,*f,*f,*f,*f,*f,*f,*f,*f,*f]\nh: &h [*g,*g,*g,*g,*g,*g,*g,*g,*g,*g]\ni: &i [*h,*h,*h,*h,*h,*h,*h,*h,*h,*h]\n"
 refused(laughs, "alias expansion past 1,000,000 nodes at line 6, column 29")
+# An empty value is a node: `k:` lines, `-` lines and a bare `!!str` counted
+# as none, so a mapping of N of them aliased N times passed the limit with
+# N * N pairs copied by `<<`, or written by `dump`.
+aliased = "b:\n" + "  - *a\n" * 1000
+refused("a: &a\n" + (0...1000).map { |i| "  k#{i}:\n" }.join + "b:\n" + "  - <<: *a\n" * 1000, "alias expansion past 1,000,000 nodes at line 2002, column 9")
+refused("a: &a\n" + "  -\n" * 1000 + aliased, "alias expansion past 1,000,000 nodes at line 2002, column 5")
+refused("a: &a\n" + "  - !!str\n" * 1000 + aliased, "alias expansion past 1,000,000 nodes at line 2002, column 5")
+assert_true YAML.parse("a: &a\n" + "  -\n" * 1000 + "b:\n" + "  - *a\n" * 999)["b"].size == 999, "empty values aliased up to the limit are read"
+emptied = YAML.parse("d: &d\n  x:\n  y: 1\ne:\n  <<: *d\n  z:\n")["e"]
+assert_true emptied.size == 3 && emptied["x"].null? && emptied["y"].as_i == 1_i64, "empty values are merged"
+
+# A scalar's text counts, a node for each 64 bytes, whichever way it is
+# written: 64,000 bytes aliased a thousand times are past the limit.
+long = "x" * 64000
+[
+  {"a: &a " + long + "\n", 1002},
+  {"a: &a \"" + long + "\"\n", 1002},
+  {"a: &a |\n  " + long + "\n", 1003},
+  {"a: &a [" + long + "]\n", 1001},
+  {"a: &a\n  " + long + ": 1\n", 1002},
+  {"a: &a\n  \"" + long + "\": 1\n", 1002},
+].each do |case_|
+  refused(case_[0] + aliased, "alias expansion past 1,000,000 nodes at line #{case_[1]}, column 5")
+end
+assert_true YAML.parse("a: &a " + long + "\nb:\n" + "  - *a\n" * 999)["b"].size == 999, "a long scalar aliased up to the limit is read"
+
+# A `<<` inside a `<<` copies the pairs again at every level, which the
+# alias was charged for once: 97 levels over 2,000 pairs, eight times over.
+def merged_deep(pairs : Int32, chains : Int32) : String
+  text = "a: &a\n" + (0...pairs).map { |i| "  k#{i}: 1\n" }.join
+  chains.times do |c|
+    text = text + "c#{c}:\n"
+    97.times { |level| text = text + " " * (level + 2) + "<<:\n" }
+    text = text + " " * 99 + "<<: *a\n"
+  end
+  text
+end
+
+assert_true YAML.parse(merged_deep(100, 1))["c0"].size == 100, "a merge inside merges is read"
+bomb = Parser.new(merged_deep(2000, 8))
+assert_true bomb.parse_all.nil?, "merges that copy past the limit are refused"
+said = bomb.error.to_s
+assert_true said.starts_with?("merge expansion past 1,000,000 pairs more than the stream has bytes at line "), "merges that copy past the limit are refused: #{said}"
+puts "  #{said}"
 refused("[" * 101 + "]" * 101, "nesting deeper than 100 levels at line 1, column 101")
 # An alias counts its anchor's levels where it is read: `aN: &aN [*aN-1]`
 # is two levels a line as written and N as built, and 110 such lines

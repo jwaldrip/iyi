@@ -24,11 +24,25 @@ the answer.
 [Moving from 0.22.0](doc/migrating-0.23.0.md) has every case with the line to
 write, what answers differently, what is left out, and the known faults.
 
+**Float arithmetic in the order its results are waited for.** A `--release`
+build for x86-64 reorders each straight run of register work with floating-point
+operations in it, so that the instruction with the longest chain behind it goes
+first; what each instruction reads, and so every result, is as before (metric's
+Mandelbrot on a Zen 4 runner 5% faster than in the source's order).
+`IYI_NATIVE_SCHEDULE=0` keeps the source's order.
+
 **A counted loop's limit waits for less.** Where `--release` runs a loop up to
 the nearest of several limits, it chooses the limit by branches, so the loop's
 test no longer waits for the limits that do not bind (metric's Fannkuchredux on
 x86-64). A float compared with two constants, as a conversion to an integer
 checks its range, reads each constant where it compares it (x86-64).
+
+**`std/yaml` and `std/zip` hold their limits on more inputs.** An empty value
+(`k:`, `-`, a bare tag) counts as a node toward the 1,000,000 an alias may add,
+and so does each 64 bytes of a scalar's text; what `<<` copies is bounded too. `ZipReader#extract` refuses, before it
+writes anything, a name with a part over 255 bytes or a path longer than the
+system takes. `ZipReader#read` asks for memory as the content arrives, not for
+the declared size at once, and `open` takes a name's CRC-32 once.
 
 **What is slower than 0.22.0.** `iyi check` takes up to 1.4 times as long on
 what was measured: 1.05 to 1.15 times on a hello and on iyi-web's examples, 1.3
@@ -79,6 +93,10 @@ repaired (see Fixed).
   others reach by its name, a `@[SafeReach]` constant as a field's start value.
 - **A `@[ThreadLocal]` variable may hold no object**, which the collector would
   have missed.
+- **Three library answers changed their type.** `Certificate#public_key` and
+  `SigningKey#public_key` can be an `MlDsaCertKey` (#303); `std/process`'s
+  `Redirect` has a fourth member, `Output`; and an XML `Node`'s `name=`,
+  `prefix=`, `local_name=`, `parent=` and `children=` answer `nil`.
 - **`ldflags:` runs no command.** `pkg_config:` asks for a library's flags.
 - **An `llvm.` name in a `lib` is lowered by this compiler or refused** by
   `iyi check`, which names `asm`: 0.22.0 handed any name to LLVM. Pause, the
@@ -127,7 +145,9 @@ repaired (see Fixed).
 - **`T.as_written(node)` in a macro** writes a type, default value or annotation
   argument read from `T` with the meaning it has in the file that wrote it,
   private and imported names included, so a library can write the types of a
-  signature it was given (SPEC.md II.11; #487, @jwaldrip).
+  signature it was given (SPEC.md II.11; #487, @jwaldrip). What is read from a
+  listed subclass is written only where it is `pub` or of the listed class's
+  module.
 - **`iyi test --list`** prints the tests a run would run, and `--reaching NAME`
   only those whose program reaches a definition (#444, @jwaldrip). The MCP
   `test` tool takes `reaching`.
@@ -393,13 +413,31 @@ repaired (see Fixed).
 
 ### Fixed
 
+- **A `Mutex` wait is no longer called a deadlock because the other thread
+  ended.** A thread that released the lock, or changed the value, and ended
+  just as the waiter asked whether it was alone made the program panic with
+  "Mutex: deadlock" though the lock was free (0.22.0 too).
 - **`out` is an ordinary name unless an out argument follows it on the same
   line** (#479, Onurcan Genç, @onurcangnc). `puts out`, `puts out if true`,
   `puts out.size` and `foo(out, 2)` took what came next for the argument and
   were refused, mostly with a missing `end`. `out x`, `out @x`, `out _` and
   `f(z: out x)` are out arguments as before. A name on the line after `out`,
   or a keyword no local can be read by (`out end`), is no longer taken as one.
-
+- **A pointer stores only what its element type holds, as in 0.22.0.** In a
+  build of the release candidates, `a << Box(String).new("x")` on an
+  `Array(Box(Int32 | String) | Nil)` compiled, and reading the element ended the
+  program with an illegal instruction. It is refused again: `type must be
+  (Box(Int32 | String) | Nil), not Box(String)`.
+- **Programs 0.22.0 builds are no longer refused by a fault of the compiler's
+  own.** `nil` assigned two blocks below where a local of a class hierarchy is
+  first written, beside another branch that assigns the same name; a task whose
+  value got a wider type in a later round of a loop; and a `spawn` through a
+  helper, written in a `->` inside a block that is yielded values of two types.
+- **The worker pool no longer starts one worker more than its size.** A spawn
+  that read the count of workers just before another started the last one could
+  start a worker past it, which wrote past the pool's list of workers. The
+  program then ended with a segmentation fault or stopped for good with every
+  thread asleep. The compiler builds on a pool of eight, so its builds could.
 - **std's parsers no longer panic, end the process or stall on input someone
   else wrote** (all of these 0.22.0 has too). `YAML.parse?` on `"\U94775808"`
   and `Mail.parse_date` on a year such as `2399999900` panicked;
@@ -538,6 +576,9 @@ otherwise than with 0.22.0. Each needs an uncommon shape, and there may be more.
   written in a class between, can leave out the field of a class below when the
   object comes out of a generic box, without a word. Write it in the class at
   the top.
+- **A closure that assigns a local that starts as `nil`**, whose value then goes
+  into an array (`c = nil; f = -> { c = 5 }; a = [c] << 5`), is refused. Write
+  the local's type: `c : Int32? = nil`.
 - **`subclasses` of a class object** (`Base.class.subclasses`) is refused in a
   macro where `Base` has a class below it; 0.22.0 lists nothing there. The
   refusal speaks of generic classes even where there is none.
@@ -1402,6 +1443,17 @@ the gates check stand apart, in [doc/changelog-0.23.0.md](doc/changelog-0.23.0.m
   a proc that called another read what that one had left. The same went for the
   locals of the value a class or an instance variable begins with, and for one
   set in a `typeof`.
+
+- **A `defer` with a variable of its own that a block or a proc in it assigns
+  again builds, in the self-hosted compiler.** With a line in front of it,
+  `defer begin; x = "a" if k > 0; once { x = 7 }; puts x; end` was refused
+  (`variable 'x' is captured by a proc literal or captured block and assigned
+  again`, or an error that only said reads are typed again); 0.22.0 builds it.
+
+- **A declared local that a macro's write widens no longer stops the
+  self-hosted compiler** (`local 'v' is read as Int32 before a write the port
+  met only while typing widens it`) in a def that also has a variable a proc
+  assigns again.
 
 - **A `next` or a `break` out of the scope of a `defer` takes along what its
   cleanup writes, in the self-hosted compiler.** `[1, 2, 3].each { |i| if i ==
@@ -33389,7 +33441,7 @@ the same flags.
 
 - **`samples/iyi/calc`: a language, in the language.** Three modules — a
   scanner, a parser and an evaluator — reading a program from standard input,
-  written against iyi's own 39,173-line library and nothing else. Every other
+  written against iyi's own 39,180-line library and nothing else. Every other
   sample is a page long, and a language that has only been used for pages has
   not been used.
 

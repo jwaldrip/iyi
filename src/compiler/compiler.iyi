@@ -316,7 +316,7 @@ pub class Compiler
       # Another run does not take back a type that grows without end.
       break if first && (ClosuredHints.endless?(first) || @probe_errors.any? { |said| ClosuredHints.endless?(said) })
       retyped = first == RETYPED
-      if ClosuredHints.in_place_used? && ClosuredHints.certain? && !retyped && !LateInstances.typed_again? && !LateInstances.discovering? && !LateInstances.unsettled?
+      if ClosuredHints.in_place_used? && ClosuredHints.certain? && !ClosuredHints.declared_noted? && !retyped && !LateInstances.typed_again? && !LateInstances.discovering? && !LateInstances.unsettled?
         # No body typed on the spot led to what is wrong.
         break
       elsif ClosuredHints.in_place_used? && !retyped
@@ -505,6 +505,7 @@ pub class Compiler
     OwnerTables.reset
     ClosuredHints.forget_typed
     ErrorSites.reset
+    ErrorReport.declaring_program = nil
     Deprecated.reset
     MacroMethods.reset
     InlineMacroLedger.reset
@@ -776,7 +777,9 @@ pub class Compiler
         ClosuredHints.analysis = ClosureProbe.new(typed.visitor)
         type_bodies(typed)
         ClosuredHints.analysis = nil
-        check_unsafe(typed)
+        # A run that is refused below, or one that only finds the generic instances, is not looked over: the run that
+        # follows it is.
+        check_unsafe(typed) if @config.keep_going || (!LateInstances.discovering? && LateInstances.deferred.nil? && typed.visitor.deferred_refusal.nil?)
       end
       task.value
     end
@@ -1285,6 +1288,7 @@ pub class Compiler
     TopLevelVisitor.forget_expanded_sources
     prog = SemanticProgram.new
     SemanticProgram.declaring = nil
+    ErrorReport.declaring_program = prog
     prog.iyi_prelude = prelude
     if watch
       prog.operand_watch = watch

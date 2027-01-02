@@ -1,0 +1,104 @@
+# Programs the shipped compiler builds that the port refused by a fault of its own.
+
+class Shape
+  def initialize(@n : Int32)
+  end
+end
+
+class Square < Shape
+end
+
+def once(&)
+  yield 1
+end
+
+# `x = nil` two blocks below the block that keeps `x`, where another branch assigns a variable of that name.
+def nil_to_virtual(k : Int32) : Nil
+  if k == 1
+    x = 5
+  else
+    j = 0
+    while j < 2
+      j += 1
+      once do
+        once do
+          x = (k == 0 ? Shape.new(0) : Square.new(1))
+          once do
+            x = nil
+            puts "<#{x}>"
+          end
+        end
+      end
+    end
+  end
+end
+
+# A task read as the union of the tasks the passes of its typing spawned.
+def tasks_of_passes(k : Int32) : Nil
+  [1, 2].each do |i|
+    x = (0 > 0 ? "a" : nil)
+    group do |g|
+      h = g.spawn do
+        i == 0 ? 8 : x
+      end
+      group do |inner|
+        inner.spawn do
+          while i < 2
+            i += 1
+          end
+        end
+      end
+      r = h.value
+      puts r.inspect
+    end
+    x = (k == 1 ? nil : 2.5)
+  end
+end
+
+# A spawn through a helper, in a `->` in a block that is typed again for its second yield.
+def in_the_group(g : IyiGroup, &b : -> T) : IyiTask(T) forall T
+  g.spawn(unit: :same) { b.call }
+end
+
+def nil_then_nine(&)
+  yield nil
+  yield 9
+end
+
+def spawn_in_a_proc : Nil
+  nil_then_nine do |b|
+    pp = -> do
+      group do |g|
+        h = in_the_group(g) { b }
+        puts h.value.inspect
+      end
+    end
+    pp.call
+  end
+end
+
+# A task pushed on a list of a wider one: the passes of the typing see it narrower than it is left.
+def pushed_task(k : Int32, gx : GX) : Nil forall GX
+  x = 1.5
+  q0 = 0
+  x = ({g: 0, h: "x"})
+  while q0 < 2
+    x = ({g: k, h: "x"})
+    q0 += 1
+  end
+  group do |g|
+    h = [] of IyiTask(NamedTuple(g: Int32, h: String) | Float64)
+    3.times do |i|
+      q = g.spawn(unit: :same) do
+        i == 1 ? x : ({g: i, h: "x"})
+      end
+      h << q
+    end
+    h.each { |t| puts t.value.inspect }
+  end
+end
+
+nil_to_virtual(0)
+tasks_of_passes(0)
+spawn_in_a_proc
+pushed_task(0, 1)

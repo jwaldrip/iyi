@@ -1,0 +1,5 @@
+import gate::{handed_below}
+import people::{Animal}
+import pets
+
+handed_below(Animal)

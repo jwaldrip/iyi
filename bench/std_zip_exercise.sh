@@ -653,18 +653,24 @@ prove_broken "a ZIP64 locator's room computed before the archive's size is known
   'if end_at < 76_i64 || rec_offset > (end_at - 76_i64).to_u64' 'if rec_offset > (end_at - 76_i64).to_u64 || end_at < 76_i64'
 prove_broken "a ZIP64 record's fields narrowed unchecked" "arithmetic overflow" \
   'raw_cd_size > 9223372036854775807_u64 || raw_cd_offset > 9223372036854775807_u64' 'false'
-prove_broken "a declared size of 2^31 - 1 handed to a string" "arithmetic overflow" \
+prove_broken "a declared size of 2^31 - 1 handed to a string" "a declared size a string has no room for" \
   'if entry.size >= 2147483647_i64' 'if entry.size > 2147483647_i64'
 prove_broken "code page 437 with a wrong é" "code page 437 decoded" \
   '0xc7, 0xfc, 0xe9,' '0xc7, 0xfc, 0xe8,'
 prove_broken "a UTF-8 name written without bit 11" "utf8 flag set for a non-ASCII name" \
   'return 0x800 if p[i] >= 0x80_u8' 'return 0 if p[i] >= 0x80_u8'
 prove_broken "a stale Unicode Path field taken" "py-unicode-path.zip: entries as Python read them" \
-  'if ZipBytes.u32(p, body + 1) == CRC32.checksum(raw)' 'if true'
+  'if ZipBytes.u32(p, body + 1) == name_crc' 'if true'
 prove_broken "a streamed entry written without its descriptor flag" "streamed entries carry a data descriptor" \
   'flags = name_flags(name) | 8' 'flags = name_flags(name)'
 prove_broken "seconds written whole, not in two-second steps" "modification time" \
   '(t.second // 2)}' 't.second}'
+prove_broken "a name no file system takes extracted" "/long/aaaa" \
+  'if long = overlong(dir, parts(e.name))' 'if long = nil.as(String?)'
+prove_broken "a declared size taken on trust by read" "a lying size: read mapped" \
+  'String::Builder.new(first.to_i32)' 'String::Builder.new(entry.size.to_i32 + 1)'
+prove_broken "a name hashed once for each Unicode Path field" "ms to open" \
+  'name_crc ||= CRC32.checksum(raw)' 'name_crc = CRC32.checksum(raw)'
 # The other methods.
 prove_broken "xz not among the methods read" "py-xz.zip" \
   '|| m == 93 || m == 95' '|| m == 93'

@@ -398,7 +398,9 @@ def pil_fixture(name, im, **kw):
         rgba = b"".join(bytes((v >> 8, v >> 8, v >> 8, 255)) for v in struct.unpack(">%dH" % (len(samples) // 2), samples))
         check = False
     else:
-        has_alpha = re.mode in ("LA", "RGBA") or (re.mode == "P" and "transparency" in re.info)
+        # Asked of the file, not `re.info`: Pillow 13.1 folds a palette's tRNS
+        # into an RGBA palette and drops the "transparency" it reported before.
+        has_alpha = re.mode in ("LA", "RGBA") or (re.mode == "P" and b"tRNS" in png)
         if re.mode == "1":
             samples = re.convert("L").tobytes()
         elif re.mode == "P":

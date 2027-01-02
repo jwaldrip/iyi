@@ -596,16 +596,16 @@ class IyiChaos
   end
 
   # Real threads: a parallel task's worker given up, at a point and at a
-  # back-edge the monitor flagged, one time in the seed's odds. Anywhere
-  # else a point gives the core up instead: a fiber of a thread outside
-  # the pool takes turns with its thread's others only at parks.
+  # back-edge the monitor flagged, one time in the seed's odds. Elsewhere a
+  # point gives the core up (a thread outside the pool turns only at parks),
+  # and makes no fiber: that allocates, under a heap lock some thread holds.
   private def self.thread_point : Nil
     return unless draw % @@odds == @@odds &- 1_u64
-    return if IyiScheduler.exiting? || IyiSchedLock.held_here? || IyiRuntimeLock.held? # before the state, made under the heap's lock
-    st = IyiScheduler.state
-    fiber = IyiScheduler.current
+    fiber = IyiScheduler.current?
+    return IyiThread.yield_cpu unless fiber
     return unless fiber.state == IyiFiberState::Running
-    root = st.root
+    return if IyiScheduler.exiting? || IyiSchedLock.held_here? || IyiRuntimeLock.held?
+    st = IyiScheduler.state; root = st.root
     if st.worker && fiber.unit.is_a?(IyiUnit) && !fiber.homebound && !(root.is_a?(IyiFiber) && root.object_id == fiber.object_id)
       IyiWorkers.chaos_give_up(st, fiber)
     else

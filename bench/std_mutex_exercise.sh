@@ -418,7 +418,7 @@ prove_broken "a waiter counted after its release" hangs \
 # the scheduler names the deadlock on the main thread, which the
 # exercise's `assert_panics` around that task does not catch.
 prove_broken "a wait nothing could end left to wait" "deadlock: every fiber is blocked" \
-  '        if Mutex.alone?
+  '        if Mutex.alone? && @changes.get == mine
           @change_waiters.sub(1_u64)
           raise "Mutex#wait_for: deadlock: nothing is left to change the value - no other task on this thread, and no other thread"
         end
@@ -470,6 +470,55 @@ prove_broken "a waiter that holds its worker" "while a Mutex waiter held one wor
         end
         waited = nil
 ' parks
+
+echo
+echo "== a holder's thread ends before the waiter asks whether it is alone"
+# holder_ended <name> <old> <new>: bench/fixtures/mutex_holder_ended.iyi run
+# against a copy of the module where every ask of `Mutex.alone?` comes after
+# the other thread is gone, with <old> replaced by <new> in it.
+holder_ended() {
+  std_copy_dir "$1"
+  OLD="$2" NEW="$3" "$PY" - <<PY || return 125
+import os
+from pathlib import Path
+src = Path("$REPO/src/std/mutex.iyi").read_text()
+ask = "        if Mutex.alone?"
+if src.count(ask) != 2 or (os.environ["OLD"] and src.count(os.environ["OLD"]) != 1):
+    raise SystemExit("patch site is not in the module")
+src = src.replace(os.environ["OLD"], os.environ["NEW"], 1) if os.environ["OLD"] else src
+wait = "        while IyiThread.others_started?\n          IyiThread.yield_cpu\n        end\n"
+Path("$WORK/$1/std/mutex.iyi").write_text(src.replace(ask, wait + ask))
+PY
+  IYI_PATH="$WORK/$1${PSEP}$REPO/src${PSEP}$REPO/samples/iyi" $LIMIT "$IYI" run "$REPO/bench/fixtures/mutex_holder_ended.iyi" >"$WORK/$1.out" 2>&1
+}
+if [ -z "$PY" ]; then
+  echo "  no python3 on this machine, so the ended holder is unmeasured"
+else
+  if holder_ended ended "" "" && [ "$(tr -d '\r' <"$WORK/ended.out")" = "$(printf '7\n9')" ]; then
+    echo "  the waiter takes the lock it let go, and sees the value it changed"
+  else
+    echo "  a holder that ended was not survived:"
+    tail -3 "$WORK/ended.out" | sed 's/^/    /'
+    status=1
+  fi
+  # ended_caught <label> <phrase> <old> <new>
+  ended_caught() {
+    holder_ended broken "$3" "$4"
+    code=$?
+    if [ "$code" -ne 0 ] && grep -qF "$2" "$WORK/broken.out"; then
+      echo "  $1 is caught"
+    else
+      echo "  $1 was not caught (exit $code):"
+      tail -2 "$WORK/broken.out" | sed 's/^/    /'
+      status=1
+    fi
+  }
+  ended_caught "a lock's word not looked at again" "the task holding this lock is parked" \
+    '          next if @word.get != seen
+' ''
+  ended_caught "a change not looked for again" "nothing is left to change the value" \
+    'if Mutex.alone? && @changes.get == mine' 'if Mutex.alone?'
+fi
 
 echo
 if [ "$status" -eq 0 ]; then
