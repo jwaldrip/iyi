@@ -28,7 +28,7 @@ def load(path):
         elif line.startswith("calls="):
             calls[cfn] += int(line[6:].split()[0])
             skip = True
-        elif line[:1] in "0123456789+-*":
+        elif line and line[0] in "0123456789+-*":
             if skip:
                 skip = False
                 continue
