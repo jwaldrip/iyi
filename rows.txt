@@ -1,1 +1,1 @@
-Mandelbrot Mandelbrot2 Matmul Nbody Spectralnorm TextRaytracer NeuralNet Noise Primes JsonGenerate JsonParsePure JsonParseSerializable JsonParsePull Fannkuchredux
+Mandelbrot Mandelbrot2 Matmul Nbody Spectralnorm TextRaytracer NeuralNet Noise Primes
