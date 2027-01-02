@@ -252,8 +252,8 @@ def main():
                  ("under a read-only one", dict(unset, IYI_CACHE_DIR=os.path.join(sealed, "cc")), checks.project),
                  ("a read-only one", dict(unset, IYI_CACHE_DIR=os.path.join(sealed, "there")), checks.project),
                  ("no candidate", dict(unset, HOME=sealed), sealed)]
-        # Root writes a read-only directory all the same, as a container's job runs: nothing is sealed to ask of.
-        if os.geteuid() == 0:
+        # Root writes a read-only directory all the same: where it cannot be asked without that, nothing is sealed to ask of.
+        if os.geteuid() == 0 and not person:
             asked = [one for one in asked if one[0] not in ("under a read-only one", "a read-only one", "no candidate")]
         try:
             for label, env, cwd in asked:
