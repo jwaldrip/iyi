@@ -1,0 +1,46 @@
+# 128-bit quotients and remainders of every width of dividend and divisor, signed and unsigned: the runtime's divider takes
+# a way of its own where the divisor is one word and where the dividend is.
+import std/int
+
+def mix(x : UInt64) : UInt64
+  z = x &+ 0x9e3779b97f4a7c15_u64
+  z = (z ^ z.unsafe_shr(30)) &* 0xbf58476d1ce4e5b9_u64
+  z = (z ^ z.unsafe_shr(27)) &* 0x94d049bb133111eb_u64
+  z ^ z.unsafe_shr(31)
+end
+
+# A word of every width the divider takes a way for, by what the seed says.
+def word(seed : UInt64) : UInt128
+  a = mix(seed)
+  b = mix(a)
+  wide = a.to_u128.unsafe_shl(64) | b.to_u128
+  kind = (b % 10_u64).to_i32
+  return 0_u128 if kind == 9
+  return 340282366920938463463374607431768211455_u128 if kind == 8
+  return (b % 1000_u64).to_u128 if kind == 7
+  wide.unsafe_shr((a % 128_u64).to_i32)
+end
+
+def digest(h : UInt64, v : UInt128) : UInt64
+  mix(h ^ v.unsafe_to_u64) ^ mix(v.unsafe_shr(64).unsafe_to_u64)
+end
+
+sum = 0_u64
+i = 0
+while i < 20000
+  a = word(i.to_u64 &* 2_u64)
+  b = word(i.to_u64 &* 2_u64 &+ 1_u64)
+  if b != 0_u128
+    q = a // b
+    r = a % b
+    raise "wrong at #{i}: #{a} #{b}" unless r < b && q &* b &+ r == a
+    sum = digest(digest(sum, q), r)
+    sa = a.unsafe_to_i128
+    sb = b.unsafe_to_i128
+    unless sb == -1_i128
+      sum = digest(digest(sum, (sa // sb).unsafe_to_u128), (sa % sb).unsafe_to_u128)
+    end
+  end
+  i += 1
+end
+puts sum

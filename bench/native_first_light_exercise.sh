@@ -446,7 +446,7 @@ prove_mutation "import: a C name libSystem does not export is bound anyway" "$LI
   '      if owner == "" && !libsystem_exports?(name)' '      if owner == "" && !libsystem_exports?(name) && false'
 prove_mutation "helper: unsigned division subtracts when the remainder reaches the divisor, not when it exceeds it" \
   "$RT_SRC" check_helper_parity -- \
-  '  %ge = icmp uge i128 %r1b, %b' '  %ge = icmp ugt i128 %r1b, %b'
+  '  %more = icmp uge i128 %rest, %b' '  %more = icmp ugt i128 %rest, %b'
 else
   while IFS= read -r mutation; do
     mut_limited=$((mut_limited + 1))

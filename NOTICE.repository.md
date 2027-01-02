@@ -64,6 +64,9 @@ Vendored test vectors:
 - [NIST's ACVP-Server][] (`bench/std_mlkem_fixture/`, ML-KEM-768 vectors,
   a subset) - NIST's notice for NIST-developed software, kept whole with
   the source and what was changed in `bench/std_mlkem_fixture/NOTICE`
+- [NIST's ACVP-Server][] (`bench/std_slhdsa_fixture/`, SLH-DSA key
+  generation vectors, a subset) - the same notice, kept whole with the
+  source and what was changed in `bench/std_slhdsa_fixture/NOTICE`
 - [the CFRG's HPKE draft repository][] (`bench/std_hpke_fixture/`, RFC
   9180's test vectors, a subset) - Contributions to the IETF Standards
   Process under BCP 78 and the IETF Trust Legal Provisions, code

@@ -675,6 +675,18 @@ check_tls_element() {
     [ "$(objdump -d --no-show-raw-insn "$WORK/t.hazards.o" | awk "/<$element>:/"' { p = 1; next } p && /^$/ { exit } p && /%fs:/' | wc -l)" -eq 1 ] || return 1
   done
 }
+# check_reach DRV: hazards.ir, where a link that refuses a relocation is the mismatch looked for: a displacement that
+# cannot hold its distance is not a program that could not be measured.
+check_reach() {
+  local status
+  rm -f "$WORK/t.hazards.link.log"
+  check_twin "$1" hazards "$WORK/hazards_twin"
+  status=$?
+  if [ "$status" -eq 124 ] && grep -Eq 'relocation (truncated to fit|R_X86_64_PC32 out of range)' "$WORK/t.hazards.link.log" 2>/dev/null; then
+    return 1
+  fi
+  return "$status"
+}
 check_wide_move() { check_twin "$1" wide_move "$WORK/wide_move_twin" "$XFIX/wide_move_c.c" "$FIX/rt_stub.c"; }
 check_wide_abi() { check_twin "$1" wide_abi "$WORK/wide_abi_twin" "$XFIX/wide_abi_c.c"; }
 check_atomic() { check_twin "$1" atomic "$WORK/atomic_twin" "$XFIX/atomic_c.c" -lpthread; }
@@ -727,6 +739,16 @@ check_quiet_asm() {
   return "$rc"
 }
 
+# check_carried DRV: the sum a loop carries on is written over what it comes from, and no turn copies it back into the
+# loop's register: the turn of carried.ir makes one copy, the shifted operand's.
+check_carried() {
+  local drv=$1 copies
+  "$drv" mir "$(native_path "$XFIX/carried.ir")" chain >"$WORK/s.carried.txt" 2>&1 && grep -q '^function chain' "$WORK/s.carried.txt" || { cat "$WORK/s.carried.txt"; return 124; }
+  copies=$(awk '/^block / { turn = $3 == "turn" } turn && /^  Mov\/64 / { n++ } END { print n + 0 }' "$WORK/s.carried.txt")
+  echo "$copies copies in a turn"
+  [ "$copies" -eq 1 ]
+}
+
 # check_float_places DRV: zero is made in its register, a field of a global is read by its name, what lies outside it through its address.
 check_float_places() {
   local drv=$1 fn want rc=0
@@ -769,7 +791,8 @@ want = {
 got = {
     "lock cmpxchg": len(re.findall(r"\block\s+cmpxchg", asm)),
     "lock xadd": len(re.findall(r"\block\s+xadd", asm)),
-    "xchg": len(re.findall(r"(?<![a-z])xchg", asm)),
+    # A two-byte pad before a loop's head is 66 90, which GNU objdump prints as `xchg %ax,%ax`.
+    "xchg": len(re.findall(r"(?<![a-z])xchg(?![ \t]+%ax,%ax\b)", asm)),
     "mfence": len(re.findall(r"\bmfence\b", asm)),
 }
 unlocked = len(re.findall(r"(?<![a-z])(?:cmpxchg|xadd)", asm)) - got["lock cmpxchg"] - got["lock xadd"]
@@ -1190,6 +1213,7 @@ if [ "$runs" -eq 1 ]; then
 
   check_float_places "$DRV" || fail "a float is taken from the wrong place"
   check_quiet_asm "$DRV" || fail "what lives over an asm statement is in the wrong place"
+  check_carried "$DRV" || fail "a turn copies the sum the loop carries"
 
   echo "== 9. differential run: generated programs print what the Python reference computed"
   SEEDS="1 2 3 5 8 13 21 34 55 89 144 233 377 610 987 1597 2584 4181 6765 10946 17711 28657 46368 75025"
@@ -1363,6 +1387,10 @@ prove_mutation "addresses: an index that is a sum of truth values goes into the 
   'return if sum.type.bits == 1 # index-sum-bool' \
   '# index-sum-bool' \
   check_hazards
+prove_mutation "rip-relative: an address far past a global goes into the displacement, which does not reach it" "$ISEL" \
+  'found.nil? || off < 0_i64 || off > @layout.alloc_size(v.as(Global).value_type) # near-in-reach' \
+  'found.nil? # near-in-reach' \
+  check_reach
 prove_mutation "widths: a zero extension from 32 bits is a 64-bit move, which keeps the upper half" "$ENCODE" \
   '        put(mov(32, reg(inst.uses[0]), reg(inst.defs[0]))) # zero-extend-32' \
   '        put(mov(64, reg(inst.uses[0]), reg(inst.defs[0]))) # zero-extend-32' \
@@ -1561,6 +1589,10 @@ prove_mutation "partial writes: a statement's register is cleared though it read
   ' && !inst.uses.any? { |u| u.reg == inst.defs[0].reg }' \
   '' \
   check_partial_write
+prove_mutation "two-address: a loop's sum is written over the operand that ends with it, not the one the loop carries" "$ISEL" \
+  ' && !carried_through?(i.args[0], i)' \
+  '' \
+  check_carried
 prove_mutation "float: zero is made in a general register" "$ISEL" \
   ' unless bits == 0_i64 # float-zero' \
   ' # float-zero' \
@@ -1964,11 +1996,11 @@ prove_mutation "dead constants: what a written constant names is not, so a strin
   '      todo << at if r.symbol < 0' \
   check_dead_constants
 printf 'mutations: %s total, %s caught, %s host-limited\n' "$mutation_total" "$mutation_caught" "$mutation_limited"
-[ "$mutation_total" -eq 153 ] || fail "the mutation inventory is not 153"
+[ "$mutation_total" -eq 155 ] || fail "the mutation inventory is not 155"
 if [ "$runs" -eq 1 ]; then
-  [ "$mutation_caught" -eq 153 ] || fail "not every mutation was caught"
+  [ "$mutation_caught" -eq 155 ] || fail "not every mutation was caught"
 else
-  [ "$mutation_limited" -eq 153 ] || fail "the host-limited mutation inventory is incomplete"
+  [ "$mutation_limited" -eq 155 ] || fail "the host-limited mutation inventory is incomplete"
 fi
 
 echo
