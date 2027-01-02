@@ -40,7 +40,8 @@
 #   and 2 tasks per open request stream up to `max_streams_bidi` (100), so up to
 #   `4 + max_streams_uni + 2 * max_streams_bidi` (220) tasks; a client
 #   connection keeps the same pumps, watchdog and uni tasks, one block task,
-#   and one upload task per open request.
+#   and one upload task per open request. A client closes a connection whose
+#   server opens more than 1024 streams of one kind.
 # * Connections: the QUIC server serves at most `max_connections` (128) at once,
 #   and rejects new server requests with `REQUEST_REJECTED` once concurrent
 #   in-flight requests reach `max_requests` (1024).
@@ -275,6 +276,10 @@ class H3Connection
       while true
         stream = @transport.accept_stream
         break unless stream.is_a?(QuicStream)
+        if too_many_streams?(stream.id)
+          fail(Http3Error.new(Http3Error::EXCESSIVE_LOAD, "too many streams on one connection"))
+          break
+        end
         if (stream.id & 2_u64) != 0_u64
           spawn_uni(g, stream)
         else
@@ -446,8 +451,10 @@ class H3Connection
 
   # Past the request cap a peer that heeds GOAWAY opens only what it had in
   # flight. One that goes on opening streams, of either kind, would grow the
-  # connection without end.
+  # connection without end. A server has no use for more than its critical
+  # streams and some reserved ones, so a client allows it a fixed number.
   private def too_many_streams?(id : UInt64) : Bool
+    return id // 4_u64 >= 1024_u64 unless server?
     cap = @settings.max_requests_per_connection
     cap > 0 && id // 4_u64 >= cap.to_u64 * 2_u64 + 1024_u64
   end

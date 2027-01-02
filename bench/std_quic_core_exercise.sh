@@ -146,6 +146,10 @@ mutation unbounded-retirements \
   'if @retiring.size >= MAX_RETIRING' \
   'if false' \
   'unacknowledged retirements were not bounded' 'retire-only'
+mutation released-controls \
+  '    forget_controls(record.id)' \
+  '    nil' \
+  'released streams left' 'released-only'
 mutation first-update-unacknowledged \
   'if @write_phase == @read_phase && @peer_update_pending_ack' \
   'if @write_phase == @read_phase' \
@@ -271,6 +275,6 @@ echo 'unacknowledged peer key update rejected with 0x0e'
 # A late STREAM frame for a released stream must not re-track its id: the
 # STREAM path must keep its retired guards.
 mutation late-stream-guard \
-  $'      return nil if record && record.retired\n      limit = table.connection_credit_update\n      queue_control(Frame.new(0x10_u64, [limit])) if limit\n      retire_stream(table, id) if record && record.recv.abandoned\n      return nil if record && record.retired\n' \
+  $'      return nil unless record && !record.retired\n      limit = table.connection_credit_update\n      queue_control(Frame.new(0x10_u64, [limit])) if limit\n      retire_stream(table, id) if record.recv.abandoned\n      return nil if record.retired\n' \
   $'      limit = table.connection_credit_update\n      queue_control(Frame.new(0x10_u64, [limit])) if limit\n      retire_stream(table, id) if record && record.recv.abandoned\n' \
   'late STREAM frame changed tracked stream ids' 'late-only'

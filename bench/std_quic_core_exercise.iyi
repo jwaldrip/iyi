@@ -191,6 +191,41 @@ def run_retirement_bound(server : QuicCore, now : Int64) : Nil
   {% end %}
 end
 
+# A peer that opens and ends stream after stream leaves nothing behind: no
+# record, and no control frame kept for sending again.
+def run_released_streams(server : QuicCore, now : Int64) : Nil
+  {% if flag?(:iyi_quic_open_count) %}
+    number = 0_u64
+    while number < 1000_u64
+      now = now + 1000000_i64
+      reset = number * 4_u64 + 2_u64
+      check(server.test_process_frame(Frame.new(4_u64, [reset, 5_u64, 0_u64]), now).nil?, "reset stream #{number} was refused")
+      accepted = server.accept_stream
+      check(accepted == reset, "reset stream #{number} was not offered")
+      ended = server.read(reset, 16)
+      check(ended.is_a?(QuicError) && ended.code == 5_u64, "reset stream #{number} did not report its reset")
+      number = number + 1_u64
+      stopped = number * 4_u64 + 2_u64
+      check(server.test_process_frame(Frame.new(0x0b_u64, [stopped, 0_u64], [1_u8]), now).nil?, "finished stream #{number} was refused")
+      check(server.accept_stream == stopped, "finished stream #{number} was not offered")
+      check(server.stop_sending(stopped, 9_u64).nil?, "finished stream #{number} was not stopped")
+      check(server.test_process_frame(Frame.new(4_u64, [reset, 5_u64, 0_u64]), now).nil?, "late reset #{number} was refused")
+      packets = [] of Array(UInt8)
+      server.transmit(now, packets)
+      while server.take_released_stream
+      end
+      number = number + 1_u64
+    end
+    check(server.state == QuicState::Established && server.accept_stream.nil?, "late resets reopened a stream")
+    records = server.test_credit_state[0]
+    check(records == 0_u64, "released streams left #{records} records")
+    check(server.test_tracked_stream_ids == 0, "released streams left #{server.test_tracked_stream_ids} tracked ids and controls")
+    puts "released streams leave nothing behind: PASS"
+  {% else %}
+    raise "the released stream check needs -Diyi_quic_open_count"
+  {% end %}
+end
+
 # A client's first key update as soon as the handshake is confirmed, before the
 # server has sent any 1-RTT acknowledgment: it waits for none (RFC 9001 section
 # 6.1), and once it is acknowledged the next one may follow.
@@ -385,6 +420,10 @@ def run_handshake(directory : String, scenario : String) : Nil
             break
           elsif scenario == "retire-cids"
             run_retirement_bound(current, now)
+            completed = true
+            break
+          elsif scenario == "released-streams"
+            run_released_streams(current, now)
             completed = true
             break
           elsif scenario == "stream-limit"
@@ -1320,7 +1359,8 @@ def run_stream_smoke(directory : String, loss : Bool, server_origin : Bool, upda
             end
           end
           id = opened
-          if id && (!loss || receiver.stats.blocked_frames_sent > 0_u64)
+          # A released stream reports its end once to a reader naming it by id.
+          if id && !finished && (!loss || receiver.stats.blocked_frames_sent > 0_u64)
             data = initiator.read(id, 8192)
             raise data.message if data.is_a?(QuicError)
             if data
@@ -1426,10 +1466,7 @@ def late_delivery(receiver : QuicCore, packet : Array(UInt8), host : String, por
     check(receiver.state == QuicState::Established, "#{label} closed the connection")
     if readable
       data = receiver.read(id, 64)
-      check(data.is_a?(Array(UInt8)), "#{label}: released stream read failed")
-      if data.is_a?(Array(UInt8))
-        check(data.empty?, "#{label} made released data readable")
-      end
+      check(data.is_a?(QuicError), "#{label} made released data readable")
     end
   {% else %}
     raise "late-frame checks need -Diyi_quic_open_count"
@@ -1598,6 +1635,8 @@ elsif Program.args[1]? == "full-window-only"
   run_full_window_initial_ack(Program.args[0])
 elsif Program.args[1]? == "retire-only"
   run_handshake(Program.args[0], "retire-cids")
+elsif Program.args[1]? == "released-only"
+  run_handshake(Program.args[0], "released-streams")
 elsif Program.args[1]? == "early-update-only"
   run_handshake(Program.args[0], "early-key-update")
 elsif Program.args[1]? == "illegal-only"
@@ -1620,6 +1659,7 @@ else
       run_handshake(Program.args[0], "pre-flip")
       run_handshake(Program.args[0], "congested-ack")
       run_handshake(Program.args[0], "retire-cids")
+      run_handshake(Program.args[0], "released-streams")
       run_handshake(Program.args[0], "early-key-update")
     {% end %}
     run_stream_smoke(Program.args[0], false, false, "force")

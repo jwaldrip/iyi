@@ -384,10 +384,10 @@ python3 - "$REPO/src/std/quic_endpoint.iyi" "$WORK/broken-accept/std/quic_endpoi
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
-old = '        @stream_ids[accepted] = true unless @core.stream_retired?(accepted)\n'
+old = '        @stream_ids[accepted.id] = true unless accepted.retired\n'
 if source.count(old) != 1:
     raise SystemExit('accept mutation site missing or ambiguous')
-Path(sys.argv[2]).write_text(source.replace(old, '        @stream_ids[accepted] = true\n'))
+Path(sys.argv[2]).write_text(source.replace(old, '        @stream_ids[accepted.id] = true\n'))
 PY
 IYI_PATH="$WORK/broken-accept${PSEP}$IYI_PATH" "$IYI" build -Diyi_quic_open_count -o "$WORK/broken-accept-exercise" "$REPO/bench/std_quic_endpoint_exercise.iyi" >"$WORK/broken-accept.build.log" 2>&1 || {
   echo 'accept mutation build failed'
@@ -412,7 +412,7 @@ python3 - "$REPO/src/std/quic_core.iyi" "$WORK/broken-release/std/quic_core.iyi"
 from pathlib import Path
 import sys
 source = Path(sys.argv[1]).read_text()
-old = '    @stream_bells.delete(id)\n    @stream_watchers.delete(id)\n    forget_stream(id)\n    @released_streams << id\n'
+old = '    @stream_bells.delete(id)\n    @stream_watchers.delete(id)\n    forget_stream(id)\n    release_stream(record) if table.released?(id)\n    @released_streams << id\n'
 if source.count(old) != 1:
     raise SystemExit('release mutation site missing or ambiguous')
 Path(sys.argv[2]).write_text(source.replace(old, ''))

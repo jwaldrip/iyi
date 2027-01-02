@@ -78,7 +78,7 @@ full() {
   if ! guard 900 "$WORK/$name.bin" "$WORK/pki" </dev/null >"$WORK/$name.out" 2>&1; then
     cat "$WORK/$name.out"; return 1
   fi
-  for section in 'F10 idle' 'F10 response' 'F17' 'F40' 'F41'; do
+  for section in 'F10 idle' 'F10 response' 'F17' 'F40' 'F41' 'F42'; do
     if ! grep -qE "^${section}: .*: PASS$" "$WORK/$name.out"; then
       echo "$name: missing $section PASS"
       cat "$WORK/$name.out"
@@ -106,7 +106,7 @@ start_job plain full plain
 build release --release || abort 'release build failed'
 start_job release full release
 
-for name in drain admission cap excess; do
+for name in drain admission cap excess flood; do
   mkdir -p "$WORK/broken-$name/std"
   python3 - "$REPO/src/std/http3.iyi" "$WORK/broken-$name/std/http3.iyi" "$name" <<'PY' || abort "could not create broken $name copy"
 import sys
@@ -122,9 +122,12 @@ elif name == 'admission':
 elif name == 'cap':
     old = '      retire_capped\n'
     new = ''
+elif name == 'excess':
+    old = '    cap > 0 && id // 4_u64 >= cap.to_u64 * 2_u64 + 1024_u64\n'
+    new = '    false\n'
 else:
-    old = '        if too_many_streams?(stream.id)\n'
-    new = '        if false\n'
+    old = '    return id // 4_u64 >= 1024_u64 unless server?\n'
+    new = '    return false unless server?\n'
 if source.count(old) != 1:
     raise SystemExit(name + ' mutation site missing or ambiguous')
 Path(sys.argv[2]).write_text(source.replace(old, new))
@@ -135,6 +138,7 @@ start_job drain negative broken-drain idle 'F10 idle: the client saw the close b
 start_job admission negative broken-admission admission 'F17: client B was not rejected as unprocessed'
 start_job cap negative broken-cap cap 'F40: the client did not see close 0x100'
 start_job excess negative broken-excess excess 'F41: the server did not close with H3_EXCESSIVE_LOAD'
+start_job flood negative broken-flood flood 'F42: the client did not close with H3_EXCESSIVE_LOAD'
 
 status=0
 for i in "${!JOBS[@]}"; do

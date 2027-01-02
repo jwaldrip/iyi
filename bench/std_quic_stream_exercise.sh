@@ -100,3 +100,16 @@ reassembly_mutation drained-only-chunks \
   '    if chunk && chunk.last == position && chunk.held < MERGE' \
   '    if chunk && chunk.last == position && chunk.remaining < MERGE' \
   'failed a partly read chunk is not grown past its bound'
+
+# A retired stream's record must leave the table, and a peer stream not yet
+# accepted must not give back its credit: either way a peer that resets stream
+# after stream would grow the connection without end.
+reassembly_mutation kept-retired-streams \
+  $'    @streams.delete(id)\n    if StreamId.bidirectional?(id)\n      @closed_bidi' \
+  '    if StreamId.bidirectional?(id)
+      @closed_bidi' \
+  'failed retired streams are released'
+reassembly_mutation credit-before-accept \
+  '    release_peer(id) if StreamId.number(id) < accepted' \
+  '    release_peer(id)' \
+  'failed streams not yet accepted keep their credit'

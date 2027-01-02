@@ -24,7 +24,8 @@
 # ```
 #
 # * `StreamTable`: connection-wide stream registry, stream-count limits, and
-#   stream and connection flow control.
+#   stream and connection flow control. A retired stream's record leaves the
+#   table, and a later frame for it is ignored.
 # * `StreamRecord`: per-stream send/receive buffers, send limits, and
 #   reset/stop state.
 # * `SendBuffer`: outgoing stream buffer tracking unsent, in-flight, lost,
@@ -734,8 +735,13 @@ pub class StreamRecord
   # Returns `true` once the local `RESET_STREAM` has been acknowledged.
   getter reset_acked : Bool
   # Returns `true` once `retire` has marked this record as retired; use
-  # `StreamTable` retirement to check completion first.
+  # `StreamTable` retirement to check completion first. The table keeps a
+  # retired record only until the stream has been accepted; who holds the
+  # record can still read its codes.
   getter retired : Bool
+  # Whether a stream handle keeps this record, so `QuicCore` need not keep it
+  # past its release for a caller that names the stream by id.
+  property held : Bool
 
   # Creates a stream record for *id* with send/receive capability flags
   # (*can_send*, *can_recv*), initial *send_limit*, receive flow-control
@@ -752,6 +758,7 @@ pub class StreamRecord
     @local_reset_size = nil
     @reset_acked = false
     @retired = false
+    @held = false
   end
 
   # Raises `send_limit` to *limit* when *limit* exceeds `send_limit` and
@@ -827,6 +834,11 @@ pub class StreamTable
   @local_opened_uni : UInt64
   @closed_bidi : UInt64
   @closed_uni : UInt64
+  # How many peer streams `accept_record` has handed out. A number below
+  # this, or below the local opened count, with no record is a stream that
+  # was retired and released, so nothing is kept for it.
+  @accepted_bidi : UInt64
+  @accepted_uni : UInt64
   @pending_bidi_update : UInt64?
   @pending_uni_update : UInt64?
   @pending : Array(PendingStreams)
@@ -880,6 +892,8 @@ pub class StreamTable
     @local_opened_uni = 0_u64
     @closed_bidi = 0_u64
     @closed_uni = 0_u64
+    @accepted_bidi = 0_u64
+    @accepted_uni = 0_u64
     @pending_bidi_update = nil
     @pending_uni_update = nil
     @pending = [] of PendingStreams
@@ -894,6 +908,12 @@ pub class StreamTable
   end
 
   private def create(id : UInt64) : StreamRecord
+    record = build(id)
+    @streams[id] = record
+    record
+  end
+
+  private def build(id : UInt64) : StreamRecord
     local = StreamId.local?(id, @server)
     bidi = StreamId.bidirectional?(id)
     can_send = bidi || local
@@ -901,15 +921,31 @@ pub class StreamTable
     send_limit = bidi ? (local ? @send_local_bidi : @send_peer_bidi) : (local ? @send_uni : 0_u64)
     early_limit = bidi ? (local ? @early_send_local_bidi : @early_send_peer_bidi) : (local ? @early_send_uni : 0_u64)
     recv_window = bidi ? (local ? @recv_local_bidi : @recv_peer_bidi) : (local ? 0_u64 : @recv_uni)
-    record = StreamRecord.new(id, can_send, can_recv, send_limit, recv_window, early_limit)
-    @streams[id] = record
-    record
+    StreamRecord.new(id, can_send, can_recv, send_limit, recv_window, early_limit)
   end
 
   # Returns the `StreamRecord` for *id*, or `nil` if no stream with that
-  # identifier exists in the table.
+  # identifier exists in the table, or it was retired and released.
   def stream(id : UInt64) : StreamRecord?
     @streams[id]?
+  end
+
+  # Returns `true` once stream *id* was retired and its record released.
+  def released?(id : UInt64) : Bool
+    return false if @streams.has_key?(id)
+    bidi = StreamId.bidirectional?(id)
+    handed = if StreamId.local?(id, @server)
+               bidi ? @local_opened_bidi : @local_opened_uni
+             else
+               bidi ? @accepted_bidi : @accepted_uni
+             end
+    StreamId.number(id) < handed
+  end
+
+  # Returns `true` once stream *id* is retired, its record released or not.
+  def retired?(id : UInt64) : Bool
+    record = @streams[id]?
+    record ? record.retired : released?(id)
   end
 
   # Returns the peer-granted limit on locally initiated bidirectional
@@ -936,10 +972,20 @@ pub class StreamTable
   # STREAM, `0x15` STREAM_DATA_BLOCKED) and send-side control kinds (`0x05`
   # STOP_SENDING, `0x11` MAX_STREAM_DATA), validating stream direction,
   # local open state, and peer stream limits, and queueing skipped
-  # peer-initiated stream IDs for `accept_next`. Returns the `StreamRecord`,
-  # or `QuicError` (`FRAME_ENCODING_ERROR`, `STREAM_STATE_ERROR`, or
-  # `STREAM_LIMIT_ERROR`).
+  # peer-initiated stream IDs for `accept_next`. Returns the `StreamRecord`
+  # (for a released stream, a retired one outside the table), or `QuicError`
+  # (`FRAME_ENCODING_ERROR`, `STREAM_STATE_ERROR`, or `STREAM_LIMIT_ERROR`).
   def peer_stream(id : UInt64, frame_kind : UInt64) : StreamRecord | QuicError
+    found = incoming(id, frame_kind)
+    return found if found
+    gone = build(id)
+    gone.retire
+    gone
+  end
+
+  # `peer_stream`, answering `nil` for a released stream: its frames are late
+  # and ignored.
+  private def incoming(id : UInt64, frame_kind : UInt64) : StreamRecord | QuicError | Nil
     return QuicError.new("invalid stream identifier", QuicError::FRAME_ENCODING_ERROR) if id > VarInt::MAX
     receives = frame_kind == 4_u64 || frame_kind == 0x15_u64 || (frame_kind >= 8_u64 && frame_kind <= 15_u64)
     sends = frame_kind == 5_u64 || frame_kind == 0x11_u64
@@ -967,7 +1013,9 @@ pub class StreamTable
       end
     end
     record = @streams[id]?
-    record || create(id)
+    return record if record
+    return nil if released?(id)
+    create(id)
   end
 
   # Opens the next locally initiated bidirectional (*bidi* = `true`) or
@@ -996,19 +1044,33 @@ pub class StreamTable
   end
 
   # Returns the next pending peer-initiated stream identifier in opening
-  # order (creating its `StreamRecord` if needed), or `nil` when none are
-  # queued.
+  # order, as `accept_record` does, or `nil` when none are queued.
   def accept_next : UInt64?
+    record = accept_record
+    record ? record.id : nil
+  end
+
+  # Takes the next pending peer-initiated stream in opening order and returns
+  # its `StreamRecord` (creating it if needed), or `nil` when none are queued.
+  # A stream already retired is released and counted here, so its record is
+  # the caller's alone.
+  def accept_record : StreamRecord?
     return nil if @pending.empty?
     range = @pending[0]
     id = StreamId.make(range.current, !@server, range.bidi)
-    create(id) unless @streams.has_key?(id)
+    record = @streams[id]? || create(id)
+    if range.bidi
+      @accepted_bidi = range.current + 1_u64
+    else
+      @accepted_uni = range.current + 1_u64
+    end
     if range.current == range.last
       @pending.delete_at(0)
     else
       range.current = range.current + 1_u64
     end
-    id
+    release_peer(id) if record.retired
+    record
   end
 
   # Raises the peer-granted limit on locally initiated bidirectional
@@ -1040,9 +1102,11 @@ pub class StreamTable
     nil
   end
 
-  # Retires closed peer-initiated stream *id*, releases its send buffer,
-  # and queues a `MAX_STREAMS` update when remaining credit falls strictly
-  # below half its window, subject to the 2^60 ceiling.
+  # Retires closed peer-initiated stream *id* and releases its send buffer.
+  # Once the stream has been accepted (now, or when `accept_record` takes it)
+  # the record leaves the table and a `MAX_STREAMS` update is queued when
+  # remaining credit falls strictly below half its window, subject to the 2^60
+  # ceiling: a peer cannot open more streams than are waiting to be accepted.
   #
   # Returns `nil` when retired or already retired, or `QuicError`
   # (`STREAM_STATE_ERROR`) if *id* is not an open peer stream or still has
@@ -1050,6 +1114,7 @@ pub class StreamTable
   def retire_peer(id : UInt64) : QuicError?
     record = @streams[id]?
     if !record || StreamId.local?(id, @server)
+      return nil if !StreamId.local?(id, @server) && released?(id)
       return QuicError.new("peer stream is not open", QuicError::STREAM_STATE_ERROR)
     end
     return nil if record.retired
@@ -1057,6 +1122,13 @@ pub class StreamTable
       return QuicError.new("peer stream is not closed", QuicError::STREAM_STATE_ERROR)
     end
     record.retire
+    accepted = StreamId.bidirectional?(id) ? @accepted_bidi : @accepted_uni
+    release_peer(id) if StreamId.number(id) < accepted
+    nil
+  end
+
+  private def release_peer(id : UInt64) : Nil
+    @streams.delete(id)
     if StreamId.bidirectional?(id)
       @closed_bidi = @closed_bidi + 1_u64
       limit = @peer_bidi.update(@closed_bidi, 1152921504606846976_u64)
@@ -1070,23 +1142,26 @@ pub class StreamTable
         @pending_uni_update = limit
       end
     end
-    nil
   end
 
-  # Retires closed locally initiated stream *id* and releases its send
-  # buffer.
+  # Retires closed locally initiated stream *id*, releases its send buffer
+  # and removes its record from the table.
   #
   # Returns `nil` when retired or already retired, or `QuicError`
   # (`STREAM_STATE_ERROR`) if *id* is not an open local stream or still has
   # unfinished receive or unacknowledged send state.
   def retire_local(id : UInt64) : QuicError?
     record = @streams[id]?
-    return QuicError.new("local stream is not open", QuicError::STREAM_STATE_ERROR) unless record && StreamId.local?(id, @server)
+    unless record && StreamId.local?(id, @server)
+      return nil if StreamId.local?(id, @server) && released?(id)
+      return QuicError.new("local stream is not open", QuicError::STREAM_STATE_ERROR)
+    end
     return nil if record.retired
     if (record.can_recv && !record.recv.finished?) || (record.can_send && !record.send.done? && !record.reset_acked)
       return QuicError.new("local stream is not closed", QuicError::STREAM_STATE_ERROR)
     end
     record.retire
+    @streams.delete(id)
     nil
   end
 
@@ -1129,8 +1204,8 @@ pub class StreamTable
   # Returns `nil` on success, or `QuicError` on protocol or flow-control
   # failure.
   def receive(id : UInt64, offset : UInt64, bytes : Array(UInt8), fin : Bool) : QuicError?
-    record = peer_stream(id, 8_u64)
-    return record if record.is_a?(QuicError)
+    record = incoming(id, 8_u64)
+    return record unless record.is_a?(StreamRecord)
     error = record.recv.check_insert(offset, bytes.size.to_u64, fin)
     return error if error
     last = offset + bytes.size.to_u64
@@ -1147,13 +1222,14 @@ pub class StreamTable
   # Validates and applies an incoming `RESET_STREAM` with *final_size* and
   # application error *code* on stream *id*.
   #
-  # Enforces final-size consistency and connection receive limits even if
-  # the stream is already retired, skipping state mutation when retired.
+  # Enforces final-size consistency and connection receive limits while the
+  # record is kept, skipping state mutation when retired; a frame for a
+  # released stream is ignored (RFC 9000 section 4.5 leaves the check optional).
   # Returns `nil` on success, or `QuicError` on protocol or flow-control
   # failure.
   def receive_reset(id : UInt64, final_size : UInt64, code : UInt64) : QuicError?
-    record = peer_stream(id, 4_u64)
-    return record if record.is_a?(QuicError)
+    record = incoming(id, 4_u64)
+    return record unless record.is_a?(StreamRecord)
     error = record.recv.check_reset(final_size)
     return error if error
     delta = final_size > record.recv.highest ? final_size - record.recv.highest : 0_u64
@@ -1174,8 +1250,8 @@ pub class StreamTable
   # Returns `nil` on success or when the stream is already retired, or
   # `QuicError` if *id* or stream state is invalid.
   def receive_stop(id : UInt64, code : UInt64) : QuicError?
-    record = peer_stream(id, 5_u64)
-    return record if record.is_a?(QuicError)
+    record = incoming(id, 5_u64)
+    return record unless record.is_a?(StreamRecord)
     return nil if record.retired
     record.record_stop(code)
     nil
@@ -1185,7 +1261,7 @@ pub class StreamTable
   # advances connection-level consumed byte accounting.
   #
   # Returns the read bytes, or `QuicError` (`STREAM_STATE_ERROR`) if *id*
-  # is unknown or cannot receive; retired records are still accepted.
+  # is unknown, released, or cannot receive.
   def read_stream(id : UInt64, max : Int32) : Array(UInt8) | QuicError
     record = @streams[id]?
     return QuicError.new("stream cannot be read", QuicError::STREAM_STATE_ERROR) if !record || !record.can_recv
@@ -1198,7 +1274,7 @@ pub class StreamTable
   # connection-level consumed byte accounting for the discarded bytes.
   #
   # Returns `nil` on success, or `QuicError` (`STREAM_STATE_ERROR`) if *id*
-  # is unknown or cannot receive; retired records are still accepted.
+  # is unknown, released, or cannot receive.
   def stop_receiving(id : UInt64) : QuicError?
     record = @streams[id]?
     return QuicError.new("stream cannot be stopped", QuicError::STREAM_STATE_ERROR) unless record && record.can_recv
@@ -1260,8 +1336,8 @@ pub class StreamTable
   # makes `MAX_STREAM_DATA` invalid, or `nil` otherwise; a valid frame can
   # open a peer-initiated bidirectional stream.
   def increase_send_stream(id : UInt64, limit : UInt64) : QuicError?
-    record = peer_stream(id, 0x11_u64)
-    return record if record.is_a?(QuicError)
+    record = incoming(id, 0x11_u64)
+    return record unless record.is_a?(StreamRecord)
     record.increase_send_limit(limit)
     nil
   end
