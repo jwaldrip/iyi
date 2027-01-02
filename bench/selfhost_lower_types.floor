@@ -96,7 +96,7 @@ src/compiler/ir/numbers.iyi 3
 src/compiler/ir/opt/analysis.iyi 10
 src/compiler/ir/opt/barrier.iyi 7
 src/compiler/ir/opt/between.iyi 2
-src/compiler/ir/opt/bounds.iyi 7
+src/compiler/ir/opt/bounds.iyi 8
 src/compiler/ir/opt/bytes.iyi 4
 # file shrank: the file declares 2 types and every one is identical; this row was 3 while the file declared more
 src/compiler/ir/opt/callgraph.iyi 2
@@ -272,6 +272,7 @@ src/compiler/native/amd64/isel.iyi 5
 src/compiler/native/amd64/opcodes.iyi 3
 src/compiler/native/amd64/peephole.iyi 2
 src/compiler/native/amd64/regs.iyi 4
+src/compiler/native/amd64/schedule.iyi 1
 src/compiler/native/amd64/win64.iyi 1
 src/compiler/native/amd64/win64_eh.iyi 6
 src/compiler/native/asm/constraints.iyi 7

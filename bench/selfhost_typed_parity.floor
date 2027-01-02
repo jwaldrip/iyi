@@ -134,7 +134,7 @@ src/compiler/ir/numbers.iyi 31
 src/compiler/ir/opt/analysis.iyi 176
 src/compiler/ir/opt/barrier.iyi 105
 src/compiler/ir/opt/between.iyi 22
-src/compiler/ir/opt/bounds.iyi 155
+src/compiler/ir/opt/bounds.iyi 162
 src/compiler/ir/opt/bytes.iyi 54
 src/compiler/ir/opt/callgraph.iyi 28
 src/compiler/ir/opt/cfg_simplify.iyi 78
@@ -321,6 +321,7 @@ src/compiler/native/amd64/isel.iyi 360
 src/compiler/native/amd64/opcodes.iyi 36
 src/compiler/native/amd64/peephole.iyi 114
 src/compiler/native/amd64/regs.iyi 39
+src/compiler/native/amd64/schedule.iyi 20
 # file shrank: the file holds 36 nodes and every one matches; this row was 37 while the file held more
 src/compiler/native/amd64/win64.iyi 42
 src/compiler/native/amd64/win64_eh.iyi 59
@@ -333,7 +334,7 @@ src/compiler/native/const_expr.iyi 22
 src/compiler/native/dead_registers.iyi 38
 src/compiler/native/debug_places.iyi 32
 # file shrank: the file holds 55 nodes and every one matches; this row was 61 while the file held more
-src/compiler/native/driver.iyi 264
+src/compiler/native/driver.iyi 266
 src/compiler/native/emit.iyi 58
 # file shrank: the file holds 30 nodes and every one matches; this row was 32 while the file held more
 src/compiler/native/frame.iyi 32

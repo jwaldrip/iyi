@@ -363,7 +363,7 @@ mutation 'peephole: a sum whose overflow is asked for becomes an address' "$PEEP
   ' # sum-flags-unread' release operand_forms
 mutation 'peephole: an address is read through parts that have changed' "$PEEP" \
   '      return -1 if changed || through_address(lea, lop, inst).nil? # address-parts-kept' \
-  '      return -1 if through_address(lea, lop, inst).nil? # address-parts-kept' release address_forms
+  '      return -1 if through_address(lea, lop, inst).nil? # address-parts-kept' release address_forms word_forms
 mutation 'peephole: an index scaled for one width reads another' "$PEEP" \
   '  m.scale = lea.size // 8 if indexed && user.size != lea.size # address-scale' \
   '  nil # address-scale' release address_forms
@@ -392,7 +392,7 @@ mutation 'peephole: the complement of a carry is added as the carry' "$PEEP" \
   '          m.cond = 2 # carried-bit-sense' release address_forms
 mutation 'encoder: an update in memory is always a sum' "$ENCODE" \
   'put(alu_imm_mem(inst.cond, inst.size, mem_base(reg(inst.uses[0])' \
-  'put(alu_imm_mem(0, inst.size, mem_base(reg(inst.uses[0])' release address_forms
+  'put(alu_imm_mem(0, inst.size, mem_base(reg(inst.uses[0])' release address_forms addr_fold
 NOT_WINDOWS="a Windows program reaches a thread-local through its index and %gs" mutation 'encoder: a thread-local is compared at its offset from nothing' "$ENCODE" \
   'mem_abs_sym(1, RelocKind::X86TpOff32, inst.sym, inst.imm)
         else' \
@@ -719,10 +719,10 @@ mutation 'chains: a copy of a limb stays where the limb is not made yet' "$PEEP"
   'if inst.uses.any? { |op| false }' release limb_chains
 mutation 'peephole: a flag asked again is asked the other way round' "$PEEP" \
   'insts[j].cond = insts[j].cond == 5 ? cc : cc_invert(cc) # flag-test-condition' \
-  'insts[j].cond = insts[j].cond == 4 ? cc : cc_invert(cc) # flag-test-condition' release limb_chains
+  'insts[j].cond = insts[j].cond == 4 ? cc : cc_invert(cc) # flag-test-condition' release limb_chains address_forms
 mutation 'peephole: a flag turned round is left as it was' "$PEEP" \
   'flag.cond = cc_invert(flag.cond) if op == XOp::XorImm' \
-  'nil if op == XOp::XorImm' release limb_chains
+  'nil if op == XOp::XorImm' release limb_chains carry_words
 mutation 'peephole: a product with a factor in memory is encoded as a sum' "$PEEP" \
   'digit = uop == XOp::Imul ? memory_imul : register_alu_digit(uop)' \
   'digit = uop == XOp::Imul ? 0 : register_alu_digit(uop)' release limb_chains
