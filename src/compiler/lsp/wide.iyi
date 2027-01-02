@@ -5,11 +5,13 @@
 module compiler/lsp/wide
 
 import compiler/foundation/entry_source::{EntrySource}
+import compiler/lsp/completion::{Completion}
 import compiler/lsp/edits::{Edits, WideRename}
 import compiler/lsp/index::{CallIndex, IndexText}
 import compiler/lsp/programs::{BufferPrograms}
 import compiler/lsp/questions::{Pointed, Questions}
 import compiler/lsp/survey::{WorkspaceSurvey}
+import compiler/lsp/text::{WireText}
 import compiler/lsp/wire::{Arrival, Asked, Wire, WireRefusal}
 import compiler/lsp/workspace::{Workspace}
 import compiler/mod/modfile::{ModErrors}
@@ -247,6 +249,13 @@ pub class WideQuestions
       if local = @edits.local_references(asked, at)
         return local
       end
+      # On a blank or an `end` that names nothing in the file's own program there is nothing to look for, and reading the
+      # workspace to learn it took half a minute of a large one. A call the file's program does not type, in a generic
+      # body, has a name, and the other files say what it calls.
+      if nameless?(at)
+        calls = @questions.calls(at)
+        return "null" if calls.nil? || calls.index.named_at(at.path, at.line, at.column).empty?
+      end
       over(id, at.path, Edits.called(at)) { |index| @edits.references(asked, at, index) }
     when "textDocument/rename"
       wanted = @edits.rename(asked)
@@ -257,6 +266,18 @@ pub class WideQuestions
       return "null" if place.nil?
       over(id, place[0], @questions.def_name(place[0], place[1])) { |index| @questions.incoming(index, place[0], place[1], place[2]) }
     end
+  end
+
+  # Whether the place is on no name a call could be under: a blank, or a keyword that is no method after a `.`.
+  private def nameless?(at : Pointed) : Bool
+    chars = at.line_text.chars
+    span = WireText.word_range(chars, at.column)
+    if span.nil?
+      met = chars[at.column - 1]?
+      return met.nil? || met.whitespace?
+    end
+    return false if span[0] > 0 && chars[span[0] - 1] == '.'
+    Completion::KEYWORDS.includes?(at.word || "")
   end
 
   private def over(id : String, path : String, word : String, &answer : CallIndex -> String) : String
