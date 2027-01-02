@@ -266,6 +266,8 @@ repaired (see Fixed).
   `llvm.bitreverse` swaps the bytes first. `std/aead`'s GHASH reverses its words
   with it: `std/tls`'s ciphers (`bench/tls_speed`) take 1.12 times 0.22.0's
   instructions, where they took 1.23.
+- **128-bit `//` and `%` take a few instructions.** They took a loop of 128
+  steps: `std/int`'s checks ran a twentieth of the instructions in them after.
 - **`"ab" * n` copies what it has written, doubling, instead of one piece a
   turn.** `std/hpack`'s checks take 1.09 G instructions with `--release` where
   they took 2.74 G.
