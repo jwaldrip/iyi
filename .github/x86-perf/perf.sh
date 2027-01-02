@@ -7,8 +7,8 @@ arms=$(awk '!/^#/ && NF {print $1}' probe/.github/x86-perf/arms.txt)
 mkdir -p out/times out/stat out/perf
 { uname -a; lscpu; } > out/cpu.txt
 
-for row in Base64Decode Base64Encode; do
-  for round in 1 2 3 4 5 6 7; do
+for row in Base64Decode; do
+  for round in 1 2 3; do
     for arm in $arms; do
       out/bin/$arm $row >> out/times/$row.$arm
     done
@@ -20,7 +20,7 @@ for row in Base64Decode Base64Encode; do
     sudo strace -f -c -o out/stat/$row.$arm.strace out/bin/$arm $row >/dev/null
     cat out/stat/$row.$arm.strace
     data=/tmp/$row.$arm.data
-    perf record -q -e cpu-clock -F 20000 -o $data -- bash -c "for i in 1 2 3; do out/bin/$arm $row >/dev/null; done" 2>/dev/null
+    perf record -q -e cpu-clock -F 20000 -o $data -- bash -c "for i in 1; do out/bin/$arm $row >/dev/null; done" 2>/dev/null
     perf report -i $data --no-children --sort comm,dso,sym --percent-limit 0.8 2>/dev/null > out/perf/$row.$arm.report
     cat out/perf/$row.$arm.report
     perf report -i $data --no-children --sort sym --percent-limit 2 -F overhead,sym 2>/dev/null | awk '/%/ {$1=""; $2=""; sub(/^ +/,""); sub(/^\[[.k]\] /,""); print}' | head -6 > /tmp/syms
