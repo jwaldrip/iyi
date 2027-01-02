@@ -6518,6 +6518,7 @@ require "./file"
       @@helpers : UInt64 = 0_u64
       @@helpers_wanted : UInt64 = 0_u64
       @@first_helpers : UInt64 = 0_u64
+      @@helper_step : UInt64 = 8388608_u64
       @@helpers_decided : Bool = false
       @@workers_set : Bool = false
       PARALLEL_FROM = 1048576_u64
@@ -7770,6 +7771,15 @@ require "./file"
         2_u64 + ((16_u64 - cores) * 5_u64).unsafe_div(8_u64)
       end
 
+      # The live bytes that buy one more of them: half as many under eight
+      # cores, where the base is two. Binary trees at depth 18 keeps 6 MiB
+      # live: on four cores it marked with two of three helpers, assisted
+      # twice as much as 0.22.0 did with all three, and ran 4-6% longer
+      # (Windows and Linux runners). A live set under 4 MiB keeps two.
+      def self.helper_step(cores : UInt64 = IyiThread.core_count) : UInt64
+        cores < 8_u64 ? 4194304_u64 : 8388608_u64
+      end
+
       # Helpers up to `count`, each handed the generation as it stands now,
       # which is the one it waits past: a helper that read it for itself
       # after a turn would sleep through the mark it was made for, and only
@@ -8080,6 +8090,10 @@ require "./file"
 
         def self.first_helpers : UInt64
           0_u64
+        end
+
+        def self.helper_step : UInt64
+          8388608_u64
         end
 
         def self.start_helpers(count : UInt64) : Nil
@@ -9925,6 +9939,7 @@ require "./file"
         # round, a thread between the two found it decided and read 0.
         return if @@helpers_decided
         @@first_helpers = first_helpers
+        @@helper_step = helper_step
         @@helpers_wanted = default_helpers unless @@workers_set
         @@helpers_decided = true
       end
@@ -10156,13 +10171,13 @@ require "./file"
           end
           # A mark beyond the bound goes beside the program. For a single
           # program thread, ask for what the cores leave (`first_helpers`)
-          # and one more for every 8 MiB the last mark found live: held at
-          # three, a program with 100 MiB live ran a tenth longer on eight
+          # and one more for every `helper_step` the last mark found live: held
+          # at three, a program with 100 MiB live ran a tenth longer on eight
           # cores. A multithreaded program may need the whole pool to keep up
           # with allocation and barrier work.
           helpers = @@helpers
           if IyiThread.program_threads <= 1_u64
-            helpers = @@first_helpers &+ IyiStat.get(IyiStat::LAST_MARKED).unsafe_div(8388608_u64)
+            helpers = @@first_helpers &+ IyiStat.get(IyiStat::LAST_MARKED).unsafe_div(@@helper_step)
             helpers = @@helpers if helpers > @@helpers
           end
           {% if flag?(:win32) %}

@@ -3333,6 +3333,20 @@ if [ "$code" -ne 1 ] || ! grep -Fxq "FAIL: first helpers: 8 cores, windows true:
 fi
 printf '  exits 1 at "%s"\n' "$(grep -m1 '^FAIL: first helpers:' first-mutant.txt)"
 
+step "failure proof: four cores left on eight's live step is caught"
+cp "$REPO"/src/iyi/*.iyi first/iyi/
+awk '/^        cores < 8_u64 \? 4194304_u64 : 8388608_u64$/ { found++; print "        8388608_u64"; next } { print } END { if (found != 1) exit 3 }' \
+  "$REPO/src/iyi/prelude.iyi" > first/iyi/prelude.iyi || { echo "the line this proof changes is not in the prelude any more"; exit 76; }
+if ! IYI_PATH="$WORK/first${PSEP}$REPO/src" "$IYI" build --release "$REPO/bench/fixtures/first_helpers.iyi" -o step-mutant > build-step-mutant.log 2>&1; then
+  fail_build build-step-mutant.log
+fi
+timeout -k 5 60 ./step-mutant > step-mutant.txt 2>&1
+code=$?
+if [ "$code" -ne 1 ] || ! grep -Fxq "FAIL: helpers with live: 4 cores, 6 MiB: 2 rather than 3" step-mutant.txt; then
+  echo "the live step check did not fire (exit $code):"; tail -3 step-mutant.txt; fail_for_status "$code" step-mutant.txt
+fi
+printf '  exits 1 at "%s"\n' "$(grep -m1 '^FAIL: helpers with live:' step-mutant.txt)"
+
 echo "workdir $WORK"
 echo "concurrent mark: every step held"
 exit 0
