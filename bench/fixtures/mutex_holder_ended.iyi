@@ -1,0 +1,31 @@
+# A holder on another thread lets go and ends while the main thread, which saw the lock held or the value unchanged, is
+# about to ask whether it is alone. bench/std_mutex_exercise.sh builds this against a copy of std/mutex that asks only
+# once the other thread is gone, so the schedule is this one every run.
+module bench/fixtures/mutex_holder_ended
+
+import std/mutex::{Mutex}
+
+held = Mutex.new { [0] }
+holding = Atomic(Int64).new(0_i64)
+holder = IyiThread.start do
+  held.lock do |cell|
+    holding.set(1_i64)
+    sleep(50)
+    cell[0] = 7
+  end.or_panic
+  nil
+end
+while holding.get == 0_i64
+  sleep(1)
+end
+puts held.get { |cell| cell[0] }.or_panic
+holder.join
+
+late = Mutex.new { [0] }
+writer = IyiThread.start do
+  sleep(50)
+  late.lock { |cell| cell[0] = 9 }.or_panic
+  nil
+end
+puts late.wait_for { |cell| cell[0] == 0 ? nil : cell[0] }.or_panic
+writer.join

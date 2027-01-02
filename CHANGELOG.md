@@ -393,6 +393,10 @@ repaired (see Fixed).
 
 ### Fixed
 
+- **A `Mutex` wait is no longer called a deadlock because the other thread
+  ended.** A thread that released the lock, or changed the value, and ended
+  just as the waiter asked whether it was alone made the program panic with
+  "Mutex: deadlock" though the lock was free (0.22.0 too).
 - **`out` is an ordinary name unless an out argument follows it on the same
   line** (#479, Onurcan Genç, @onurcangnc). `puts out`, `puts out if true`,
   `puts out.size` and `foo(out, 2)` took what came next for the argument and
