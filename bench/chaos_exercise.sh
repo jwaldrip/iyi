@@ -41,8 +41,8 @@
 #      never start before it parks; a `Unit`'s tasks given a chaos unit
 #      each run between each other's operations; a `Unit`'s tasks given
 #      none, left in the spawner's, never start before it parks; a point
-#      that makes a thread's scheduler state before it asks who holds the
-#      heap's lock waits for the lock its own thread holds; and a point left in a build without the flag names
+#      that makes a thread's fiber waits for the heap lock its own thread
+#      holds; and a point left in a build without the flag names
 #      the scheduler in its IR.
 set -u
 
@@ -389,23 +389,23 @@ broken unitleft chaos.iyi '/^    fiber.chaos_unit = unit$/ { n++; print "    fib
 mutant_run unitleft 2 0 "Unit tasks started before the spawner parked: 0"
 grep -qxF "every property held" unitleft.txt || die "unitleft fixture did not finish normally"
 
-step "a thread holding the heap's lock passes chaos points"
+step "a thread holding the heap's lock passes chaos points, and a point makes no fiber"
 # Real threads: on one worker the simulation leaves a thread of the
 # program's own alone.
 build heap-lock "" "$REPO/bench/chaos_heap_lock.iyi" -Diyi_chaos || die "chaos_heap_lock did not build: $(tail -20 build-heap-lock.log)"
 for seed in $(seq 1 8); do
   IYI_CHAOS="$seed" IYI_WORKERS=2 timeout -k 5 30 "./heap-lock$EXE" > "heap-lock-$seed.txt" 2>&1
   code=$?
-  [ "$code" -eq 0 ] && grep -qxF "64 points passed under the heap's lock" "heap-lock-$seed.txt" || die "seed $seed did not get past a point under the heap's lock (exit $code): $(tail -5 "heap-lock-$seed.txt")"
+  [ "$code" -eq 0 ] && grep -qxF "64 points passed under the heap's lock" "heap-lock-$seed.txt" && grep -qxF "no fiber made at a point: true" "heap-lock-$seed.txt" || die "seed $seed did not get past its points with no fiber (exit $code): $(tail -5 "heap-lock-$seed.txt")"
 done
-echo "  8 seeds: every point passed under the lock"
+echo "  8 seeds: every point passed under the lock, and made no fiber"
 
-step "broken copy: a point that makes the thread's scheduler state before it asks who holds the lock"
-broken madefirst chaos.iyi '/^  private def self.thread_point : Nil$/ { inside = 1 } inside && /^    return if IyiScheduler.exiting\? / { held = $0; n++; next } { print } inside && /^    fiber = IyiScheduler.current$/ { print held; m++; inside = 0 } END { if (n != 1 || m != 1) exit 3 }' || die "madefirst anchor missing or ambiguous"
-build heap-lock-madefirst "$WORK/madefirst" "$REPO/bench/chaos_heap_lock.iyi" -Diyi_chaos || die "madefirst build failed: $(tail -20 build-heap-lock-madefirst.log)"
-IYI_CHAOS=1 IYI_WORKERS=2 timeout -k 5 20 "./heap-lock-madefirst$EXE" > madefirst.txt 2>&1
+step "broken copy: a point that makes the thread's fiber"
+broken madehere chaos.iyi '/^    fiber = IyiScheduler.current\?$/ { n++; print "    fiber = IyiScheduler.current"; next } /^    return IyiThread.yield_cpu unless fiber$/ { m++; next } { print } END { if (n != 1 || m != 1) exit 3 }' || die "madehere anchor missing or ambiguous"
+build heap-lock-madehere "$WORK/madehere" "$REPO/bench/chaos_heap_lock.iyi" -Diyi_chaos || die "madehere build failed: $(tail -20 build-heap-lock-madehere.log)"
+IYI_CHAOS=1 IYI_WORKERS=2 timeout -k 5 20 "./heap-lock-madehere$EXE" > madehere.txt 2>&1
 code=$?
-[ "$code" -eq 124 ] || [ "$code" -eq 137 ] || die "the copy that allocates at a point did not wait for its own lock (exit $code): $(tail -5 madefirst.txt)"
+[ "$code" -eq 124 ] || [ "$code" -eq 137 ] || die "the copy that makes a fiber at a point did not wait for its own lock (exit $code): $(tail -5 madehere.txt)"
 echo "  caught: the point waited for the lock its own thread held"
 
 step "broken copy: the scheduler left in a build without the flag"
