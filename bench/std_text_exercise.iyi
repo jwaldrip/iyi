@@ -582,6 +582,20 @@ end
 raise "prelude: == at every length and position (#{wrong} wrong)" unless wrong == 0
 puts "    == at every length to 70, a byte changed at each position"
 
+# `*` copies what it has written behind itself, the run doubling to a few KB:
+# widths of one byte and more, and counts on both sides of the run's limit.
+wrong = 0
+["a", "ab", "abc", "ğ€", "0123456" * 700].each do |piece|
+  [1, 2, 3, 7, 64, 2047, 2048, 2049, 4097, 6000].each do |count|
+    next if piece.bytesize > 100 && count > 64
+    made = piece * count
+    wrong += 1 unless made.bytesize == piece.bytesize * count
+    made.bytesize.times { |at| wrong += 1 unless made.byte_at(at) == piece.byte_at(at % piece.bytesize) }
+  end
+end
+raise "prelude: * at every width and count (#{wrong} wrong)" unless wrong == 0
+puts "    * at widths of one byte to some thousands, counts past the run it copies"
+
 # Ill-formed bytes through chop, the strips that take a set and reverse,
 # each one character by itself as `each_char` reads it (`point_width` in
 # the module). Last, so a broken decoder or set stops at its own check
