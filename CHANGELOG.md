@@ -157,8 +157,8 @@ repaired (see Fixed).
 - **The VS Code extension shows the iyi logo on `.iyi` files** (#480, Mehmet
   Deniz Kumcu, @devmdeniz).
 - **`iyi lsp`** in one process: references, renames and calls through a whole
-  workspace while hover and completion go on. References of a place with no
-  name, an empty line say, are answered off its file alone.
+  workspace while hover and completion go on. References of an empty line or
+  an `end` are answered off the file alone.
 - **`--debug` together with `--release`**, on three systems.
 - **`iyi clean`, `iyi doctor`, `iyi build .`** (@xRookieFight), **`iyi mod graph`
   and `iyi mod why`** (@MrSpy00), a module proxy and a checksum log on request.

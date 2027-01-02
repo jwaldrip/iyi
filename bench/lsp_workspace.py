@@ -246,7 +246,7 @@ def rest(session):
         session.close(server)
 
 
-# References where the file's own program has no def and no call (an empty line, an `end`) are `null` off that program
+# References on no name (an empty line, an `end`) that names nothing in the file's own program are `null` off that program
 # alone: no process reads the workspace for them, which took half a minute of a large one.
 def nothing(session):
     server = session.server()
@@ -264,6 +264,10 @@ def nothing(session):
                 threading.Event().wait(0.002)
             expect(f"processes started for line {place['line'] + 1}", seen, [])
             expect(f"references of line {place['line'] + 1}", server.wait(asked).get("result", "refused"), None)
+        # A name stays worth reading for where the file's own program types no call at it.
+        (server.root / "base.iyi").write_text('module base\n\npub abstract class Shape\n  abstract def area : Int32\n\n  def show : String\n    "#{area}"\n  end\nend\n')
+        (server.root / "sq.iyi").write_text("import base::{Shape}\n\nclass Sq < Shape\n  def area : Int32\n    4\n  end\nend\n\nputs Sq.new.show\n")
+        expect("references of a call only another file's program types", server.references("base.iyi", '"#{area}"', "area"), ["base.iyi:7", "sq.iyi:4"])
     finally:
         session.close(server)
 

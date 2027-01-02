@@ -254,8 +254,8 @@ prove_mutation "a def nobody calls is not read in a file nobody imports" "$REPO/
 
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
 prove_mutation "references of a place with no name read the workspace" "$LSP/wide.iyi" \
-  '      return @edits.references(asked, at, calls.index) if calls && calls.index.named_at(at.path, at.line, at.column).empty?' \
-  '      return @edits.references(asked, at, calls.index) if calls && at.word == "?"' \
+  '      if nameless?(at)' \
+  '      if at.line < 0' \
   -- works nothing || status=1
 
 MUTATIONS_RUN=$((MUTATIONS_RUN + 1))
