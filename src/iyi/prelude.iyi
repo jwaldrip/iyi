@@ -6860,6 +6860,7 @@ require "./file"
         active = pool_word(POOL_ACTIVE)
         active.value.add(1_u64)
         scanned = 0_u64
+        t0 = now_ns
         while scanned < ASSIST_OBJECTS
           # An assist runs inside the allocator, where a stop is deferred
           # until the thread leaves: a thousand objects were a hundred
@@ -6881,6 +6882,9 @@ require "./file"
         flush_mutator(w)
         flush_live(w)
         count_out(w)
+        IyiStat.bump(96_u64, 1_u64)
+        IyiStat.bump(97_u64, scanned)
+        IyiStat.bump(98_u64, now_ns &- t0)
         # The mark's age, looked at every OVERDUE_LOOK assists: a mark that
         # never ends leaves the program assisting it for good, so this is
         # where a stuck one is seen while the program allocates.
@@ -7408,6 +7412,8 @@ require "./file"
         end
         IyiStat.bump(IyiStat::BYTES_MARKED, IyiHeap.read64(w + W_BYTES))
         IyiStat.set(IyiStat::LAST_MARKED, IyiStat.get(IyiStat::BYTES_MARKED))
+        IyiStat.bump(102_u64, IyiStat.get(IyiStat::BYTES_MARKED))
+        IyiStat.bump(103_u64, 1_u64)
         @@workers = 0_u64
         mark_ends
         black
@@ -10143,6 +10149,8 @@ require "./file"
             # is told so.
             IyiStat.bump(IyiStat::BYTES_MARKED, IyiHeap.read64(w + W_BYTES))
             IyiStat.set(IyiStat::LAST_MARKED, IyiStat.get(IyiStat::BYTES_MARKED))
+            IyiStat.bump(102_u64, IyiStat.get(IyiStat::BYTES_MARKED))
+            IyiStat.bump(103_u64, 1_u64)
             @@workers = 0_u64
             mark_ends
             # The live counts this thread was holding into their arenas
@@ -10162,7 +10170,7 @@ require "./file"
           # with allocation and barrier work.
           helpers = @@helpers
           if IyiThread.program_threads <= 1_u64
-            helpers = @@first_helpers &+ IyiStat.get(IyiStat::LAST_MARKED).unsafe_div(8388608_u64)
+            helpers = @@first_helpers &+ IyiStat.get(IyiStat::LAST_MARKED).unsafe_div(IyiThread.core_count < 8_u64 ? 4194304_u64 : 8388608_u64)
             helpers = @@helpers if helpers > @@helpers
           end
           {% if flag?(:win32) %}
@@ -10205,6 +10213,8 @@ require "./file"
           # only its barrier's.
           donate_all(w)
           @@concurrent = true
+          IyiStat.set(99_u64, now_ns)
+          IyiStat.bump(101_u64, helpers)
           LibIyiGCTable.__iyi_marking = 1_u8
           # The permits last (`open_mark_permits` says why).
           open_mark_permits(helpers)
@@ -10343,7 +10353,10 @@ require "./file"
             remainder_round(w) if unfinished
             IyiStat.bump(IyiStat::BYTES_MARKED, IyiHeap.read64(w + W_BYTES))
             IyiStat.set(IyiStat::LAST_MARKED, IyiStat.get(IyiStat::BYTES_MARKED))
+            IyiStat.bump(102_u64, IyiStat.get(IyiStat::BYTES_MARKED))
+            IyiStat.bump(103_u64, 1_u64)
             LibIyiGCTable.__iyi_marking = 0_u8
+            IyiStat.bump(100_u64, now_ns &- IyiStat.get(99_u64))
             mark_ends
             @@concurrent = false
             @@workers = 0_u64
