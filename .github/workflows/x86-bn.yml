@@ -11,10 +11,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {os: ubuntu-latest, rep: 1}
-          - {os: windows-2025, rep: 1}
-          - {os: windows-2025, rep: 2}
+        os: [windows-2025, ubuntu-latest]
+        rep: [1, 2, 3, 4]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 120
     defaults:
@@ -72,6 +70,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           arms=$(awk '!/^#/ && NF {print $1}' probe/.github/x86-bn/arms.txt)
           mkdir -p out/times
+          if [ "$RUNNER_OS" = Windows ]; then echo "cpu $PROCESSOR_IDENTIFIER $(powershell -c '(Get-CimInstance Win32_Processor).Name' | tr -d '\r')"; else grep -m1 'model name' /proc/cpuinfo; fi | tee out/cpu.txt
           for round in $(seq 1 15); do
             for row in Pidigits RegexDna; do
               for arm in $arms; do
