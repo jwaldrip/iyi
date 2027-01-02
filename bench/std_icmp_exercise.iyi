@@ -292,7 +292,8 @@ if expect_reply("127.0.0.1", 56, "127.0.0.1")
   expect_reply("localhost", 56, "127.0.0.1")
   puts "  IPv4, 0 to 65500 bytes"
   if Program.args.includes?("v6")
-    [0, 56, 1400].each { |size| expect_reply("::1", size, "::1") }
+    # 65,500 bytes: darwin hands an ICMPv6 socket the request as well.
+    [0, 56, 1400, 65500].each { |size| expect_reply("::1", size, "::1") }
     expect_reply("[::1]", 56, "::1")
     puts "  IPv6"
   end
@@ -309,6 +310,23 @@ if expect_reply("127.0.0.1", 56, "127.0.0.1")
   end
   assert_true answered == 50, "#{answered} of 50 answered"
   puts "  50 at once"
+
+  # A task cancelled before it pings is answered `Cancelled`, though the
+  # loopback's reply would be there at once.
+  pinged = 0
+  group do |g|
+    g.spawn(unit: :same) do
+      sleep(5000)
+      20.times { pinged = pinged + 1 unless Icmp.ping("127.0.0.1").is_a?(Cancelled) }
+      0
+    end
+    g.spawn(unit: :same) do
+      sleep(10)
+      Boom.new
+    end
+  end
+  assert_true pinged == 0, "a cancelled task was answered #{pinged} of 20 pings"
+  puts "  a cancelled task sends none"
 
   # Two hundred with no time to wait, or next to none: each gets its
   # reply or runs out of time, and a request a task left unanswered is

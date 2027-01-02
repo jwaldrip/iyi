@@ -238,6 +238,13 @@ else
   breaks "a checksum that does not fold" 'sum = (sum & 0xFFFF_u32) + (sum >> 16)' 'sum = sum & 0xFFFF_u32'
   breaks "a request taken for its reply" '(request[0] == 8_u8 ? 0_u8 : 129_u8)' 'request[0]'
   breaks "an identifier not compared" 'index = own_id ? 4 : 6' 'index = 6'
+  # Linux's loopback alone has the reply queued before the ping first asks
+  # for it, so only there does a ping that does not look get one. The
+  # Windows arm's own look is another: this one is read with its comment.
+  if [ "$(uname -s)" = Linux ]; then
+    breaks "a cancelled task that pings on" 'and a loop of pings would go on past its cancel.
+      return Cancelled.new if IyiScheduler.current.cancelled' 'and a loop of pings would go on past its cancel.'
+  fi
   if [ -n "$LONELY" ]; then
     breaks "a timeout longer than asked" 'started + timeout_ms.to_i64 * 1000000_i64' 'started + timeout_ms.to_i64 * 20000000_i64' silent
     breaks "a raw socket that keeps every message" 'only(fd, token, v6) if own_id' 'own_id' crowd

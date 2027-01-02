@@ -23,7 +23,9 @@
 # std/socket's `Resolver`, and one of its addresses is asked.
 #
 # Blocking: `ping` parks the calling task (not the thread), so many hosts
-# can be asked at once from the tasks of one `group`.
+# can be asked at once from the tasks of one `group`. On Linux and macOS
+# each ping holds a socket while it waits, and macOS lets a process open
+# 256 descriptors unless told otherwise.
 #
 # What counts as the reply: a message that echoes the whole request, and
 # nothing else. The data starts with random bytes, so a late reply to an
@@ -64,11 +66,11 @@ module std/icmp
 # an echo reply's type is 0.
 #
 # darwin's datagram socket is a raw one that any user may open: it too is
-# handed the replies to every ping on the machine, and cannot be told
-# which to keep. It is given the queue `ping` gives its own, 65,663 bytes,
-# which is some hundreds of small replies; with more pings than that at
-# one moment, some may lose theirs. None of the darwin arm has been run:
-# it is written from the system's documentation and type-checked.
+# handed the replies to every ping on the machine, and can be told which
+# types to keep (for IPv6, replies alone), not which numbers. It is given
+# the queue `ping` gives its own, 65,663 bytes, which is some hundreds of
+# small replies or one of the longest; with more than that under way at
+# one moment, some may lose theirs.
 #
 # On Windows a raw socket needs an administrator, and `ping.exe` itself
 # asks iphlpapi's `IcmpSendEcho2`, so this does too. The system picks the
@@ -258,6 +260,10 @@ pub struct Icmp
 
   {% if flag?(:darwin) || (flag?(:linux) && (flag?(:x86_64) || flag?(:aarch64))) %}
     private def self.exchange(operation : String, address : String, v6 : ::Bool, timeout_ms : Int32, size : Int32) : PingReply | SocketError | Cancelled
+      # A cancelled task sends nothing. The wait alone would not tell it:
+      # a reply already queued, as Linux's loopback's is, never reaches the wait,
+      # and a loop of pings would go on past its cancel.
+      return Cancelled.new if IyiScheduler.current.cancelled
       sockaddr, sockaddr_size, family = UdpSocket.make_sockaddr(address, 0)
       fd = __sys_socket(family, 2)
       own_id = true
@@ -278,11 +284,27 @@ pub struct Icmp
         # it.
         UdpSocket.__sys_set_buffer_size(fd, UdpSocket::SOL_SOCKET, UdpSocket::SO_SNDBUF, 65663)
         UdpSocket.__sys_set_buffer_size(fd, UdpSocket::SOL_SOCKET, UdpSocket::SO_RCVBUF, 65663)
+        replies_only(fd) if v6
       {% end %}
       answer = ask(fd, own_id, operation, sockaddr, sockaddr_size, v6, timeout_ms, size)
       IyiSocket.__sys_close(fd)
       answer
     end
+
+    {% if flag?(:darwin) %}
+      # Has an ICMPv6 socket hand over echo replies alone (ICMP6_FILTER,
+      # where a bit set lets a type through: 129 is bit 1 of the fifth
+      # word). darwin hands it this machine's own echo requests too, and a
+      # ping of ::1 with 33,000 bytes of data or more then lost its reply:
+      # the request already held half the queue.
+      @[Effect(:network)]
+      private def self.replies_only(fd : Int32) : Nil
+        filter = Pointer(UInt32).malloc(8_u64)
+        filter[4] = 2_u32
+        # IPPROTO_ICMPV6, ICMP6_FILTER.
+        UdpSocket::LibC.setsockopt(fd, 58, 18, filter.as(Void*), 32_u32)
+      end
+    {% end %}
 
     # What a refused socket's number does not say by itself: EPERM and
     # EACCES are the system keeping pings from this user.
