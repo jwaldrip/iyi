@@ -87,8 +87,8 @@
 # among them (the second spelling of a key is a mistake, not an
 # override; `<<: [*a, *b]` merges two), an alias to an anchor that is
 # not defined or is still being built (a cycle), aliases that together
-# expand to more than 1,000,000 nodes (the "billion laughs"
-# stream), a merge whose value is not a mapping or a sequence of
+# expand to more than 1,000,000 nodes, a scalar counting one more for
+# each 64 bytes of its text (the "billion laughs" stream), a merge whose value is not a mapping or a sequence of
 # mappings, an explicit `?` key, an anchor or an alias on a block
 # mapping's key (a flow mapping's key may carry either), a collection
 # as a key, a second tag or a second anchor on one node, a tag it
@@ -744,7 +744,9 @@ pub class Parser
   # (measured between opening and closing it); an alias adds that many
   # to `@nodes` and to `@expanded`, which is what ALIAS_NODE_LIMIT bounds.
   # An empty value is a node as any other: a mapping of nothing but `k:`
-  # lines counted as one, so aliasing it was free.
+  # lines counted as one, so aliasing it was free. A scalar's text counts
+  # too, a node for each 64 bytes: nodes alone left a string of a
+  # megabyte, aliased a million times, a terabyte to `dump`.
   @nodes : Int64
   @expanded : Int64
   # Pairs `<<` has copied: a `<<` inside a `<<` copies them again at every
@@ -1168,6 +1170,12 @@ pub class Parser
     end
   end
 
+  # A scalar's text, counted toward the size of what holds it.
+  private def counted(text : String) : String
+    @nodes = @nodes + (text.bytesize >> 6)
+    text
+  end
+
   # A value with nothing written for it.
   private def empty_node : Any
     @nodes = @nodes + 1
@@ -1432,7 +1440,7 @@ pub class Parser
         while finish > text_pos && blank_byte?(@bytes[finish - 1])
           finish = finish - 1
         end
-        text = String.new(finish - text_pos) { |t| t.copy_from(@bytes + text_pos, finish - text_pos) }
+        text = counted(String.new(finish - text_pos) { |t| t.copy_from(@bytes + text_pos, finish - text_pos) })
         merge = tag.nil? && text == "<<"
         key = tag.nil? ? Scalar.resolve(text) : Any.new(text)
       end
@@ -1604,7 +1612,7 @@ pub class Parser
     stop = plain_piece_end(pos, false)
     @buffer.append(@bytes + pos, stop - pos)
     @flow_end = stop
-    return @buffer.to_s if stop < @ends[@line] && @bytes[stop] == 58_u8
+    return counted(@buffer.to_s) if stop < @ends[@line] && @bytes[stop] == 58_u8
     blanks = 0
     look = @line + 1
     while look < @starts.size
@@ -1648,7 +1656,7 @@ pub class Parser
       @flow_end = stop
       look = look + 1
     end
-    @buffer.to_s
+    counted(@buffer.to_s)
   end
 
   # Where the plain text on this line ends: before ` #`, at a value
@@ -1700,7 +1708,7 @@ pub class Parser
           next
         end
         @flow_end = at + 1
-        return @buffer.to_s
+        return counted(@buffer.to_s)
       end
       if quote == 34_u8 && b == 92_u8
         if at + 1 >= @ends[@line]
@@ -2003,7 +2011,7 @@ pub class Parser
     elsif chomp == 0
       @buffer << 10_u8 if final
     end
-    Any.new(@buffer.to_s)
+    Any.new(counted(@buffer.to_s))
   end
 
   # ------------------------------------------------------------------
@@ -2314,7 +2322,7 @@ pub class Parser
       @buffer.append(@bytes + start, stop - start)
       @flow_end = stop
     end
-    @buffer.to_s
+    counted(@buffer.to_s)
   end
 
   # ------------------------------------------------------------------

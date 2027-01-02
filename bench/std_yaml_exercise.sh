@@ -281,6 +281,9 @@ prove_caught emptyvalue "an empty value below counts as no node" \
 prove_caught emptytag "a tag over nothing counts as no node" \
   'accepted "a: &a\n  - !!str' \
   $'@nodes = @nodes + 1\n          value = apply_tag' 'value = apply_tag'
+prove_caught scalartext "a scalar's text counts as no node" \
+  'accepted "a: &a xxx' \
+  'text.bytesize >> 6' '0'
 prove_caught mergecopies "what merges copy is not bounded" \
   "merges that copy past the limit are refused" \
   'if @merged > ALIAS_NODE_LIMIT + @size' 'if false'
