@@ -295,6 +295,17 @@ repaired (see Fixed).
   `llvm.bitreverse` swaps the bytes first. `std/aead`'s GHASH reverses its words
   with it: `std/tls`'s ciphers (`bench/tls_speed`) take 1.12 times 0.22.0's
   instructions, where they took 1.23.
+- **`--release` keeps what a loop carries in one place.** A loop that mixes many
+  words a turn, as Salsa20 does, no longer moves each to another register or to
+  the stack at the end of the turn: `std/password`'s scrypt takes 17% fewer
+  instructions. Loops of a few turns are written out up to 500 instructions, so
+  Blowfish's sixteen rounds are: `std/password`'s checks take a further 8%
+  fewer.
+- **128-bit `//` and `%` take a few instructions.** They took a loop of 128
+  steps: `std/int`'s checks ran a twentieth of the instructions in them after.
+- **`"ab" * n` copies what it has written, doubling, instead of one piece a
+  turn.** `std/hpack`'s checks take 1.09 G instructions with `--release` where
+  they took 2.74 G.
 - **JSON numbers of 16 to 18 digits are read without a copy of their text.** A
   double written in full has seventeen: reading such a document with
   `PullParser` or `from_json` takes a fifth fewer instructions, and nothing is
