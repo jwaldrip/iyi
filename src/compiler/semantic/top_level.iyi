@@ -8168,7 +8168,19 @@ pub class SemanticProgram < NonGenericModuleType
     elsif value.is_a?(Metaclass)
       return endless_alias_in(value.as(Metaclass).name, scope)
     elsif value.is_a?(Generic)
-      return endless_alias_in(value.as(Generic).name, scope)
+      # `Union(A, B)` is `A | B`: what it is given are its members and no type argument of it. (Hosted reads them as
+      # arguments, and crashes when a value is compared with such an alias.)
+      name = value.as(Generic).name
+      if name.is_a?(Path) && name.as(Path).names.last == "Union" && (union = lookup_type_path_any?(name.as(Path), scope)) && union.full_name == "Union"
+        value.as(Generic).type_vars.each do |member|
+          # `A.class` is another type than `A`, and one 0.22.0 takes here.
+          next if member.is_a?(Metaclass)
+          if found = endless_alias_in(member, scope)
+            return found
+          end
+        end
+      end
+      return endless_alias_in(name, scope)
     end
     nil
   end

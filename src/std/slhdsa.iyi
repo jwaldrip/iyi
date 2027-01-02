@@ -229,7 +229,7 @@ struct Slh
       j = 0
       while j < bits
         byte = buf[bitpos // 8]
-        v = (v << 1) | ((byte >> (7 - bitpos % 8)) & 1)
+        v = (v << 1) | ((byte >> (7 - bitpos % 8)) & 1).to_i32
         bitpos = bitpos + 1
         j = j + 1
       end
