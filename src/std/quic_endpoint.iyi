@@ -94,6 +94,7 @@ import std/quic::{Frame, PacketKeys, QuicError}
 import std/quic_core::{QuicBell, QuicCloseInfo, QuicCore, QuicSettings, QuicState, QuicStats}
 import std/quic_packet::{PacketHeader, PacketType}
 import std/quic_recovery::{Space}
+import std/quic_stream::{StreamRecord}
 import std/random::{Random}
 import std/slice::{Bytes}
 import std/socket::{IyiSocket, SocketError}
@@ -423,10 +424,10 @@ pub class QuicConnection
       error = stream_failure
       return error if error
       return QuicError.new("stream opening was interrupted") if generation != @open_generation
-      opened = @core.open_stream(bidi)
+      opened = @core.open_record(bidi)
       return opened if opened.is_a?(QuicError)
-      if opened.is_a?(UInt64)
-        @stream_ids[opened] = true unless @core.stream_retired?(opened)
+      if opened.is_a?(StreamRecord)
+        @stream_ids[opened.id] = true unless opened.retired
         bell.ring
         return QuicStream.new(self, opened)
       end
@@ -457,10 +458,10 @@ pub class QuicConnection
     loop do
       error = stream_failure
       return error if error
-      accepted = @core.accept_stream
+      accepted = @core.accept_record
       return accepted if accepted.is_a?(QuicError)
-      if accepted.is_a?(UInt64)
-        @stream_ids[accepted] = true unless @core.stream_retired?(accepted)
+      if accepted.is_a?(StreamRecord)
+        @stream_ids[accepted.id] = true unless accepted.retired
         bell.ring
         return QuicStream.new(self, accepted)
       end
@@ -647,7 +648,10 @@ pub class QuicStream
   #
   # Callers normally obtain streams from `QuicConnection#open_stream` or
   # `QuicConnection#accept_stream`.
-  def initialize(@connection : QuicConnection, @id : UInt64)
+  def initialize(@connection : QuicConnection, @record : StreamRecord)
+    # The record outlives its place in the core's table, so a retired
+    # stream's codes and end stay readable for as long as the handle is held.
+    @id = @record.id
     @interrupt = 0_u64
     @local_reset = nil.as(UInt64?)
     @local_stop = nil.as(UInt64?)
@@ -659,14 +663,14 @@ pub class QuicStream
   # no code has been recorded; frames arriving after retirement do not set
   # it.
   def reset_code : UInt64?
-    @connection.core.peer_reset_code(@id)
+    @record.reset_code
   end
 
   # First recorded peer `STOP_SENDING` application error code, or `nil` if
   # no code has been recorded; frames arriving after retirement do not set
   # it.
   def stop_code : UInt64?
-    @connection.core.peer_stop_code(@id)
+    @record.stop_code
   end
 
   # Registers *bell* to watch for reset, stop-sending, retirement, or
@@ -705,7 +709,7 @@ pub class QuicStream
       if @interrupt != generation
         return @last_interrupt || QuicError.new("stream was interrupted")
       end
-      result = @connection.core.read(@id, max)
+      result = @connection.core.read(@record, max)
       return result if result.is_a?(QuicError)
       if result.is_a?(Array(UInt8))
         bell.ring_all
@@ -719,7 +723,7 @@ pub class QuicStream
   # Returns `true` once everything the peer sends on this stream, up to its
   # FIN, has arrived, whether or not it has been read.
   def received_all? : Bool
-    @connection.core.stream_received_all?(@id)
+    @record.recv.complete?
   end
 
   # Buffers *bytes* into the stream's send buffer until all are accepted or
@@ -739,7 +743,7 @@ pub class QuicStream
     return QuicError.new("peer stopped the stream", stopped) if stopped
     return QuicError.new("stream sending was finished", QuicError::STREAM_STATE_ERROR) if @finished
     if bytes.size == 0
-      result = @connection.core.write(@id, Bytes.new(bytes.to_unsafe, 0))
+      result = @connection.core.write(@record, Bytes.new(bytes.to_unsafe, 0))
       return result if result.is_a?(QuicError)
       return nil
     end
@@ -794,7 +798,7 @@ pub class QuicStream
     return QuicError.new("stream sending was reset locally", reset) if reset
     stopped = stop_code
     return QuicError.new("peer stopped the stream", stopped) if stopped
-    result = @connection.core.finish(@id)
+    result = @connection.core.finish(@record)
     unless result
       @finished = true
       @connection.note_stream_write(@id)
@@ -813,7 +817,7 @@ pub class QuicStream
   def reset(code : UInt64) : QuicError?
     error = @connection.stream_failure
     return error if error
-    result = @connection.core.reset(@id, code)
+    result = @connection.core.reset(@record, code)
     return result if result
     @connection.note_stream_write(@id)
     @local_reset = code
@@ -833,7 +837,7 @@ pub class QuicStream
   def stop_sending(code : UInt64) : QuicError?
     error = @connection.stream_failure
     return error if error
-    result = @connection.core.stop_sending(@id, code)
+    result = @connection.core.stop_sending(@record, code)
     return result if result
     @local_stop = code
     @last_interrupt = QuicError.new("stream reading was stopped locally", code)

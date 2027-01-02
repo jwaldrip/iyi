@@ -472,7 +472,8 @@ pub class QuicCore
   @stream_ids : Hash(UInt64, UInt64)
   @stream_previous : Hash(UInt64, UInt64)
   @controls : Array(Frame)
-  @latest_controls : Hash(String, Frame)
+  @latest_controls : Hash(Tuple(UInt64, UInt64), Frame)
+  @ended : Hash(UInt64, StreamRecord)
   {% if flag?(:iyi_quic_open_count) %}
     @test_open_counter : QuicOpenCounter = QuicOpenCounter.new
     @test_open_key : Int32 = 0
@@ -542,7 +543,9 @@ pub class QuicCore
     @accept_bell = QuicBell.new
     @open_bell = QuicBell.new
     @controls = [] of Frame
-    @latest_controls = Hash(String, Frame).new
+    @latest_controls = Hash(Tuple(UInt64, UInt64), Frame).new
+    # Released streams whose end a caller naming them by id has yet to read.
+    @ended = Hash(UInt64, StreamRecord).new
     @round_robin = nil.as(UInt64?)
     @read_phase = false
     @write_phase = false
@@ -876,8 +879,7 @@ pub class QuicCore
   #
   # Registered bells ring on the stream's next lifecycle event or on shutdown.
   def notify_stream(id : UInt64, bell : QuicBell) : Nil
-    table = @stream_table
-    record = table ? table.stream(id) : nil
+    record = stream_record(id)
     ended = @state == QuicState::Closing || @state == QuicState::Draining || @state == QuicState::Closed
     if ended || !record || record.retired
       bell.ring_all
@@ -912,46 +914,53 @@ pub class QuicCore
     parameters ? parameters.initial_max_streams_uni : 0_u64
   end
 
-  # Returns the application error code from a peer's `RESET_STREAM` frame on
-  # stream *id*, or nil if not reset by the peer or unknown.
-  def peer_reset_code(id : UInt64) : UInt64?
+  # The record of stream *id*: the table's, or that of a released stream
+  # whose end has not been read by id.
+  private def stream_record(id : UInt64) : StreamRecord?
     table = @stream_table
-    record = table ? table.stream(id) : nil
+    (table ? table.stream(id) : nil) || @ended[id]?
+  end
+
+  private def stream_released?(id : UInt64) : Bool
+    table = @stream_table
+    table ? table.released?(id) : false
+  end
+
+  # Returns the application error code from a peer's `RESET_STREAM` frame on
+  # stream *id*, or nil if not reset by the peer, unknown or forgotten.
+  def peer_reset_code(id : UInt64) : UInt64?
+    record = stream_record(id)
     record ? record.reset_code : nil
   end
 
   # Returns the application error code from a peer's `STOP_SENDING` frame on
-  # stream *id*, or nil if not requested by the peer or unknown.
+  # stream *id*, or nil if not requested by the peer, unknown or forgotten.
   def peer_stop_code(id : UInt64) : UInt64?
-    table = @stream_table
-    record = table ? table.stream(id) : nil
+    record = stream_record(id)
     record ? record.stop_code : nil
   end
 
-  # Returns whether the peer's whole stream, up to its FIN, has arrived on
-  # stream *id*, whether or not it has been read.
-  def stream_received_all?(id : UInt64) : Bool
-    table = @stream_table
-    record = table ? table.stream(id) : nil
-    record ? record.recv.complete? : false
-  end
-
-  # Returns whether stream *id* exists in the stream table and has been
-  # retired.
+  # Returns whether stream *id* has been retired, released or not.
   def stream_retired?(id : UInt64) : Bool
     table = @stream_table
-    record = table ? table.stream(id) : nil
-    !!(record && record.retired)
+    table ? table.retired?(id) : false
   end
 
   # Returns whether all queued bytes on stream *id* are accounted for and any
   # requested FIN is acknowledged, or whether the send buffer was abandoned
   # by a reset; returns `QuicError` if unknown or not sendable.
   def stream_send_drained?(id : UInt64) : Bool | QuicError
-    table = @stream_table
-    record = table ? table.stream(id) : nil
-    return QuicError.new("stream cannot be sent", QuicError::STREAM_STATE_ERROR) unless record && record.can_send
+    record = stream_record(id)
+    return released_send(id) unless record
+    return QuicError.new("stream cannot be sent", QuicError::STREAM_STATE_ERROR) unless record.can_send
     record.send.drained?
+  end
+
+  # A stream is released only once what it sent is acknowledged or reset.
+  private def released_send(id : UInt64) : Bool | QuicError
+    sendable = StreamId.bidirectional?(id) || StreamId.local?(id, @server)
+    return true if sendable && stream_released?(id)
+    QuicError.new("stream cannot be sent", QuicError::STREAM_STATE_ERROR)
   end
 
   # Returns whether stream *id*'s local send state is acknowledged; returns
@@ -961,9 +970,9 @@ pub class QuicCore
   # acknowledged; otherwise returns whether all queued bytes and any
   # requested FIN have been acknowledged.
   def stream_send_acknowledged?(id : UInt64) : Bool | QuicError
-    table = @stream_table
-    record = table ? table.stream(id) : nil
-    return QuicError.new("stream cannot be sent", QuicError::STREAM_STATE_ERROR) unless record && record.can_send
+    record = stream_record(id)
+    return released_send(id) unless record
+    return QuicError.new("stream cannot be sent", QuicError::STREAM_STATE_ERROR) unless record.can_send
     record.local_reset_code ? record.reset_acked : record.send.drained?
   end
 
@@ -1011,8 +1020,12 @@ pub class QuicCore
       table ? table.retained_stream_bytes : 0_i64
     end
 
+    # Stream ids held for writing and waking, the ends not yet read by id,
+    # and the per-stream control frames kept for sending again.
     def test_tracked_stream_ids : Int32
-      @stream_ids.size + @stream_bells.size
+      controls = [0]
+      @latest_controls.each { |key, frame| controls[0] += 1 if per_stream_control?(key[0]) }
+      @stream_ids.size + @stream_bells.size + @ended.size + controls[0]
     end
 
     def test_credit_state : Array(UInt64)
@@ -1025,10 +1038,28 @@ pub class QuicCore
     end
   {% end %}
 
-  private def control_key(frame : Frame) : String
-    kind = frame.kind
-    per_stream = kind == 4_u64 || kind == 5_u64 || kind == 0x11_u64 || kind == 0x15_u64
-    per_stream ? "#{kind}:#{frame.values[0]}" : "#{kind}"
+  private def per_stream_control?(kind : UInt64) : Bool
+    kind == 4_u64 || kind == 5_u64 || kind == 0x11_u64 || kind == 0x15_u64
+  end
+
+  private def control_key(frame : Frame) : Tuple(UInt64, UInt64)
+    {frame.kind, per_stream_control?(frame.kind) ? frame.values[0] : 0_u64}
+  end
+
+  # Drops what is kept to send or send again for a released stream: both of
+  # its sides are finished, and a lost frame of it is not repeated.
+  private def forget_controls(id : UInt64) : Nil
+    return if @latest_controls.empty?
+    @latest_controls.delete({4_u64, id})
+    @latest_controls.delete({5_u64, id})
+    @latest_controls.delete({0x11_u64, id})
+    @latest_controls.delete({0x15_u64, id})
+    i = @controls.size - 1
+    while i >= 0
+      frame = @controls[i]
+      @controls.delete_at(i) if per_stream_control?(frame.kind) && frame.values[0] == id
+      i = i - 1
+    end
   end
 
   private def queue_control(frame : Frame) : Nil
@@ -1067,6 +1098,13 @@ pub class QuicCore
   # `STREAMS_BLOCKED` unless that stream type's current limit has already been
   # reported or queued.
   def open_stream(bidi : Bool) : UInt64 | QuicError | Nil
+    record = open_record(bidi, false)
+    record.is_a?(StreamRecord) ? record.id : record
+  end
+
+  # `open_stream`, answering the new stream's record. With *held* the caller
+  # keeps the record and reaches the stream through it once it is released.
+  def open_record(bidi : Bool, held : Bool = true) : StreamRecord | QuicError | Nil
     return stream_error unless @state == QuicState::Established
     table = @stream_table
     return QuicError.new("missing stream limits", QuicError::INTERNAL_ERROR) unless table
@@ -1076,7 +1114,9 @@ pub class QuicCore
       return nil
     end
     remember_stream(id)
-    id
+    record = table.stream(id)
+    record.held = held if record
+    record
   end
 
   # Accepts the next peer-initiated stream ID, returning nil if none is
@@ -1086,12 +1126,27 @@ pub class QuicCore
   # unidirectional stream) is still returned by ID without re-registering it
   # for round-robin writes.
   def accept_stream : UInt64 | QuicError | Nil
+    record = accept_record(false)
+    record.is_a?(StreamRecord) ? record.id : record
+  end
+
+  # `accept_stream`, answering the stream's record. With *held* the caller
+  # keeps it, as for `open_record`.
+  def accept_record(held : Bool = true) : StreamRecord | QuicError | Nil
     return stream_error unless @state == QuicState::Established
     table = @stream_table
     return QuicError.new("missing stream limits", QuicError::INTERNAL_ERROR) unless table
-    id = table.accept_next
-    remember_stream(id) if id && !stream_retired?(id)
-    id
+    record = table.accept_record
+    return nil unless record
+    record.held = held
+    # One already retired was released and counted just now.
+    if record.retired
+      release_stream(record)
+      queue_stream_limits(table)
+    else
+      remember_stream(record.id)
+    end
+    record
   end
 
   # Appends up to `bytes.size` bytes from *bytes* to the send buffer of stream
@@ -1103,16 +1158,26 @@ pub class QuicCore
   # including one reset in response to `STOP_SENDING`, returns
   # `STREAM_STATE_ERROR` (use `peer_stop_code` to retrieve the peer's code).
   def write(id : UInt64, bytes : Bytes) : Int32 | QuicError
+    record = stream_record(id)
+    return refuse_stream("stream cannot be written") unless record
+    write(record, bytes)
+  end
+
+  private def refuse_stream(message : String) : QuicError
     return stream_error unless @state == QuicState::Established
-    table = @stream_table
-    record = table ? table.stream(id) : nil
-    return QuicError.new("stream cannot be written", QuicError::STREAM_STATE_ERROR) if !record || !record.can_send || record.local_reset_code
+    QuicError.new(message, QuicError::STREAM_STATE_ERROR)
+  end
+
+  # `write` on the stream of *record*, which may be released.
+  def write(record : StreamRecord, bytes : Bytes) : Int32 | QuicError
+    return stream_error unless @state == QuicState::Established
+    return QuicError.new("stream cannot be written", QuicError::STREAM_STATE_ERROR) if !record.can_send || record.local_reset_code
     stopped = record.stop_code
     return QuicError.new("peer stopped the stream", stopped) if stopped
     count = record.send.write(bytes)
     if count > 0
       @wake.ring
-      stream_bell(id).ring_all
+      stream_bell(record.id).ring_all
     end
     count
   end
@@ -1120,14 +1185,19 @@ pub class QuicCore
   # Marks the send side of stream *id* as finished (queueing a FIN once
   # buffered bytes are sent), returning `QuicError` on failure.
   def finish(id : UInt64) : QuicError?
+    record = stream_record(id)
+    return refuse_stream("stream cannot be finished") unless record
+    finish(record)
+  end
+
+  # `finish` on the stream of *record*, which may be released.
+  def finish(record : StreamRecord) : QuicError?
     return stream_error unless @state == QuicState::Established
-    table = @stream_table
-    record = table ? table.stream(id) : nil
-    return QuicError.new("stream cannot be finished", QuicError::STREAM_STATE_ERROR) if !record || !record.can_send
+    return QuicError.new("stream cannot be finished", QuicError::STREAM_STATE_ERROR) unless record.can_send
     error = record.send.finish
     unless error
       @wake.ring
-      stream_bell(id).ring_all
+      stream_bell(record.id).ring_all
     end
     error
   end
@@ -1138,11 +1208,20 @@ pub class QuicCore
   # Returns `QuicError` if not `Established`, *code* exceeds `VarInt::MAX`
   # (`FRAME_ENCODING_ERROR`), or the stream cannot send (`STREAM_STATE_ERROR`).
   def reset(id : UInt64, code : UInt64) : QuicError?
+    record = stream_record(id)
+    return refuse_stream("stream cannot be reset") unless record
+    reset(record, code)
+  end
+
+  # `reset` on the stream of *record*. A retired stream has nothing left to
+  # abandon, so nothing is sent for it.
+  def reset(record : StreamRecord, code : UInt64) : QuicError?
     return stream_error unless @state == QuicState::Established
     return QuicError.new("reset code exceeds QUIC integer", QuicError::FRAME_ENCODING_ERROR) if code > VarInt::MAX
     table = @stream_table
-    record = table ? table.stream(id) : nil
-    return QuicError.new("stream cannot be reset", QuicError::STREAM_STATE_ERROR) unless table && record && record.can_send
+    return QuicError.new("stream cannot be reset", QuicError::STREAM_STATE_ERROR) unless table && record.can_send
+    return nil if record.retired
+    id = record.id
     final_size = record.send_highest
     error = table.reset_write(id, final_size, code)
     return error if error
@@ -1159,11 +1238,23 @@ pub class QuicCore
   # attempts stream retirement (requiring a known, accounted receive final
   # size and an acknowledged FIN or reset on any send side).
   def stop_sending(id : UInt64, code : UInt64) : QuicError?
+    record = stream_record(id)
+    return refuse_stream("stream cannot be stopped") unless record
+    stop_sending(record, code)
+  end
+
+  # `stop_sending` on the stream of *record*. A retired stream has nothing
+  # more coming, so nothing is sent for it.
+  def stop_sending(record : StreamRecord, code : UInt64) : QuicError?
     return stream_error unless @state == QuicState::Established
     return QuicError.new("stop code exceeds QUIC integer", QuicError::FRAME_ENCODING_ERROR) if code > VarInt::MAX
     table = @stream_table
-    record = table ? table.stream(id) : nil
-    return QuicError.new("stream cannot be stopped", QuicError::STREAM_STATE_ERROR) unless table && record && record.can_recv
+    return QuicError.new("stream cannot be stopped", QuicError::STREAM_STATE_ERROR) unless table && record.can_recv
+    id = record.id
+    if record.retired
+      @ended.delete(id)
+      return nil
+    end
     error = table.stop_receiving(id)
     return error if error
     limit = table.connection_credit_update
@@ -1172,6 +1263,8 @@ pub class QuicCore
     notify_stream_event(id)
     stream_bell(id).ring_all
     retire_stream(table, id)
+    # Nobody asks for the end of a stream they stopped.
+    @ended.delete(id)
     nil
   end
 
@@ -1182,15 +1275,32 @@ pub class QuicCore
   # (including after local abandonment), or `QuicError` if not `Established`,
   # *max* <= 0, the stream cannot receive (`STREAM_STATE_ERROR`), or the peer
   # reset the stream (carrying the peer's reset code). Records bytes
-  # consumed, queues credit increases when due and attempts retirement.
+  # consumed, queues credit increases when due and attempts retirement. A
+  # retired stream's end or reset is reported once; after that the stream is
+  # forgotten and cannot be read.
   def read(id : UInt64, max : Int32) : Array(UInt8) | QuicError | Nil
+    record = stream_record(id)
+    return refuse_stream("stream cannot be read") unless record
+    read(record, max)
+  end
+
+  # `read` on the stream of *record*, which may be released.
+  def read(record : StreamRecord, max : Int32) : Array(UInt8) | QuicError | Nil
     return stream_error unless @state == QuicState::Established
     return QuicError.new("stream read size must be positive") if max <= 0
     table = @stream_table
-    record = table ? table.stream(id) : nil
-    return QuicError.new("stream cannot be read", QuicError::STREAM_STATE_ERROR) unless table && record && record.can_recv
+    return QuicError.new("stream cannot be read", QuicError::STREAM_STATE_ERROR) unless table && record.can_recv
+    id = record.id
     reset_code = record.reset_code
-    return QuicError.new("peer reset the stream", reset_code) if reset_code
+    if reset_code
+      @ended.delete(id)
+      return QuicError.new("peer reset the stream", reset_code)
+    end
+    # A retired stream has been read to its end.
+    if record.retired
+      @ended.delete(id)
+      return [] of UInt8
+    end
     return nil unless record.recv.readable? || record.recv.finished?
     data = table.read_stream(id, max)
     return data if data.is_a?(QuicError)
@@ -1213,8 +1323,20 @@ pub class QuicCore
     @stream_bells.delete(id)
     @stream_watchers.delete(id)
     forget_stream(id)
+    release_stream(record) if table.released?(id)
     @released_streams << id
     @wake.ring
+    queue_stream_limits(table)
+  end
+
+  # What goes with a record the table has just dropped. A caller that names
+  # the stream by id has its end still to read.
+  private def release_stream(record : StreamRecord) : Nil
+    forget_controls(record.id)
+    @ended[record.id] = record if record.can_recv && !record.held
+  end
+
+  private def queue_stream_limits(table : StreamTable) : Nil
     while update = table.max_streams_update
       queue_control(Frame.new(update[0] ? 0x12_u64 : 0x13_u64, [update[1]]))
     end
@@ -1758,7 +1880,7 @@ pub class QuicCore
       error = table.receive_reset(id, frame.values[2], frame.values[1])
       return error if error
       record = table.stream(id)
-      return nil if record && record.retired
+      return nil unless record && !record.retired
       remember_stream(id)
       @accept_bell.ring
       notify_stream_event(id)
@@ -1771,10 +1893,9 @@ pub class QuicCore
       code = frame.values[1]
       error = table.receive_stop(id, code)
       return error if error
-      stopped = table.stream(id)
-      return nil if stopped && stopped.retired
       record = table.stream(id)
-      if record && record.local_reset_code.nil?
+      return nil unless record && !record.retired
+      if record.local_reset_code.nil?
         final_size = record.send_highest
         error = table.reset_write(id, final_size, code)
         return error if error
@@ -1787,11 +1908,11 @@ pub class QuicCore
       error = table.receive(id, frame.values[1], frame.data, (kind & 1_u64) != 0_u64)
       return error if error
       record = table.stream(id)
-      return nil if record && record.retired
+      return nil unless record && !record.retired
       limit = table.connection_credit_update
       queue_control(Frame.new(0x10_u64, [limit])) if limit
-      retire_stream(table, id) if record && record.recv.abandoned
-      return nil if record && record.retired
+      retire_stream(table, id) if record.recv.abandoned
+      return nil if record.retired
       remember_stream(id)
       @accept_bell.ring
       stream_bell(id).ring_all
@@ -1803,7 +1924,7 @@ pub class QuicCore
       error = table.increase_send_stream(frame.values[0], frame.values[1])
       return error if error
       record = table.stream(frame.values[0])
-      return nil if record && record.retired
+      return nil unless record && !record.retired
       stream_bell(frame.values[0]).ring_all
       @wake.ring
     elsif kind == 0x12_u64 || kind == 0x13_u64
@@ -1920,8 +2041,7 @@ pub class QuicCore
           @stats.stream_retransmit_bytes = @stats.stream_retransmit_bytes + (frame.c >> 1)
         end
       elsif frame.kind == 4_u64 || frame.kind == 5_u64 || (frame.kind >= 0x10_u64 && frame.kind <= 0x17_u64)
-        per_stream = frame.kind == 4_u64 || frame.kind == 5_u64 || frame.kind == 0x11_u64 || frame.kind == 0x15_u64
-        key = per_stream ? "#{frame.kind}:#{frame.a}" : "#{frame.kind}"
+        key = {frame.kind, per_stream_control?(frame.kind) ? frame.a : 0_u64}
         latest = @latest_controls[key]?
         queue_control(latest) if latest
       end

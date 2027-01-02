@@ -2,7 +2,7 @@ module bench/std_http3_shutdown_exercise
 
 import std/http3::{Http3Server, Http3Client, Http3Error, Http3Settings, QuicSettings, QuicCloseInfo}
 import std/quic::{QuicError}
-import std/quic_endpoint::{QuicClient}
+import std/quic_endpoint::{QuicClient, QuicServer}
 import std/http::{Request, Response}
 import std/socket::{SocketError}
 import std/time::{Time}
@@ -321,6 +321,40 @@ def excess_section(server_tls : TlsServerConfig, client_tls : TlsConfig) : Nil
   puts "F41: a peer opening stream after stream was closed with H3_EXCESSIVE_LOAD: PASS"
 end
 
+# A server that goes on opening streams is closed by the client too.
+def flood_section(server_tls : TlsServerConfig, client_tls : TlsConfig) : Nil
+  puts "== F42: a server's streams past the client's cap"
+  server = QuicServer.bind("127.0.0.1", 0, server_tls, quic_settings)
+  raise server.message if server.is_a?(SocketError)
+  opened = CapCount.new
+  group do |g|
+    g.spawn(unit: :same) do
+      server.serve(connections: 1) do |transport|
+        while opened.answered < 2000
+          stream = transport.open_stream(false)
+          break if stream.is_a?(QuicError) || stream.is_a?(Cancelled)
+          written = stream.write([0x21_u8])
+          break if written.is_a?(QuicError) || written.is_a?(Cancelled)
+          stream.finish
+          opened.answered += 1
+        end
+      end
+      0
+    end
+    closing = Http3Client.connect("127.0.0.1", server.local_port, client_tls, client_settings, quic_settings) do |client|
+      limit = now_ms + 5000_i64
+      while client.stats.close_sent.nil? && opened.answered < 2000 && now_ms < limit
+        sleep(5)
+      end
+      nil
+    end
+    check(closing.is_a?(QuicCloseInfo) && closing.code == Http3Error::EXCESSIVE_LOAD, "F42: the client did not close with H3_EXCESSIVE_LOAD: #{closing}")
+    check(opened.answered >= 1000 && opened.answered < 1500, "F42: #{opened.answered} streams were opened")
+    0
+  end
+  puts "F42: a server opening stream after stream was closed with H3_EXCESSIVE_LOAD: PASS"
+end
+
 def run(directory : String, mode : String) : Nil
   client_tls = TlsConfig.new
   client_tls.roots = Certificate.from_pem(File.read(directory + "/ca.pem")).or_panic
@@ -332,11 +366,12 @@ def run(directory : String, mode : String) : Nil
   admission_section(server_tls, client_tls) if mode.empty? || mode == "admission"
   cap_section(server_tls, client_tls) if mode.empty? || mode == "cap"
   excess_section(server_tls, client_tls) if mode.empty? || mode == "excess"
+  flood_section(server_tls, client_tls) if mode.empty? || mode == "flood"
 end
 
 # A directory without the test PKI is a bare run: the stale gate RG2a hands every program one empty directory and expects what no argument prints.
 if Program.args.empty? || !File.exists?(Program.args[0] + "/ca.pem")
-  puts "SKIP: no test PKI directory was given, so these sections did not run: F10 idle, F10 response, F17 admission, F40 cap, F41 excess"
+  puts "SKIP: no test PKI directory was given, so these sections did not run: F10 idle, F10 response, F17 admission, F40 cap, F41 excess, F42 flood"
 else
   mode = Program.args.size > 1 ? Program.args[1] : ""
   run(Program.args[0], mode)

@@ -334,6 +334,7 @@ error_code(reset_flow.receive_reset(1_u64, 5_u64, 99_u64), QuicError::FINAL_SIZE
 retire = StreamTable.new(false, 0_u64, 2_u64)
 check(retire.receive(3_u64, 0_u64, [] of UInt8, true).nil?, "first uni FIN")
 check(retire.receive(7_u64, 0_u64, [] of UInt8, true).nil?, "second uni FIN")
+check(retire.accept_next == 3_u64 && retire.accept_next == 7_u64, "accept both uni")
 check(retire.retire_peer(3_u64).nil? && retire.max_streams_update.nil?, "half stream credit remains")
 check(retire.retire_peer(7_u64).nil?, "retire second peer stream")
 update = retire.max_streams_update
@@ -341,6 +342,7 @@ check(!!(update && !update[0] && update[1] == 4_u64), "MAX_STREAMS replenished")
 check(retire.retire_peer(7_u64).nil? && retire.max_streams_update.nil?, "duplicate retirement ignored")
 retire_bidi = StreamTable.new(false, 1_u64, 0_u64)
 check(retire_bidi.receive(1_u64, 0_u64, [] of UInt8, true).nil?, "peer bidi FIN")
+check(retire_bidi.accept_next == 1_u64, "accept peer bidi")
 check(retire_bidi.reset_write(1_u64, 0_u64, 12_u64).nil?, "local reset of peer bidi")
 error_code(retire_bidi.retire_peer(1_u64), QuicError::STREAM_STATE_ERROR, "unacknowledged reset prevents retirement")
 record = retire_bidi.peer_stream(1_u64, 8_u64)
@@ -349,4 +351,52 @@ record.ack_reset
 check(retire_bidi.retire_peer(1_u64).nil?, "acknowledged reset permits retirement")
 update_bidi = retire_bidi.max_streams_update
 check(!!(update_bidi && update_bidi[0] && update_bidi[1] == 2_u64), "bidi MAX_STREAMS replenished")
+
+puts "== retired streams are released"
+unaccepted = StreamTable.new(true, 0_u64, 4_u64)
+number = 0_u64
+while number < 100_u64
+  id = number * 4_u64 + 2_u64
+  break if unaccepted.receive_reset(id, 0_u64, 7_u64)
+  unaccepted.retire_peer(id)
+  number += 1_u64
+end
+check(number == 4_u64 && unaccepted.max_streams_update.nil?, "streams not yet accepted keep their credit")
+check(unaccepted.accept_next == 2_u64 && unaccepted.accept_next == 6_u64 && unaccepted.accept_next == 10_u64, "reset streams are accepted later")
+granted = unaccepted.max_streams_update
+check(!!(granted && !granted[0] && granted[1] == 7_u64), "accepting them returns the credit")
+released = StreamTable.new(true, 0_u64, 4_u64)
+kept = 0
+refused = 0
+number = 0_u64
+while number < 1000_u64
+  id = number * 4_u64 + 2_u64
+  if released.receive_reset(id, 0_u64, 7_u64)
+    refused += 1
+    break
+  end
+  released.retire_peer(id)
+  record = released.accept_record
+  break unless record
+  refused += 1 unless record.reset_code == 7_u64
+  kept += 1 if released.stream(id)
+  number += 1_u64
+end
+check(number == 1000_u64 && refused == 0, "a peer can go on opening streams it resets")
+check(kept == 0, "retired streams are released")
+check(released.retired?(2_u64) && released.released?(2_u64), "a released stream stays retired")
+check(released.receive_reset(2_u64, 0_u64, 7_u64).nil? && released.receive(2_u64, 0_u64, [1_u8], true).nil?, "late frames are ignored")
+check(released.stream(2_u64).nil? && released.accept_next.nil?, "late frames reopen nothing")
+check(released.retire_peer(2_u64).nil?, "retiring a released peer stream does nothing")
+local_released = StreamTable.new(false, 0_u64, 0_u64, 1_u64, 0_u64, 10_u64, 10_u64, 10_u64, 10_u64, 10_u64, 10_u64, 10_u64, 10_u64)
+check(local_released.open_local(true) == 0_u64, "local stream to release")
+local_record = local_released.stream(0_u64)
+raise "missing local stream" unless local_record
+check(local_released.receive(0_u64, 0_u64, [] of UInt8, true).nil?, "local stream FIN received")
+check(local_record.send.finish.nil? && !!local_record.send.next_chunk(0), "local stream FIN sent")
+local_record.send.on_acked(0_u64, 0_u64, true)
+check(local_released.retire_local(0_u64).nil? && local_released.stream(0_u64).nil?, "retired local stream is released")
+check(local_released.receive(0_u64, 0_u64, [] of UInt8, true).nil? && local_released.receive_stop(0_u64, 1_u64).nil? && local_released.increase_send_stream(0_u64, 20_u64).nil?, "late frames for a local stream are ignored")
+check(local_released.stream(0_u64).nil? && local_released.retire_local(0_u64).nil?, "released local stream stays released")
+
 puts "ALL CHECKS PASSED"
