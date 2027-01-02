@@ -1,0 +1,47 @@
+# Probe, not for merging: the bounds and codegen gates on Linux x86-64, on the branch and on the rc2 commit under it.
+name: gates-loopcode
+
+on:
+  push:
+    branches: ["probe/gate-loopcode*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gates-loopcode-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: ${{ matrix.tree }} ${{ matrix.gate }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        tree: [slice]
+        gate: [native_isel_fold, native_amd64_codegen]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+      - name: Compiler and gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SELFHOST_HOST: linux-x86_64
+        run: |
+          set -euo pipefail
+          rm -rf .github/workflows/gates-loopcode.yml
+          # The commit pushed is this workflow, over the slice's commit, over the rc2 commit.
+          if [ "${{ matrix.tree }}" = rc2 ]; then
+            git fetch -q --depth 3 origin "$GITHUB_SHA"
+            git checkout -qf "$GITHUB_SHA~2"
+          fi
+          git log --oneline -1
+          mkdir -p "$RUNNER_TEMP/dl" "$RUNNER_TEMP/rel"
+          gh release download v0.23.0-rc1 -R iyilang/iyi -p iyi-0.23.0-rc1-linux-x86_64.tar.gz -D "$RUNNER_TEMP/dl"
+          tar -xzf "$RUNNER_TEMP"/dl/*.tar.gz -C "$RUNNER_TEMP/rel"
+          make seed="$(find "$RUNNER_TEMP/rel" -type f -path '*/bin/iyi')" < /dev/null
+          bash bench/${{ matrix.gate }}_exercise.sh < /dev/null
