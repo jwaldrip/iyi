@@ -56,8 +56,8 @@
 # known before it ends. A unit that stays highest through 1,024 steps in
 # a row - a spin waiting for a lower one - is dropped below the rest, or
 # PCT would starve the task it waits for. Units that wake each other make
-# no such row, so the running unit is dropped too when none has been for
-# 65,536 steps and picks.
+# no such row, so the running unit is also dropped every 65,536 steps and
+# picks.
 #
 # **Reproducible, and what is not.** Simulated, the schedule is a function
 # of the seed and of what the program does: no decision reads a clock, an
@@ -170,7 +170,7 @@ class IyiChaos
   # PCT's priorities: a unit's first is above `HIGH`; the i-th change
   # point drops the running unit to `LOW + d - i`; a unit dropped for
   # spinning goes below that, one under the last one dropped - and so does
-  # the one running when none has dropped for `AGE_STEPS` steps and picks.
+  # the one running at every `AGE_STEPS` steps and picks.
   HIGH       = 0x10000000000_u64
   LOW        =      0x100000_u64
   SPIN_STEPS =          1024_u64

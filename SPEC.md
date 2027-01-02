@@ -6452,7 +6452,7 @@ splitmix64 stream over the seed, and half the seeds use each strategy:
   stays highest through 1,024 steps in a row - a spin waiting for a lower
   one - is dropped below the rest, or PCT would starve the task it waits
   for. Units that wake each other make no such row, so the running unit is
-  dropped too when none has been for 65,536 steps and picks.
+  also dropped every 65,536 steps and picks.
 
 The two find different bugs, which is why both are used. Over seeds 1 to
 1,000, with one worker, on Linux x86-64 with 12 vCPUs shared with other
