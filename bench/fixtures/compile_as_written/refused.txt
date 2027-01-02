@@ -23,3 +23,4 @@ asked_class_below	`Burrow::Rat` is not `pub` and is declared in another module t
 argument_below	`Burrow::Cheese` is not `pub` and is declared in another module than People::Animal: make it `pub` for `as_written` to name it
 signature_below	`Pets::Basket` is not `pub` and is declared in another module than People::Animal: make it `pub` for `as_written` to name it
 resolved_below	`Pets::Basket` is not `pub` and is declared in another module than People::Animal: make it `pub` for `as_written` to name it
+handed_below	`Pets::Basket` is not `pub` and is declared in another module than People::Animal: make it `pub` for `as_written` to name it

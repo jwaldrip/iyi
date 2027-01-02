@@ -1976,7 +1976,7 @@ pub class Path < ASTNode
       sb << @names[i]
       i = i + 1
     end
-    sb.add_mark(LocMark.named(start, sb.bytesize - start)) if sb.marks_named && @iyi_written
+    sb.add_mark(LocMark.named(start, sb.bytesize - start, @iyi_below.to_i32)) if sb.marks_named && @iyi_written
   end
 end
 

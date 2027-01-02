@@ -4043,7 +4043,7 @@ pub class Parser < Lexer
 
     check(TokenKind::CONST)
     start = @token.start
-    written = named_path_length(start)
+    written = named_path(start)
     stop = start + @token.value.bytesize
     names = [@token.value] of String
     end_location = token_end_location
@@ -4066,9 +4066,10 @@ pub class Parser < Lexer
 
     path = Path.new(names, global)
     # What the macro's text appended to a named path (`::Other`, a longer last name) is the macro's own.
-    named = written == stop - start
+    named = !written.nil? && written.line_number == stop - start
     path.iyi_synthetic = named
     path.iyi_written = named
+    path.iyi_below = written.column_number.to_u64 if named && written
     path.at(location).at_end(end_location)
   end
 
